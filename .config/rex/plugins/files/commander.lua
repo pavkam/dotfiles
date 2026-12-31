@@ -177,6 +177,10 @@ function M.new(ui, fs, ops, opts)
         if panel.marks[entry.path] then retained[entry.path] = entry end
         if entry.is_dir then
           local cached = panel.children[entry.path]
+          if panel.restoring and panel.restoring.folders[entry.path] then
+            panel.restoring.folders[entry.path] = nil
+            panel.opening[entry.path] = not cached or nil
+          end
           if not cached and not panel.opening[entry.path] then panel.list:collapse(entry) end
           children[entry.path] = cached
           entry.collapsed = true
@@ -189,6 +193,9 @@ function M.new(ui, fs, ops, opts)
     end
     local roots = nodes(panel.entries)
     panel.visible_roots = #roots
+    if panel.restoring and panel.counts and not next(panel.opening) then
+      panel.restoring.position.partial, panel.restoring = nil, nil
+    end
     panel.children, panel.marks, panel.list.marked = children, retained, {}
     for path in pairs(retained) do panel.list.marked[path] = true end
     panel.list:set_roots(roots, reset)
@@ -237,14 +244,14 @@ function M.new(ui, fs, ops, opts)
   local folder_changed
   -- Signing in again unasked could lock the user out.
   local function worth_repeating(loc, err) return not (loc.host and ui.host.sign_in_failed(err)) end
-  -- Whether the folder on screen reads for itself. Its first read is an effect.
-  local function reads_itself()
-    return panel.counts ~= nil or panel.failed ~= nil and worth_repeating(panel.loc, panel.failed)
+  -- What was held back after such a failure stays so until somebody asks.
+  local function given_up(path)
+    local problem = panel.old[path] or path == panel.loc.path and panel.failed
+    return problem and not worth_repeating(panel.loc, problem)
   end
-  local function sync_folders()
-    local wanted, wait = {}, held()
+  local function sync_folders(asked)
+    local wanted, wait = { [panel.loc.path] = true }, held()
     panel.holding = wait
-    if reads_itself() then wanted[panel.loc.path] = true end
     for path in pairs(panel.children) do wanted[path] = true end
     for path in pairs(panel.opening) do wanted[path] = true end
     for path in pairs(panel.observed) do
@@ -255,11 +262,13 @@ function M.new(ui, fs, ops, opts)
     end
     for path in pairs(wanted) do
       local loc = at(panel.loc, path)
-      panel.observed[path] = true
+      local pause = not panel.opening[path]
+        and (wait or panel.observed[path] == "paused" and not asked and given_up(path))
+      panel.observed[path] = pause and "paused" or "reads"
       app:observe("folder:" .. path, {
         -- Coming back to the tab reads again what is older than this.
         key = key_of(loc), keep = 0, stale = #(panel.entries or {}) > 2000 and 60 or 5,
-        enabled = not wait or panel.opening[path] == true,
+        enabled = not pause,
         recover = function(err) return worth_repeating(loc, err) and 2 or nil end,
         fetch = function(exec) return list_folder(loc, exec) end,
       }, function(answer, result) folder_changed(path, answer, result) end)
@@ -283,10 +292,10 @@ function M.new(ui, fs, ops, opts)
       app:end_source()
       panel.following = nil
       forget_folders()
-      panel.marks, panel.children, panel.opening = {}, {}, {}
+      panel.marks, panel.children, panel.opening, panel.restoring = {}, {}, {}, nil
       panel.list:filter("")
     end
-    panel.list.loading, panel.failed = nil, nil
+    panel.list.loading, panel.failed, panel.reveal = nil, nil, nil
     panel.shown = (panel.shown or 0) + 1
     panel.loc, panel.entries, panel.list.empty = loc, rows_of(found.answer), "Empty directory"
     panel.counts = totals(ui, panel.entries)
@@ -353,14 +362,16 @@ function M.new(ui, fs, ops, opts)
     panel.shown = (panel.shown or 0) + 1
     if panel.counts then return end
     panel.entries, panel.list.empty = {}, failure_state(panel.loc, err)
-    populate(true)
+    populate(not panel.restoring)
   end
 
   -- A visit or a write could not list this folder. Its query knows nothing of
   -- that, so it starts over.
   local function listing_failed(err)
     read_failed(err)
-    app:unobserve("folder:" .. panel.loc.path)
+    local path = panel.loc.path
+    app:unobserve("folder:" .. path)
+    panel.observed[path] = given_up(path) and "paused" or nil
   end
 
   -- An answer for a folder on screen, or the reason why there is no newer one.
@@ -383,29 +394,27 @@ function M.new(ui, fs, ops, opts)
     elseif root then
       if answer == folders[path] and not panel.failed then return end
       folders[path] = answer
+      local reveal = panel.reveal
       local warning = show_listing{ loc = answer.loc, answer = answer,
         -- A link that leads elsewhere now is another folder.
         children = not same(answer.loc, panel.loc) and {} or nil, failed = {} }
       if warning then app:notify(warning, "warning") end
+      if reveal then
+        panel.list:select_id(reveal)
+        local chosen = panel.list:current()
+        if not chosen or chosen.path ~= reveal then
+          app:notify("Missing or hidden · " .. ui.display(reveal), "warning")
+        end
+      end
     elseif answer ~= folders[path] or panel.old[path] then
+      -- The first rows of a folder that opens are not a change.
+      panel.list.quiet = panel.opening[path]
       folders[path], panel.old[path], panel.opening[path] = answer, nil, nil
       panel.children[path] = rows_of(answer)
       populate()
+      panel.list.quiet = nil
       sync_folders()
     end
-  end
-
-  -- The first read brings the folders that were open before as well. Like a
-  -- visit it is one effect, so a later choice replaces it and a late answer
-  -- changes nothing.
-  local function first_read(done)
-    panel.visiting, panel.again = nil, nil
-    app:effect("folder", function(exec)
-      local found, err = read_folder(panel.loc, exec)
-      if found then err = show_listing(found) else read_failed(err) sync_folders() end
-      if err then app:notify(err, "warning") end
-      if done then done() end
-    end)
   end
 
   -- Whether a folder on screen is being read, and when the last read ended.
@@ -421,11 +430,13 @@ function M.new(ui, fs, ops, opts)
   -- Read what is on screen again. Keys and frames go on meanwhile.
   local function refresh(quiet)
     if held() then
-      panel.again = true
+      panel.again = not quiet and "asked" or panel.again or true
       return
     end
+    local asked = not quiet or panel.again == "asked"
     panel.again = nil
-    if not reads_itself() then return first_read() end
+    -- What was held back until now takes no request before it goes on.
+    sync_folders(asked)
     for path in pairs(panel.observed) do
       if quiet then ui.refetch(app, "folder:" .. path, { quiet = true })
       else ui.queries(app.host):invalidate(key_of(at(panel.loc, path))) end
@@ -441,8 +452,6 @@ function M.new(ui, fs, ops, opts)
   -- until the new one has answered. done(ok, loc) runs then, but not after a later
   -- choice. Without a loc, target did not find one.
   local function visit(target, select_path, done, follow)
-    -- Without this folder's own first read, a failure returns to that.
-    if app.readers and app.readers.folder and not visiting() then panel.again = true end
     panel.visiting = { loc = type(target) == "table" and target or nil, follow = follow }
     app:effect("folder", function(exec)
       local loc, err, found, seen = target, nil, nil, nil
@@ -480,7 +489,6 @@ function M.new(ui, fs, ops, opts)
   -- A folder that opened meanwhile stays, whatever the answer says. When that is
   -- the same folder again, neither answer is known to be the newer one.
   local function load(exec)
-    if app.readers and app.readers.folder and not visiting() then app:cancel_named("folder") end
     local loc, shown = panel.loc, panel.shown
     panel.writing = { loc = loc, thread = coroutine.running() }
     sync_folders()
@@ -572,9 +580,10 @@ function M.new(ui, fs, ops, opts)
     for _, order in ipairs(sorts) do if order.label == saved.order then panel.order = order end end
     for i, item in ipairs(saved.history or {}) do panel.history[i] = item end
     if saved.position then
-      for path, folded in pairs(saved.position.folds or {}) do
-        if not folded then panel.children[path] = {} end
-      end
+      -- Each of these is read once the folder around it lists it.
+      local open = {}
+      for path, folded in pairs(saved.position.folds or {}) do open[path] = not folded or nil end
+      panel.restoring, saved.position.partial = { folders = open, position = saved.position }, true
       panel.list:restore_position(saved.position)
     end
     opts.restored = nil
@@ -1610,7 +1619,9 @@ function M.new(ui, fs, ops, opts)
     end } or nil,
     on_refresh = function(_, reason)
       -- The page reads its queries again itself when a key asks.
-      if reason ~= "manual" or not reads_itself() or held() then refresh() end
+      local paused = held()
+      for _, state in pairs(panel.observed) do paused = paused or state == "paused" end
+      if reason ~= "manual" or paused then refresh() end
     end,
     selection_value = function()
       local e = panel.list:current()
@@ -1659,19 +1670,11 @@ function M.new(ui, fs, ops, opts)
       summary:set(w, h, left, right)
     end,
   }
-  -- files_reveal opens at a file's directory with the file selected. List the
-  -- first location in the background: the pane draws at once with "Loading…"
-  -- under its headings, even when the directory is large or remote.
-  -- "Loading…" holds the list's place until the first listing lands.
-  panel.list.received, panel.list.loading = nil, true
-  first_read(function()
-    if not opts.select or not panel.counts then return end
-    panel.list:select_id(opts.select)
-    local chosen = panel.list:current()
-    if not chosen or chosen.path ~= opts.select then
-      app:notify("Missing or hidden · " .. ui.display(opts.select), "warning")
-    end
-  end)
+  -- The first location is read in the background: the pane draws at once with
+  -- "Loading…" under its headings, even when the directory is large or remote.
+  -- files_reveal opens at a file's directory and has the file selected.
+  panel.list.received, panel.list.loading, panel.reveal = nil, true, opts.select
+  sync_folders()
   -- Re-root from outside (the work pane moved to another machine).
   panel.visit, panel.going = visit, visiting
   -- This page stands still under another one and while another tab is shown.

@@ -457,8 +457,11 @@ function view:set_items(items)
       return x < y
     end)
   end
+  -- A partial position waits for its row, as long as more rows are on their way.
   local position = self.pending_position
-  if position and #items > 0 then
+  local here = position and not position.partial
+  for _, row in ipairs(position and self.rows or {}) do here = here or row.id == position.id end
+  if here and #items > 0 then
     self.pending_position, keep = nil, position.id
     self.index, self.top, self.follow = position.index, position.top, position.follow
   end

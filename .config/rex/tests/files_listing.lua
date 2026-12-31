@@ -19,7 +19,11 @@ for _, host in ipairs({ false, "test-host" }) do
   add("bravo", "file", "-rwsr-Sr-t", 300)
   add("link", "link", "lrwxrwxrwx", 7200)
   local fs = {
-    list = function(loc) assert(loc == start) reads = reads + 1 return entries end,
+    list = function(loc)
+      assert(loc.host == start.host and loc.path == start.path)
+      reads = reads + 1
+      return entries
+    end,
     format = function(loc) return (loc.host and "ssh://" .. loc.host or "") .. loc.path end,
   }
   local prefs = ui.preferences("files", false)
@@ -33,6 +37,7 @@ for _, host in ipairs({ false, "test-host" }) do
       return true
     end,
   })
+  app:poll_work() -- the first pass reads the folder
   local function draw(width)
     local rows, plain = app:frame(width, 24), {}
     for i, row in ipairs(rows) do
@@ -78,7 +83,7 @@ for _, host in ipairs({ false, "test-host" }) do
   app:handle("open")
   assert(opens[3] == "/work/folder" and #app.pages == 0)
   assert(app.focus:current().name == "folder" and reads == 1)
-  assert(panel.loc == start)
+  assert(panel.loc.host == start.host and panel.loc.path == start.path)
 end
 os.time = real_time
 print("Full-width local and remote listings, permission colors, age refresh and separate Details passed")

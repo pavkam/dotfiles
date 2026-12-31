@@ -226,6 +226,7 @@ local function fixture(opts)
       return handled
     end
     ctx.apps[id] = app
+    app:poll_work() -- its own loop reads and publishes its first folder
     return id
   end
   function ctx.close(id)

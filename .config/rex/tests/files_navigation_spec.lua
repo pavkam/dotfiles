@@ -6,7 +6,7 @@ local commander = assert(loadfile(root .. "/plugins/files/commander.lua"))()
 
 describe("Files manager reads", function()
   local app, panel, jobs, dirs, notices, changed, writes, watch, old_rex, ops, transfer, blocking, later
-  local searches, opened
+  local searches, opened, launch, real
 
   local function entry(path, kind)
     return { path = path, name = path:match("[^/]+$"), kind = kind or "file", is_dir = kind == "directory",
@@ -51,7 +51,7 @@ describe("Files manager reads", function()
     old_rex = rawget(_G, "rex")
     ui.set_motion(false)
     jobs, notices, changed, writes, later = {}, {}, nil, 0, 0
-    searches, opened = {}, {}
+    searches, opened, real = {}, {}, {}
     dirs = {
       ["/a"] = { entry("/a/b", "directory"), entry("/a/one") },
       ["/a/b"] = { entry("/a/b/two") },
@@ -78,7 +78,7 @@ describe("Files manager reads", function()
         if not rows then return nil, dirs.problem or "Cannot read " .. loc.path end
         local copy = {}
         for i, e in ipairs(rows) do copy[i] = entry(e.path, e.kind) end
-        return copy, nil, loc
+        return copy, nil, real[loc.path] and { host = loc.host, path = real[loc.path] } or loc
       end,
       search_async = function(_, loc, query, _, done)
         searches[#searches + 1] = { loc = loc, query = query, done = done }
@@ -88,14 +88,22 @@ describe("Files manager reads", function()
     ops = setmetatable({}, { __index = function() return function() writes = writes + 1 return true end end })
     watch = { set = function(_, _, paths) watch.paths = paths end, hold = function() end,
       poll = function() local out = changed changed = nil return out end }
-    app, panel = commander.new(ui, fs, ops, { start = { path = "/a" }, icons = false, watch = watch,
-      preferences = ui.preferences("files", false), transfer_ui = transfer, host = host,
-      open = function(_, loc) opened[#opened + 1] = loc return true end })
-    local notify = app.notify
-    function app:notify(text, ...)
-      if text then notices[#notices + 1] = tostring(text) end
-      return notify(self, text, ...)
+    function launch(options)
+      -- Each viewer has its own host table and with it its own cache.
+      host = { exec = host.exec }
+      _G.rex = host
+      local opts = { start = { path = "/a" }, icons = false, watch = watch,
+        preferences = ui.preferences("files", false), transfer_ui = transfer, host = host,
+        open = function(_, loc) opened[#opened + 1] = loc return true end }
+      for name, value in pairs(options or {}) do opts[name] = value end
+      app, panel = commander.new(ui, fs, ops, opts)
+      local notify = app.notify
+      function app:notify(text, ...)
+        if text then notices[#notices + 1] = tostring(text) end
+        return notify(self, text, ...)
+      end
     end
+    launch()
   end)
   after_each(function() _G.rex = old_rex end)
 
@@ -173,6 +181,204 @@ describe("Files manager reads", function()
     answer("/a")
     assert.equal("b one", names())
     assert.is_nil(panel.failed)
+  end)
+
+  describe("the first folder", function()
+    local function count(path)
+      local n = 0
+      for _, job in ipairs(jobs) do if job.path == path then n = n + 1 end end
+      return n
+    end
+    -- Seconds until something is read by itself, or nil.
+    local function wait(limit)
+      for second = 1, limit do
+        later = later + 1
+        if open_reads() ~= "" then return second end
+      end
+    end
+
+    it("is read once and stays the answer of its query", function()
+      assert.equal(0, #jobs, "Nothing is read before the first frame")
+      answer("/a")
+      assert.equal("", open_reads())
+      assert.equal(1, count("/a"))
+      assert.equal("/a", app:observed("folder:/a").data.loc.path)
+    end)
+
+    it("waits a moment after its first failure, and longer after each more", function()
+      answer("/a", false)
+      assert.equal("", open_reads(), "A failure is no reason to read at once again")
+      assert.equal("Cannot read /a", app:observed("folder:/a").error)
+      local first = assert(wait(20))
+      assert.is_true(first >= 2)
+      answer("/a", false)
+      assert.is_true(assert(wait(60)) > first)
+      assert.equal(1, #notices, "The same reason is told once")
+      answer("/a")
+      assert.equal("b one", names())
+      assert.is_nil(wait(120))
+    end)
+
+    it("does not sign in again by itself, whatever comes and goes", function()
+      launch{ start = { host = "box", path = "/a" } }
+      jobs = {}
+      dirs.problem = "me@box: Permission denied (publickey)"
+      answer("/a", false)
+      assert.is_nil(wait(300))
+      app:confirm{ title = "Sure?", accept = "Yes", run = function() end }
+      later = later + 30
+      app:pop()
+      assert.equal("", open_reads())
+      panel.visit({ path = "/gone" })
+      answer("/gone")
+      later = later + 30
+      assert.equal("", open_reads(), "Nor after a visit elsewhere that failed")
+      assert.truthy(draw():find("Sign-in to box failed", 1, true))
+      app:handle("refresh")
+      assert.equal("/a", open_reads())
+      answer("/a")
+      assert.equal(2, count("/a"))
+      assert.equal("b one", names())
+    end)
+
+    it("gives way to another choice and comes back when that fails", function()
+      poll()
+      panel.visit({ path = "/gone" })
+      assert.equal("/gone", open_reads())
+      answer("/gone")
+      assert.equal("/a", open_reads())
+      answer("/a")
+      assert.equal("b one", names())
+      launch()
+      jobs = {}
+      poll()
+      panel.visit({ path = "/c" })
+      answer("/c")
+      assert.equal("three", names())
+      later = later + 60
+      assert.equal("", open_reads())
+      assert.equal(1, #panel.history)
+    end)
+
+    it("goes by the path that the listing found, without a second read", function()
+      real["/link"] = "/a"
+      launch{ start = { path = "/link" } }
+      jobs = {}
+      dirs["/link"] = dirs["/a"]
+      answer("/link")
+      assert.equal("/a", panel.loc.path)
+      assert.equal("", open_reads())
+      assert.equal(1, #jobs)
+      assert.is_nil(app:observed("folder:/link"))
+      assert.equal("/a", app:observed("folder:/a").data.loc.path)
+    end)
+
+    it("selects the file that was asked for, also when the first read failed", function()
+      launch{ select = "/a/one" }
+      jobs = {}
+      answer("/a", false)
+      assert(wait(20))
+      answer("/a")
+      assert.equal("/a/one", app.focus:current().path)
+      choose("b")
+      app:refresh()
+      answer("/a")
+      assert.equal("/a/b", app.focus:current().path, "Only once")
+      launch{ select = "/a/none" }
+      jobs = {}
+      answer("/a")
+      assert.truthy(notices[#notices]:find("Missing or hidden", 1, true))
+      launch{ select = "/a/one" }
+      jobs, notices = {}, {}
+      panel.visit({ path = "/c" })
+      answer("/c")
+      dirs["/c"][2] = entry("/c/four")
+      app:refresh()
+      answer("/c")
+      assert.same({}, notices, "Another folder has no such file")
+    end)
+
+    -- What a viewer hands to the one that replaces it.
+    local function saved(id, index)
+      return { history = {}, position = { id = id, index = index, top = 1, follow = true, query = "",
+        folds = { ["/a/b"] = false, ["/a/b/in"] = false, ["/a/old"] = false, ["/a/shut"] = true } } }
+    end
+    local function nested()
+      dirs["/a"] = { entry("/a/b", "directory"), entry("/a/shut", "directory"), entry("/a/one") }
+      dirs["/a/b"] = { entry("/a/b/in", "directory"), entry("/a/b/two") }
+      dirs["/a/b/in"] = { entry("/a/b/in/deep") }
+    end
+
+    it("opens the folders in it that were open, with the row that was selected", function()
+      nested()
+      launch{ restored = saved("/a/b/in/deep", 3) }
+      jobs = {}
+      assert.equal("/a", open_reads(), "What is still there is known once it has answered")
+      answer("/a")
+      assert.equal("/a/b", open_reads())
+      answer("/a/b")
+      assert.equal("/a/b/in", open_reads())
+      answer("/a/b/in")
+      assert.equal("b in deep two shut one", names())
+      assert.equal("/a/b/in/deep", app.focus:current().path)
+      assert.equal("", open_reads())
+      assert.equal(3, #jobs, "Nothing that is gone or shut is read")
+      app:refresh()
+      answer("/a")
+      answer("/a/b")
+      answer("/a/b/in")
+      assert.equal("b in deep two shut one", names())
+    end)
+
+    it("opens them after a first read that failed as well, and nothing glows", function()
+      nested()
+      launch{ restored = saved("/a/b/two", 3) }
+      jobs = {}
+      ui.set_motion(true)
+      answer("/a", false)
+      assert(wait(20))
+      answer("/a")
+      answer("/a/b")
+      answer("/a/b/in")
+      assert.equal("b in deep two shut one", names())
+      assert.equal("/a/b/two", app.focus:current().path)
+      assert.same({}, panel.list:changed_rows())
+    end)
+
+    it("does not sign in again after a visit to itself that could not", function()
+      launch{ start = { host = "box", path = "/a" } }
+      jobs = {}
+      dirs.problem = "me@box: Permission denied (publickey)"
+      panel.visit({ host = "box", path = "/a" })
+      answer("/a", false)
+      assert.is_nil(wait(300))
+      assert.truthy(draw():find("Sign-in to box failed", 1, true))
+      app:handle("refresh")
+      answer("/a")
+      assert.equal("b one", names())
+    end)
+
+    it("leaves the cursor where a key put it meanwhile", function()
+      nested()
+      launch{ restored = saved("/a/b/in/deep", 3) }
+      jobs = {}
+      answer("/a")
+      choose("one")
+      answer("/a/b")
+      answer("/a/b/in")
+      assert.equal("/a/one", app.focus:current().path)
+    end)
+
+    it("folds a restored folder that can't be read, and tells why", function()
+      nested()
+      launch{ restored = saved("/a/b/two", 3) }
+      jobs = {}
+      answer("/a")
+      answer("/a/b", false)
+      assert.equal("b shut one", names())
+      assert.equal("Cannot read /a/b", notices[#notices])
+      assert.equal("", open_reads())
+    end)
   end)
 
   it("keeps the folder until the next one answers", function()
@@ -309,6 +515,20 @@ describe("Files manager reads", function()
     assert.equal(entries, kept())
     for _ = 1, 5 do app.auto_refresh.run(app) poll() end
     assert.equal("", open_reads())
+  end)
+
+  it("reads a change that is reported right after a visit broke off", function()
+    answer("/a")
+    panel.visit(function(exec)
+      exec({ "list", "/c" })
+      error("broke off", 0)
+    end)
+    assert.is_false(pcall(answer, "/c"))
+    dirs["/a"] = { entry("/a/new") }
+    changed = { "/a" }
+    app.auto_refresh.run(app)
+    answer("/a")
+    assert.equal("new", names())
   end)
 
   it("leaves a visit alone when a change is reported meanwhile", function()
@@ -611,7 +831,8 @@ describe("Files manager reads", function()
     end)
 
     it("signs in once for one Ctrl+R", function()
-      panel.loc = { host = "box", path = "/a" }
+      launch{ start = { host = "box", path = "/a" } }
+      jobs = {}
       dirs.problem = "Connection refused"
       answer("/a", false)
       if open_reads() == "" then assert(wait("/a", 20)) end
