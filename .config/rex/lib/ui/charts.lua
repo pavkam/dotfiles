@@ -78,13 +78,10 @@ function ui.chip_grid(opts)
     while columns > 1 and math.floor((w - gap * (columns - 1)) / columns) < least do columns = columns - 1 end
     return columns, gap, math.max(1, math.floor((w - gap * (columns - 1)) / columns))
   end
-  function methods:draw(w, h)
+  function methods:build(w, h)
     local chips = ui.resolve(self.chips, self, w, h) or {}
-    local lines = {}
-    if #chips == 0 then
-      for i = 1, h do lines[i] = ui.line(w, {}) end
-      return lines
-    end
+    if #chips == 0 then return ui.spacer{} end
+    local lines = ui.column{}
     local columns, gap, size = self:layout(w, #chips)
     local rows = math.ceil(#chips / columns)
     local top = self.center ~= false and h > rows and math.floor((h - rows) / 2) or 0
@@ -101,7 +98,7 @@ function ui.chip_grid(opts)
           end
         end
       end
-      lines[y] = ui.line(w, spans)
+      lines[y] = ui.label{ spans = spans }
     end
     return lines
   end
@@ -112,7 +109,7 @@ function ui.chip_grid(opts)
     end
     return false
   end
-  return ui.widget(opts, methods)
+  return ui.component(opts, methods)
 end
 
 -- Braille dots: two columns and four rows per cell, bottom row first.
@@ -131,7 +128,7 @@ local function finite(v) return type(v) == "number" and v == v and v ~= math.hug
 -- or function) or the visible peak, never below min_ceiling.
 function ui.plot(opts)
   local methods = { focusable = false }
-  function methods:draw(w, h)
+  function methods:build(w, h)
     local series = ui.resolve(self.series, self) or {}
     local columns, rows = w * 2, h * 4
     if self.on_sample then
@@ -205,7 +202,7 @@ function ui.plot(opts)
         end
       end
     end
-    local lines = {}
+    local lines = ui.column{}
     for y = 1, h do
       local spans = {}
       for x = 1, w do
@@ -219,11 +216,11 @@ function ui.plot(opts)
           spans[#spans + 1] = { braille(cell[1]), style }
         end
       end
-      lines[y] = ui.line(w, spans)
+      lines[y] = ui.label{ spans = spans }
     end
     return lines
   end
-  return ui.widget(opts, methods)
+  return ui.component(opts, methods)
 end
 
 -- Route a click to the sample under it, using the boxes of the same layout
@@ -378,10 +375,8 @@ function ui.gauge_spans(width, fraction, opts)
 end
 
 local function single_row(opts, render)
-  return ui.widget(opts, { focusable = false, draw = function(self, w, h)
-    local lines = { ui.line(w, render(self, w)) }
-    for i = 2, h do lines[i] = ui.line(w, {}) end
-    return lines
+  return ui.component(opts, { focusable = false, build = function(self, w)
+    return ui.column{ ui.label{ spans = render(self, w) } }
   end })
 end
 
@@ -483,14 +478,12 @@ function ui.braille_spark(samples, width, opts)
 end
 
 -- Text and plots share the same clipping and sizing inside and outside cards.
+-- render(w, h) returns one entry per row: text, a list of spans or a node.
 function ui.rows(render, opts)
-  return ui.widget(opts, {
-    draw = function(_, w, h)
-      local rows, lines = render(w, h) or {}, {}
-      for i = 1, h do
-        local row = rows[i] or {}
-        lines[i] = ui.line(w, type(row) == "string" and { row } or row)
-      end
+  return ui.component(opts, {
+    build = function(_, w, h)
+      local rows, lines = render(w, h) or {}, ui.column{}
+      for i = 1, h do lines[i] = ui.content(rows[i] or {}, { height = 1 }) end
       return lines
     end,
   })
@@ -629,7 +622,7 @@ local wall = { focusable = false, transitions = false }
 
 function ui.chip_wall(opts)
   opts.state = { clock = 0, phase = 0, weights = {} }
-  return ui.widget(opts, wall)
+  return ui.component(opts, wall)
 end
 
 function wall:reroll()
@@ -638,12 +631,11 @@ function wall:reroll()
 end
 
 local function wall_frame(self, w, h, now)
-  local st, lines, sample = self.state, {}, self.sample
+  local st, lines, sample = self.state, ui.column{}, self.sample
   if not sample or w < 4 then
-    for y = 1, h do
-      lines[y] = ui.line(w, y == math.floor(h / 2) and { { self.empty or "Loading…", "muted" } } or {}, { align = "center" })
-    end
-    return lines
+    if h < 2 then return ui.spacer{} end
+    return ui.column{ ui.spacer{ height = math.floor(h / 2) - 1 },
+      ui.label{ text = { self.empty or "Loading…", "muted" }, align = "center" } }
   end
   local dt = st.last and math.max(0, math.min(now - st.last, 0.25)) or 0
   local moving = ui.motion_enabled() and not self.paused
@@ -695,12 +687,12 @@ local function wall_frame(self, w, h, now)
       end
       x = x0 + size + 1
     end
-    lines[row] = ui.line(w, spans)
+    lines[row] = ui.label{ spans = spans }
   end
   return lines
 end
 
-function wall:draw(w, h)
+function wall:build(w, h)
   local sample = self.data()
   self.sample, self.paused = sample, ui.resolve(self.pause, self)
   if sample and not self.seed then
@@ -718,14 +710,16 @@ function wall:draw(w, h)
       self.fits[room] = fit
     end
   end
-  self.lines = wall_frame(self, w, h, os.clock())
-  return self.lines
+  self.shown = nil
+  return wall_frame(self, w, h, os.clock())
 end
 
 function wall:overlay(lines, now, box)
   if not self.sample or self.paused or not ui.motion_enabled() then return false end
   local interval = 0.1
-  if now >= self.state.last + interval then self.lines = wall_frame(self, box.w, box.h, now) end
-  for i = 1, box.h do lines[i] = self.lines[i] end
+  if now >= self.state.last + interval then
+    self.shown = ui.compose(wall_frame(self, box.w, box.h, now), box.w, box.h)
+  end
+  for i, line in ipairs(self.shown or {}) do lines[i] = line end
   return self.state.last + interval
 end

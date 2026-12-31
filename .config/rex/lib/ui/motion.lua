@@ -258,7 +258,7 @@ function ui.rolling(key, number, fmt)
 end
 
 -- Lay a style under a whole drawn row, keeping the styles of its cells.
-function ui.tint(line, code)
+local function tint(line, code)
   return "\27[" .. code .. "m" .. line:gsub("\27%[0m", "\27[0;" .. code .. "m") .. "\27[0m"
 end
 
@@ -290,7 +290,14 @@ end
 function ui.glow_line(line, age)
   if age < 0 or age >= ui.motion.glow then return nil end
   local codes = ui.glow_codes()
-  return ui.tint(line, codes[math.floor(age / ui.motion.glow * #codes) + 1])
+  return tint(line, codes[math.floor(age / ui.motion.glow * #codes) + 1])
+end
+
+-- Lay the glow over drawn row y of an overlay. False once it has faded.
+function ui.glow(lines, y, age)
+  local line = lines[y] and ui.glow_line(lines[y], age)
+  if line then lines[y] = line end
+  return line ~= nil and line ~= false
 end
 
 -- Presentation is separate from layout. Always paint the latest text and
@@ -399,7 +406,7 @@ local function transition_line(line, kind, step)
   elseif depth == 256 then code = "48;5;" .. (step < 3 and 236 or 234)
   else code = step < 3 and "2" or "" end
   if code == "" then return line end
-  return ui.tint(line, code)
+  return tint(line, code)
 end
 
 function transitions:due(now)

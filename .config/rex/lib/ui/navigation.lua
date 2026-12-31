@@ -79,6 +79,7 @@ function ui.tabs(opts)
   tabs.height, tabs.search_header = 2, true
   if tabs.transitions == nil then tabs.transitions = false end
   local handle, select_accelerator = tabs.handle, tabs.accelerate
+  tabs.hits, tabs.option_boxes = {}, {}
   function tabs:accelerate(letter)
     if select_accelerator(self, letter) then return true end
     for _, control in ipairs(ui.resolve(self.options, self) or {}) do
@@ -100,15 +101,14 @@ function ui.tabs(opts)
     if key == "tab" then key = "right" elseif key == "backtab" then key = "left" end
     return handle(self, key, y, x) or self:activate_option(key)
   end
-  function tabs:draw(columns, h, _, header_width)
+  function tabs:build(columns, h, _, header_width)
     local available = header_width or columns
     -- Keep the edge cell neutral so the terminal's outer gutter stays unfilled.
     local inset = math.min(1, available)
-    local boxes, reserved = fit_options(self, ui.resolve(self.options, self), available - inset)
-    self.option_boxes, self.drawn_index = boxes, self.index
+    local controls, reserved = fit_options(self, ui.resolve(self.options, self), available - inset)
+    self.drawn_index = self.index
     local w = available - inset - reserved
     local names, positions, total, padding = {}, {}, 0, 2
-    self.hits = {}
     -- Modes: icon and label, label, then the active label with icons for the
     -- rest, before abbreviations: icon and short label, a tighter icon and
     -- short label, short label. Without icons, collapsed tabs would be bare
@@ -147,7 +147,7 @@ function ui.tabs(opts)
       total = total + 2 * padding * #names
       if total <= w then fits = true break end
     end
-    local bar, used = { string.rep(" ", inset) }, 0
+    local bar = ui.row{ height = 1, ui.spacer{ width = inset } }
     if not fits and #self.items > 1 and w >= 12 then
       -- Pager: the active tab between arrows, which select its neighbours.
       local item = self.items[self.index]
@@ -161,51 +161,51 @@ function ui.tabs(opts)
       if ui.width(label) > room then label, at = ui.fit_head(label, room), nil end
       local active = not self.disabled
       local first, last = self.index > 1, self.index < #self.items
-      bar[#bar + 1] = ui.paint(ui.theme.accent, first and " ‹ " or "   ")
+      -- An arrow selects the tab it points to.
       local size = ui.width(label) + 2
-      bar[#bar + 1] = ui.line(size, ui.caption_spans(label, active and at, active and "tab_text" or "muted"), {
-        align = "center", background = active and "tab_background" or nil })
-      bar[#bar + 1] = ui.paint(ui.theme.accent, last and " › " or "   ")
-      used = size + 6
-      if first then self.hits[self.index - 1] = { inset + 1, inset + 3 } end
-      self.hits[self.index] = { inset + 4, inset + 3 + size }
-      if last then self.hits[self.index + 1] = { inset + size + 4, inset + size + 6 } end
-      if ui.width(count) + 1 <= w - used then
-        bar[#bar + 1] = ui.paint(ui.theme.muted, " " .. count)
-        used = used + ui.width(count) + 1
+      bar[2] = ui.label{ text = { first and " ‹ " or "   ", "accent" }, width = 3, tab = first and self.index - 1 }
+      bar[3] = ui.label{ spans = ui.caption_spans(label, active and at, active and "tab_text" or "muted"), width = size,
+        align = "center", background = active and "tab_background" or nil, tab = self.index }
+      bar[4] = ui.label{ text = { last and " › " or "   ", "accent" }, width = 3, tab = last and self.index + 1 }
+      if ui.width(count) + 1 <= w - size - 6 then
+        bar[5] = ui.label{ text = { " " .. count, "muted" }, width = ui.width(count) + 1 }
       end
       names = {}
     end
     for i, name in ipairs(names) do
       if w > 0 and (total <= w or i == self.index) then
-        local size = math.min(w, ui.width(name) + 2 * padding)
         local active = i == self.index and not self.disabled
         local style = active and "tab_text" or "muted"
-        bar[#bar + 1] = ui.line(size, ui.caption_spans(name, not self.disabled and positions[i], style), {
-          align = "center",
-          background = active and "tab_background" or nil,
-        })
-        self.hits[i] = { inset + used + 1, inset + used + size }
-        used = used + size
+        bar[#bar + 1] = ui.label{ spans = ui.caption_spans(name, not self.disabled and positions[i], style),
+          width = math.min(w, ui.width(name) + 2 * padding), align = "center",
+          background = active and "tab_background" or nil, tab = i }
       end
     end
-    bar[#bar + 1] = string.rep(" ", w - used)
-    local x = inset + w + 2
-    for _, box in ipairs(boxes) do
-      box.x = x
-      bar[#bar + 1] = " " .. box.control:draw(box.w, 1, false)[1]
-      x = x + box.w + 1
+    bar[#bar + 1] = ui.spacer{}
+    for _, box in ipairs(controls) do
+      bar[#bar + 1] = ui.spacer{ width = 1 }
+      bar[#bar + 1] = ui.row{ width = box.w, box.control }
     end
-    if #boxes > 0 then bar[#bar + 1] = " " end
-    local lines = { table.concat(bar) }
-    if (h or self.height) > 1 then lines[2] = divider:draw(columns)[1] end
+    if #controls > 0 then bar[#bar + 1] = ui.spacer{ width = 1 } end
+    self.drawn_controls = {}
+    for _, box in ipairs(controls) do self.drawn_controls[box.control] = true end
+    return ui.column{ bar, (h or self.height) > 1 and divider or nil }
+  end
+  -- Tabs and options answer the pointer where the layout put them.
+  function tabs:placed(boxes, columns)
+    self.hits, self.option_boxes = {}, {}
+    for _, box in ipairs(boxes) do
+      if box.node.tab then self.hits[box.node.tab] = { box.x, box.x + box.w - 1 }
+      elseif self.drawn_controls[box.node] then
+        self.option_boxes[#self.option_boxes + 1] = { control = box.node, x = box.x, w = box.w }
+      end
+    end
     -- A tab change slides an accent segment from the old tab to the new one.
     local from, to = self.slide_hits and self.slide_index and self.slide_hits[self.slide_index], self.hits[self.index]
     if self.slide_index and self.slide_index ~= self.index and from and to and ui.motion_enabled() then
       self.slide = { from = from, to = to, start = os.clock(), width = columns }
     end
     self.slide_index, self.slide_hits = self.index, self.hits
-    return lines
   end
   function tabs:overlay(lines, now, box)
     local slide = self.slide
@@ -228,7 +228,7 @@ function ui.tabs(opts)
     local first = math.floor(slide.from[1] + (slide.to[1] - slide.from[1]) * e + 0.5)
     local last = math.floor(slide.from[2] + (slide.to[2] - slide.from[2]) * e + 0.5)
     if last >= first then
-      lines[2] = ui.splice(lines[2], first, last, ui.paint(ui.theme.accent, string.rep("━", last - first + 1)))
+      ui.place(lines, ui.fill{ glyph = "━", style = "accent" }, first, 2, last - first + 1)
     end
     return true
   end
@@ -245,14 +245,12 @@ end
 -- to records, and clicking a continuation line selects the same item.
 function ui.records(opts)
   local view = ui.list(opts)
-  function view:draw(w, h, focused)
+  function view:build(w, h, focused)
     if #self.rows == 0 then
       self.preview_hits, self.visible = {}, 1
-      local lines = {}
-      if h > 0 then self:draw_empty(lines, w, h, "  ") end
-      return lines
+      return self:empty_rows(w, h, "  ")
     end
-    local rendered, lines = {}, {}
+    local rendered, lines = {}, ui.column{}
     local function rows(i)
       if not rendered[i] then rendered[i] = self.render(self.rows[i].item, math.max(1, w - 2), i == self.index, h) end
       return rendered[i]
@@ -287,13 +285,19 @@ function ui.records(opts)
         if n == 1 and spans.columns then
           lines[#lines + 1] = ui.table_record(spans, w, active, focused)
         else
-          local parts = { { active and n == 1 and "❯ " or "  ", focused and "focus" or "muted" } }
-          for _, span in ipairs(spans) do
-            if active and type(span) == "table" and span[2] == "muted" then span = { span[1], "text" } end
-            parts[#parts + 1] = span
+          local background = active and (focused and "selection" or "selection_inactive") or nil
+          local gutter = { active and n == 1 and "❯ " or "  ", focused and "focus" or "muted" }
+          if spans.draw or spans.axis then
+            lines[#lines + 1] = ui.row{ height = 1,
+              ui.label{ text = gutter, width = 2, background = background }, spans }
+          else
+            local parts = { gutter }
+            for _, span in ipairs(spans) do
+              if active and type(span) == "table" and span[2] == "muted" then span = { span[1], "text" } end
+              parts[#parts + 1] = span
+            end
+            lines[#lines + 1] = ui.label{ spans = parts, background = background }
           end
-          lines[#lines + 1] = ui.line(w, parts,
-            { background = active and (focused and "selection" or "selection_inactive") or nil })
         end
         self.preview_hits[#lines] = i
       end
@@ -304,7 +308,7 @@ function ui.records(opts)
         if #lines + 1 + (self.whole_records and #rows(i + 1) or 1) > h then break end
         local parts = { { "  ", "muted" } }
         for _, span in ipairs(line) do parts[#parts + 1] = span end
-        lines[#lines + 1] = ui.line(w, parts)
+        lines[#lines + 1] = ui.label{ spans = parts }
       end
     end
     return lines

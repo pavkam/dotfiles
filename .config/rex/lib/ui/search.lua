@@ -69,8 +69,8 @@ function ui.draw_search(app, field, frame, w)
     field.prefix = app.source and (app.source.pending_read or app.source.due) and " Searching… "
       or app.source and " Search " or " Filter loaded "
   end
-  local lines, _, col = field:draw(width, 1, true)
-  frame[1] = (frame[1] or string.rep(" ", left)) .. lines[1]
+  local lines, _, _, col = ui.compose(field, width, 1, field)
+  frame[1] = (frame[1] or ui.compose(ui.spacer{}, left, 1)[1]) .. lines[1]
   app.search_x = left + 1
   return col and 1, col and left + col
 end

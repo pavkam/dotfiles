@@ -135,39 +135,40 @@ local files, err = ui.file_view { on_open = function(_, entry) notice = entry.pa
 local easings = { "linear", "out_cubic", "in_out_cubic", "out_back", "out_expo" }
 local replay_start, counter_spring, counter_target = nil, ui.spring(0, 0.12, 0.002), 0
 local spinner_kinds = { "braille", "dots", "line" }
-local function motion_lines(w, h, now)
-  local lines = {}
+local function motion_rows(w, now)
   local t = replay_start and (now - replay_start) / ui.motion.glow or 1
-  lines[1] = ui.line(w, { { "Easing", "title" }, { "  ↵ replays · ui.motion.glow = " .. ui.motion.glow .. " s", "muted" } })
+  local rows = { { { "Easing", "title" }, { "  ↵ replays · ui.motion.glow = " .. ui.motion.glow .. " s", "muted" } } }
   local track = math.max(4, w - 16)
   for i, name in ipairs(easings) do
     local pos = math.max(0, math.min(track - 1, math.floor(ui.ease[name](t) * (track - 1) + 0.5)))
-    lines[i + 1] = ui.line(w, { { ("  %-13s"):format(name), "muted" },
-      { string.rep("─", pos), "border" }, { "●", "focus" }, { string.rep("─", track - pos - 1), "border" } })
+    rows[i + 1] = ui.row{ height = 1, ui.label{ text = { ("  %-13s"):format(name), "muted" }, width = 15 },
+      ui.fill{ width = pos, style = "border" }, ui.label{ text = { "●", "focus" }, width = 1 },
+      ui.fill{ width = track - pos - 1, style = "border" }, ui.spacer{} }
   end
-  lines[7] = ""
+  rows[7] = {}
   local spin = { { "Spinners", "title" }, "  " }
   for _, kind in ipairs(spinner_kinds) do
     local glyph = replay_start and ui.spinner(kind):frame(now) or ui.spinner(kind).frames[1]
     spin[#spin + 1] = { glyph, "accent" }
     spin[#spin + 1] = { " " .. kind .. "   ", "muted" }
   end
-  lines[8] = ui.line(w, spin)
-  lines[9] = ui.line(w, { { "Counter ", "title" }, { ("  %6d"):format(math.floor(counter_spring:value(now) + 0.5)), "bright" },
-    { "  spring, half-life 0.12 s", "muted" } })
-  local swatch = "Ramp      "
-  for _, code in ipairs(ui.ramp()) do swatch = swatch .. ui.paint(code, "━━━") .. " " end
-  for _, code in ipairs(ui.ramp({ "focus", "accent", "info", "muted" }, 8)) do swatch = swatch .. ui.paint(code, "━") end
-  lines[10] = swatch .. string.rep(" ", math.max(0, w - 10 - 5 * 4 - 8))
-  lines[11] = ui.line(w, { { "Motion  ", "title" }, { ui.motion_enabled() and "  on" or "  off (REX_UI_MOTION=off)", "muted" } })
-  for i = 1, h do lines[i] = lines[i] or "" end
-  return lines
+  rows[8] = spin
+  rows[9] = { { "Counter ", "title" }, { ("  %6d"):format(math.floor(counter_spring:value(now) + 0.5)), "bright" },
+    { "  spring, half-life 0.12 s", "muted" } }
+  local swatch = { "Ramp      " }
+  for _, code in ipairs(ui.ramp()) do
+    swatch[#swatch + 1] = { "━━━", code }
+    swatch[#swatch + 1] = " "
+  end
+  for _, code in ipairs(ui.ramp({ "focus", "accent", "info", "muted" }, 8)) do swatch[#swatch + 1] = { "━", code } end
+  rows[10] = swatch
+  rows[11] = { { "Motion  ", "title" }, { ui.motion_enabled() and "  on" or "  off (REX_UI_MOTION=off)", "muted" } }
+  return rows
 end
-local motion_page = ui.widget({ focusable = true, hidden = true }, {
-  draw = function(_, w, h) return motion_lines(w, h, os.clock()) end,
-  overlay = function(_, lines, now, box)
-    local fresh = motion_lines(box.w, box.h, now)
-    for i = 1, box.h do lines[i] = fresh[i] end
+local motion_page = ui.rows(function(w) return motion_rows(w, os.clock()) end, {
+  focusable = true, hidden = true,
+  overlay = function(self, lines, now, box)
+    for i, line in ipairs((ui.compose(self:build(box.w, box.h), box.w, box.h))) do lines[i] = line end
     if replay_start and now - replay_start > ui.motion.glow + 0.6 then replay_start = nil end
     return replay_start ~= nil or not counter_spring:settled(now)
   end,

@@ -123,22 +123,26 @@ function ui.notice_footer(columns, options, message)
     if hit.row < #base then hits[#hits + 1] = hit end
   end
   local available = columns - (options.count_width or 0) - ((options.count_width or 0) > 0 and 1 or 0)
-  base[#base] = ui.line(math.max(0, available), { { ui.fit_head(message.text, available), message.style } })
+  available = math.max(0, available)
+  base[#base] = ui.row{ height = 1, cells = available, ui.label{ text = { message.text, message.style } } }
   return base
 end
 
 -- The divider row with the notice inset at its left: " ✓ Copied … ────".
+function ui.notice_row(message)
+  return ui.component({ height = 1 }, { build = function(_, columns)
+    local inset = columns >= 3 and 1 or 0
+    local room = columns - inset * 2
+    local used = math.min(ui.width(ui.text(message.text)), math.max(0, room - 2))
+    local row = ui.row{ ui.spacer{ width = inset }, ui.label{ text = { message.text, message.style }, width = used } }
+    if room - used >= 2 then row[3], row[4] = ui.spacer{ width = 1 }, ui.fill{ style = "divider" } end
+    row[#row + 1] = ui.spacer{ width = inset }
+    return row
+  end })
+end
+
 function ui.notice_divider(columns, message)
-  local inset = columns >= 3 and 1 or 0
-  local room = columns - inset * 2
-  local text = ui.fit_head(message.text, math.max(0, room - 2))
-  local used = ui.width(text)
-  local spans = { string.rep(" ", inset), { text, message.style } }
-  if room - used >= 2 then
-    spans[#spans + 1] = " "
-    spans[#spans + 1] = { string.rep("─", room - used - 1), "divider" }
-  end
-  return ui.line(columns, spans)
+  return ui.compose(ui.notice_row(message), columns, 1)[1]
 end
 
 -- The action name for a notice's key, checked before the app's own keys.

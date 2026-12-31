@@ -44,30 +44,20 @@ function document:counter(w)
   return self.body:counter(width - 2 * inset(width), 1)
 end
 
-function document:draw(w, h, focused)
-  local lines = {}
-  local cursor_row, cursor_col
+function document:build(w, h)
   local pad = inset(w)
-  local margin = string.rep(" ", pad)
-  local width = w - 2 * pad
   self.width, self.pad = w, pad
   local title = self.active == self.title
   self.offset = h >= 3 and 2 or h >= 2 and 1 or title and 1 or 0
-  if self.offset > 0 then
-    local heading, row, col = self.title:draw(width, 1, focused and title)
-    lines[1] = margin .. heading[1] .. margin
-    if row then cursor_row, cursor_col = row, pad + col end
-    if self.offset == 2 then lines[2] = ui.line(w, { string.rep("─", w) }, { style = "divider" }) end
+  self.body.placeholder = self.placeholder
+  local rows = ui.column{}
+  local function indented(node, height)
+    rows[#rows + 1] = ui.row{ height = height, ui.spacer{ width = pad }, node, ui.spacer{ width = pad } }
   end
-  if h > self.offset then
-    local body, row, col = self.body:draw(width, h - self.offset, focused and not title)
-    if row then cursor_row, cursor_col = row + self.offset, pad + col end
-    if self.body.value == "" and self.placeholder then
-      body[1] = ui.line(width, { { self.placeholder, "muted" } })
-    end
-    for _, line in ipairs(body) do lines[#lines + 1] = margin .. line .. margin end
-  end
-  return lines, cursor_row, cursor_col
+  if self.offset > 0 then indented(self.title, 1) end
+  if self.offset == 2 then rows[#rows + 1] = ui.fill{ height = 1, style = "divider" } end
+  if h > self.offset then indented(self.body, h - self.offset) end
+  return rows, self.active
 end
 
 function document:handle(key, data, x)
@@ -119,7 +109,7 @@ function document:handle(key, data, x)
 end
 
 function ui.document(opts)
-  local self = ui.widget(opts or {}, document)
+  local self = ui.component(opts or {}, document)
   self.title = ui.field { placeholder = self.title_hint or "Title", style = "focus" }
   self.body = ui.editor { word_wrap = true }
   local function copy(_, text)

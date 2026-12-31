@@ -16,17 +16,11 @@ function ui.size(w, h, compact_max)
 end
 
 local rule = {}
-function rule:draw(w, h)
+function rule:build(w)
   local style = ui.theme.border and "border" or "divider"
-  local lines = {}
-  if self.vertical then
-    for i = 1, h do lines[i] = ui.line(w, { { self.glyph, style } }) end
-  else
-    local inset = w >= 3 and 1 or 0
-    lines[1] = ui.line(w, { string.rep(" ", inset), { string.rep("─", w - inset * 2), style } })
-    for i = 2, h do lines[i] = string.rep(" ", w) end
-  end
-  return lines
+  if self.vertical then return ui.row{ ui.fill{ width = 1, glyph = self.glyph, style = style }, ui.spacer{} } end
+  local inset = w >= 3 and 1 or 0
+  return ui.row{ height = 1, ui.spacer{ width = inset }, ui.fill{ style = style }, ui.spacer{ width = inset } }
 end
 
 local function selected(master, app)
@@ -115,7 +109,7 @@ end
 --   min_detail = 30, min_side_height = 0, breakpoint = "l", collapse = "below" | "hidden", gutter = 1,
 --   toggle = checkbox, on_hide(split), detail_height = rows or function(split, height), on_select(split, item) }
 function ui.split(opts)
-  local divider = ui.widget({ glyph = opts.divider or "│", focusable = false }, rule)
+  local divider = ui.component({ glyph = opts.divider or "│", focusable = false }, rule)
   local node = { opts.master, divider, opts.detail, axis = "width" }
   for k, v in pairs(opts) do
     if k ~= "master" and k ~= "detail" then node[k] = v end

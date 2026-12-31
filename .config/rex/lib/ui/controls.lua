@@ -1,17 +1,14 @@
 local ui = ...
 
-local function single(opts, draw, handle)
+-- A one-row control. build(self, w, focus) returns its node.
+local function single(opts, build, handle)
   opts.height = opts.height or 1
   if opts.focusable == nil then opts.focusable = handle ~= nil end
-  return ui.widget(
-    opts,
-    {
-      draw = function(self, w, _, focus, header_width)
-        return { draw(self, header_width or w, focus and not self.disabled) }
-      end,
-      handle = handle,
-    }
-  )
+  return ui.component(opts, {
+    one_row = true,
+    build = function(self, w, _, focus) return build(self, w, focus and not self.disabled) end,
+    handle = handle,
+  })
 end
 
 local function spans(source, self)
@@ -20,6 +17,7 @@ local function spans(source, self)
   return { value }
 end
 
+-- Text at the left and at the right of one row. The right end keeps its cells.
 function ui.status(opts)
   opts.search_header = true
   if opts.transitions == nil then opts.transitions = false end
@@ -27,10 +25,15 @@ function ui.status(opts)
     local right = spans(self.right, self)
     local n = math.min(w, ui.measure(right))
     local gap = n > 0 and w > n and 1 or 0
+    local function text(content, width)
+      return ui.label{ spans = content, width = width, style = self.style, background = self.background,
+        align = self.align, bold = self.bold }
+    end
     local room = w - n - gap
-    local left = self.segments and ui.statusline(room, ui.resolve(self.segments, self, room), self.icons)
-      or ui.line(room, spans(self.left, self), self)
-    return left .. ui.line(gap, {}, self) .. ui.line(n, right, self)
+    local left = self.segments
+      and ui.segments{ width = room, segments = ui.resolve(self.segments, self, room), icons = self.icons }
+      or text(spans(self.left, self), room)
+    return ui.row{ left, ui.spacer{ width = gap, background = self.background }, text(right, n) }
   end)
 end
 
@@ -80,31 +83,38 @@ end
 
 -- The one section heading style: bold title, a rule to the edge and optional muted detail.
 -- Sections, grouped lists, detail documents and Help share it. Powerline segments are for locations only.
-function ui.section_line(w, title, opts)
-  opts = opts or {}
-  local inset = opts.inset or ""
-  local icon = ui.text(opts.icon)
-  local lead = icon ~= "" and ui.width(icon) + 1 or 0
-  title = ui.text(title)
-  local detail = ui.text(opts.detail)
-  local room = w - ui.width(inset) - lead - ui.width(title) - 1
-  local detail_width = ui.width(detail)
-  local show_detail = detail_width > 0 and room >= detail_width + 2
-  local rule_width = show_detail and room - detail_width - 1 or room
-  local spans = { inset }
-  if icon ~= "" then spans[#spans + 1] = { icon .. " ", opts.icon_style or "accent" } end
-  spans[#spans + 1] = { title, opts.style or "help_section" }
-  spans[#spans + 1] = { " " .. string.rep("─", math.max(0, rule_width)), "divider" }
-  spans[#spans + 1] = { show_detail and " " .. detail or "", opts.detail_style or "muted" }
-  return ui.line(w, spans)
+function ui.heading(opts)
+  return single(opts, function(self, w)
+    local inset, title, icon = ui.text(self.inset), ui.text(ui.resolve(self.title, self)), ui.text(self.icon)
+    local detail = ui.text(ui.resolve(self.detail, self))
+    local lead = icon ~= "" and ui.width(icon) + 1 or 0
+    local used = ui.width(inset) + lead + ui.width(title) + 1
+    local detail_width = ui.width(detail)
+    local shown = detail_width > 0 and w - used >= detail_width + 2
+    local left = { inset, { icon ~= "" and icon .. " " or "", self.icon_style or "accent" },
+      { title, self.style or "help_section" }, " " }
+    local tree = ui.row{ ui.label{ spans = left, width = math.min(w, used) }, ui.fill{ style = "divider" } }
+    if shown then
+      tree[3] = ui.label{ spans = { " ", { detail, self.detail_style or "muted" } }, width = detail_width + 1 }
+    end
+    return tree
+  end)
 end
 
--- Keep the title and its breathing room together. A reader, a list and a
--- rendered frame each have their own representation of an empty row.
+-- The heading as a finished row, for renderers that return rows.
+function ui.section_line(w, title, opts)
+  local heading = { title = title }
+  for name, value in pairs(opts or {}) do heading[name] = value end
+  return ui.compose(ui.heading(heading), w, 1)[1]
+end
+
+-- Keep a title and its breathing room together. Give 1 as the height when
+-- only the title fits.
 ui.section_height = 2
-function ui.append_section(rows, heading, blank, height)
-  rows[#rows + 1] = heading
-  if (height or ui.section_height) > 1 then rows[#rows + 1] = blank end
+function ui.add_heading(rows, heading, height)
+  rows[#rows + 1] = ui.heading(heading)
+  if (height or ui.section_height) > 1 then rows[#rows + 1] = ui.spacer{ height = 1 } end
+  return rows
 end
 
 -- Status lines and rules can head a section without a separate spacer widget.
@@ -115,14 +125,13 @@ end
 
 function ui.section(opts)
   if opts.transitions == nil then opts.transitions = false end
-  local function draw(self, w, h, _, header_width)
-    local lines = {}
-    ui.append_section(lines, ui.section_line(header_width or w, ui.resolve(self.title, self),
-      { detail = ui.resolve(self.detail, self), icon = self.icon, icon_style = self.icon_style }),
-      string.rep(" ", w), h or self.height)
-    return lines
-  end
-  return ui.widget(opts, { height = ui.section_height, compact_height = 1, draw = draw })
+  return ui.component(opts, {
+    height = ui.section_height, compact_height = 1,
+    build = function(self, _, h)
+      return ui.add_heading(ui.column{}, { title = ui.resolve(self.title, self), detail = ui.resolve(self.detail, self),
+        icon = self.icon, icon_style = self.icon_style }, h)
+    end,
+  })
 end
 
 function ui.rule(opts)
@@ -131,7 +140,7 @@ function ui.rule(opts)
   return single(opts, function(self, w)
     local style = self.style or "divider"
     if self.segments then
-      return ui.statusline(w, ui.resolve(self.segments, w) or {}, self.icons, style)
+      return ui.segments{ segments = ui.resolve(self.segments, w), icons = self.icons, divider = style }
     end
     local available = w - 4 -- Two ends, one cell of padding at either end.
     local badge = available > 0 and ui.resolve(self.badge, available)
@@ -145,14 +154,14 @@ function ui.rule(opts)
       left = ui.resolve(self.left, w) or {}
       used = ui.measure(left)
     end
-    local prefix = used > 0 and math.min(room, used + 1) or 0
-    local line = ui.line(prefix, left)
-      .. ui.line(room - prefix, { string.rep("─", room - prefix) }, { style = style })
-    if size == 0 then return line end
-    return line
-      .. ui.paint(ui.selection.edge, "")
-      .. ui.line(size + 2, badge, { align = "center", background = "selection" })
-      .. ui.paint(ui.selection.edge, "")
+    local tree = ui.row{ ui.label{ spans = left, width = used > 0 and math.min(room, used + 1) or 0 },
+      ui.fill{ style = style } }
+    if size > 0 then
+      tree[3] = ui.label{ text = "", style = ui.selection.edge, width = 1 }
+      tree[4] = ui.label{ spans = badge, align = "center", background = "selection", width = size + 2 }
+      tree[5] = ui.label{ text = "", style = ui.selection.edge, width = 1 }
+    end
+    return tree
   end)
 end
 
@@ -177,7 +186,7 @@ function ui.progress(opts)
     local cells = w - #label
     local spans = ui.progress_spans(cells, fraction, self.style)
     spans[#spans + 1] = { label, "title" }
-    return ui.line(w, spans)
+    return ui.label{ spans = spans }
   end)
 end
 
@@ -262,8 +271,8 @@ function ui.button(opts)
     local text, at = ui.caption(ui.resolve(self.label, self))
     local solid = not self.disabled and ui.resolve(self.primary, self)
     local label = solid and ("  " .. text .. "  ") or ("[ " .. text .. " ]")
-    return ui.line(w, ui.caption_spans(label, not self.disabled and at and at + 2, solid and "button" or style),
-      { align = "center" })
+    return ui.label{ spans = ui.caption_spans(label, not self.disabled and at and at + 2, solid and "button" or style),
+      align = "center" }
   end, function(self, key, value)
     if self.disabled or not activate(key, value) then return false end
     if self.on_press then self:on_press() end
@@ -289,7 +298,7 @@ function ui.checkbox(opts)
     local parts = { { mark, self.disabled and "muted" or self.checked and "success" or "muted" } }
     ui.caption_spans(label, not self.disabled and at, self.disabled and "muted" or focus and "active" or "text", parts)
     parts[#parts + 1] = { key, "muted" }
-    return ui.line(w, parts)
+    return ui.label{ spans = parts }
   end, function(self, key, value)
     if self.disabled or not activate(key, value) then return false end
     self.checked = not self.checked
@@ -323,7 +332,7 @@ function ui.selector(opts)
     end
     return false
   end
-  function methods:draw(w, _, focus)
+  function methods:build(w, _, focus)
     local labels, positions, sizes, parts = {}, {}, {}, {}
     for i, item in ipairs(self.items) do
       labels[i], positions[i] = ui.caption(ui.item_label(item))
@@ -344,7 +353,7 @@ function ui.selector(opts)
       self.hits[i] = { used + 1, used + sizes[i] }
       used = used + sizes[i]
     end
-    return { ui.line(w, parts) }
+    return ui.label{ spans = parts }
   end
   function methods:handle(key, _, x)
     if self.disabled or #self.items == 0 then return false end
@@ -366,7 +375,7 @@ function ui.selector(opts)
     return true
   end
   opts.index = math.max(1, math.min(opts.index or 1, #opts.items))
-  return ui.widget(opts, methods)
+  return ui.component(opts, methods)
 end
 
 function ui.text_view(opts)
@@ -415,27 +424,25 @@ function ui.text_view(opts)
     if w then self:prepare(w, self.page) end
     return self.top .. "/" .. #self.lines
   end
-  function methods:draw(w, h, focus)
+  function methods:build(w, h, focus)
     self:prepare(w, h)
     self.page = h
     self.top = ui.viewport(self.top, 1, #self.lines, h, false)
-    local lines = {}
+    local rows = ui.column{}
     for i = self.top, math.min(#self.lines, self.top + h - 1) do
       local row = self.lines[i]
-      if not self.render then
+      if self.render then rows[#rows + 1] = ui.row_content(row, { height = 1 })
+      else
         local style = self.styles and self.styles[i] or self.line_style and self.line_style(row, i)
         if self.word_wrap and self.scrollbar and h == 1 and i < #self.lines then
           row = ui.fit_head(row .. "…", self.content_width)
         end
-        row = ui.line(self.content_width, { row }, { style = style or focus and self.focus_style or self.style })
+        rows[#rows + 1] = ui.label{ text = row, style = style or focus and self.focus_style or self.style }
       end
-      lines[#lines + 1] = row
     end
-    if self.scrollbar then
-      ui.scrollbar.layout(self, w, h, self.top, #self.lines)
-      ui.scrollbar.paint(self, lines)
-    end
-    return lines
+    if not self.scrollbar then return rows end
+    ui.scrollbar.layout(self, w, h, self.top, #self.lines)
+    return ui.scrollbar.beside(self, rows)
   end
   function methods:handle(key, y, x)
     if key == "click" and self.bar and x == self.bar.x then return ui.scrollbar.press(self, y) end
@@ -447,5 +454,5 @@ function ui.text_view(opts)
     self.top = ui.viewport(n, 1, #self.lines, self.page, false)
     return true
   end
-  return ui.widget(opts, methods)
+  return ui.component(opts, methods)
 end

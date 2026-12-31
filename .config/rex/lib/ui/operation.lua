@@ -1,10 +1,12 @@
 local ui = ...
 
 -- A chronological tail. Only newly arrived rows animate, never a resize
--- or a switch to another data source. The heading stays pinned.
+-- or a switch to another data source. The heading stays pinned. heading(self, w)
+-- returns the options of ui.heading or a node, and render(event, w) the spans
+-- or the node of one row.
 local activity = { focusable = false }
 function ui.activity_feed(opts)
-  return ui.widget(opts, activity)
+  return ui.component(opts, activity)
 end
 
 function activity:update(scope, events)
@@ -25,15 +27,18 @@ function activity:update(scope, events)
   return self.height
 end
 
-function activity:draw(w, h)
-  local lines = {}
-  ui.append_section(lines, self:heading(w), string.rep(" ", w), math.min(self.heading_height or 1, h - 1))
+local function event_row(self, event, w)
+  return ui.row_content(event and self.render(event, w), { height = 1 })
+end
+
+function activity:build(w, h)
+  local lines = ui.column{}
+  local heading = self:heading(w)
+  if type(heading) == "table" and not heading.draw and not heading.axis then heading = ui.heading(heading) end
+  lines[1] = ui.row_content(heading, { height = 1 })
+  if math.min(self.heading_height or 1, h - 1) > 1 then lines[2] = ui.spacer{ height = 1 } end
   self.first_event = #lines + 1
-  for i = self.first_event, h do lines[i] = self.render(self.events[#self.events - h + i], w) end
-  if self.burst then
-    self.burst.lines = {}
-    for i, e in ipairs(self.burst.rows) do self.burst.lines[i] = self.render(e, w) end
-  end
+  for i = self.first_event, h do lines[i] = event_row(self, self.events[#self.events - h + i], w) end
   return lines
 end
 
@@ -49,11 +54,8 @@ function activity:overlay(lines, now, box)
   local bottom = math.min(#burst.rows, burst.first + math.floor(elapsed / step))
   for y = self.first_event, #lines do
     local i = bottom - #lines + y
-    local line = burst.lines[i]
-    if line then
-      local age = elapsed - (i - burst.first) * step
-      lines[y] = i >= burst.first and ui.glow_line(line, age) or line
-    else lines[y] = string.rep(" ", box.w) end
+    lines[y] = ui.compose(event_row(self, burst.rows[i], box.w), box.w, 1)[1]
+    if i >= burst.first then ui.glow(lines, y, elapsed - (i - burst.first) * step) end
   end
   return now + 0.05
 end
@@ -72,11 +74,12 @@ function ui.operation(opts)
       local text = work.summary or (work.cancelled and "Stopping safely…" or work.message or "Preparing…")
       local count = work.total and not work.summary and ("  %d of %d"):format(work.done, work.total) or ""
       local mark = work.summary and "" or spinner:frame() .. " "
-      return ui.line(w, { { mark, "accent" }, { ui.fit_head(text, math.max(0, w - #count - ui.width(mark)), true), "title" }, { count, "accent" } })
+      return ui.row{ height = 1, ui.label{ text = { mark, "accent" }, width = ui.width(mark) },
+        ui.label{ text = { text, "title" } }, ui.label{ text = { count, "accent" }, width = math.min(w, #count) } }
     end,
     render = function(e, w)
-      return ui.line(w, { { e.failed and "× " or "✓ ", e.failed and "danger" or "success" },
-        { ui.fit_tail(e.text, w - 2), "text" } })
+      return { { e.failed and "× " or "✓ ", e.failed and "danger" or "success" },
+        { ui.fit_tail(e.text, w - 2), "text" } }
     end,
   }
   work[1], work[2], work[3] = gap, feed, meter
@@ -221,9 +224,7 @@ function ui.item_prompt(owner, opts)
   local detail = count .. (count == 1 and " item" or " items")
   local heading = ui.status{ left = { { opts.title, "title" } }, right = { { detail, "muted" } } }
   local from = ui.status{ left = { { opts.source_label, "muted" } }, right = opts.source_detail }
-  local source = ui.widget({ height = 1 }, {
-    draw = function(_, w) return { ui.line(w, { { ui.fit_tail(opts.source, w), "title" } }) } end,
-  })
+  local source = ui.label{ text = opts.source, tail = true, style = "title" }
   local items = ui.list{
     items = opts.items, focusable = opts.inspect ~= nil, on_open = opts.inspect, wheel_select = true,
     draw_item = function(item, w, selected, focus)
@@ -236,10 +237,9 @@ function ui.item_prompt(owner, opts)
       local prefix = mark ~= "" and mark .. " " or ""
       local name = ui.fit_tail(item.label, w - ui.width(prefix))
       local color = active and "title" or (not result and item.style) or "text"
-      local line = ui.line(w, { { prefix, style }, { name, color } },
-        { background = selected and focus and "selection" or nil })
-      if result and ui.motion_enabled() then return ui.glow_line(line, os.clock() - result.at) or line end
-      return line
+      return ui.label{ spans = { { prefix, style }, { name, color } },
+        background = selected and focus and "selection" or nil,
+        glow = result and ui.motion_enabled() and os.clock() - result.at or nil }
     end,
   }
   local space = ui.label{ text = "" }

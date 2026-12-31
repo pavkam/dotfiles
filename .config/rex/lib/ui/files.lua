@@ -149,7 +149,7 @@ local function path_label(path, home)
   return path
 end
 
--- Render an individual tree row, with the same metrics as the browser.
+-- One tree row as a node, with the same metrics as the browser.
 function ui.file_row(columns, row, opts)
   local entry = row.entry
   local style = ui.file_style(entry)
@@ -185,8 +185,8 @@ function ui.file_row(columns, row, opts)
   end
   parts[#parts + 1] = { label:sub(cursor) .. suffix, name_style }
   parts[#parts + 1] = { link, "special" }
-  local style = { background = opts.selected and (opts.focus == false and "selection_inactive" or "selection") or nil }
-  return ui.line(columns, parts, style)
+  local band = opts.focus == false and "selection_inactive" or "selection"
+  return ui.label{ spans = parts, background = opts.selected and band or nil }
 end
 
 local function read_dir(path, block, folders)
@@ -198,7 +198,7 @@ local function read_dir(path, block, folders)
 end
 
 function ui.file_view(opts)
-  local view = ui.widget(opts, { focusable = true, search_header = true })
+  local view = ui.component(opts, { focusable = true, search_header = true })
   view.show_hidden = opts.show_hidden ~= false
   local source_block = opts.source_block
   local show_icons = opts.icons ~= false
@@ -346,11 +346,12 @@ function ui.file_view(opts)
     local entry = self:current()
     return load(path, entry and entry.path, nil, true)
   end
-  function view:draw_header(columns)
-    local segments = { { text = self:display_path(path), icon = folder_open, tail = true },
-      ui.resolve(self.context, self) }
-    return ui.statusline(columns, segments, show_icons)
+  local function location()
+    return ui.segments{ icons = show_icons, segments = {
+      { text = view:display_path(path), icon = folder_open, tail = true }, ui.resolve(view.context, view) } }
   end
+  -- Source search keeps the location above its own results.
+  function view.draw_header(_, columns) return ui.compose(location(), columns, 1)[1] end
   local function draw_row(row, columns, selected, focus)
     return ui.file_row(columns, row, {
       selected = selected, focus = focus, icons = show_icons,
@@ -364,13 +365,14 @@ function ui.file_view(opts)
     return draw_row({ entry = entry, matches = first and { { first, last } } }, columns, selected, focus)
   end
 
-  function view:draw(columns, rows, focus, header_width)
+  function view.build(_, columns, rows, focus)
     local available = math.max(0, rows - 1)
     visible_rows = available
     top = ui.viewport(top, selected, #shown, available, follow_selection)
-    local frame = { self:draw_header(header_width or columns) }
+    local frame = ui.column{ location() }
     if #shown == 0 and available > 0 then
-      frame[2] = ui.line(columns, { { query and "No matches" or opts.folders and "(no folders here)" or "(empty directory)", "muted" } })
+      frame[2] = ui.label{ text = query and "No matches" or opts.folders and "(no folders here)" or "(empty directory)",
+        style = "muted" }
     end
     for i = top, math.min(#shown, top + available - 1) do
       frame[i - top + 2] = draw_row(shown[i], columns, i == selected, focus)
@@ -383,13 +385,9 @@ function ui.file_view(opts)
     local active = false
     for i = top, math.min(#shown, top + visible_rows - 1) do
       local at = changed_at[shown[i].entry.path]
-      local line = lines[i - top + 2]
-      if at and line then
-        local glowing = ui.glow_line(line, now - at)
-        if glowing then
-          active = true
-          if i ~= selected then lines[i - top + 2] = glowing end
-        end
+      if at and now - at < ui.motion.glow and lines[i - top + 2] then
+        active = true
+        if i ~= selected then ui.glow(lines, i - top + 2, now - at) end
       end
     end
     for p, at in pairs(changed_at) do

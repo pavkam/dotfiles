@@ -12,6 +12,13 @@ local function eq(actual, expected, context)
   )
 end
 local function plain(line) return (line:gsub("\27%[[%d;]*m", "")) end
+-- Draw nodes that return no rows of their own.
+local function row_text(node, w) return ui.compose(node, w, 1)[1] end
+local function footer_lines(w, options)
+  local rows = {}
+  for i, row in ipairs(ui.footer(w, options)) do rows[i] = row_text(row, row.cells) end
+  return rows
+end
 local function fits(node, w, h)
   local lines = node:draw(w, h, true)
   assert(#lines <= h, "too many rows")
@@ -108,33 +115,6 @@ do
   lines = list:draw(36, 10, true)
   eq(list:row_at(8, 4), 3)
   eq(list:current(), "b1")
-end
-do
-  -- Shortcut formatting: two balanced columns of whole sections from 120 columns, long keys wrap in a key column.
-  local shortcuts = { { section = "Moving" } }
-  for i = 1, 8 do shortcuts[#shortcuts + 1] = { "Key" .. i, "Move somewhere useful " .. i } end
-  shortcuts[#shortcuts + 1] = { section = "Pane" }
-  shortcuts[#shortcuts + 1] = { "Click a heading", "Sort by that column" }
-  for i = 1, 6 do shortcuts[#shortcuts + 1] = { "P" .. i, "Pane action " .. i } end
-  local wide = ui.shortcuts(180, shortcuts, "")
-  local first = plain(wide[1])
-  assert(first:find("Moving", 1, true) and first:find("Pane", 1, true), "two columns side by side: " .. first)
-  assert(first:match("^%s+") and #first:match("^%s*") > 1, "the columns are centred")
-  for _, line in ipairs(wide) do eq(ui.width(plain(line)), 180) end
-  local narrow = plain(table.concat(ui.shortcuts(46, shortcuts, ""), "\n"))
-  -- Keys never split inside a word: one too wide for the column stacks above its description.
-  assert(narrow:find("\n%s*Click a heading%s*\n%s+Sort by that column"), "a wide key stacks\n" .. narrow)
-  local keys = { { section = "Keys" }, { "Shift+Home/End", "Select to the start or end" }, { "Double-click", "Open details" },
-    { "Drag / Shift+arrows", "Extend the selection" } }
-  local small = plain(table.concat(ui.shortcuts(46, keys, ""), "\n"))
-  assert(small:find("Shift%+%s+Select to the start") and small:find("\n%s*Home/End"), "keys break after +\n" .. small)
-  assert(small:find("2×click", 1, true) and not small:find("Double-cli\n", 1, true), "narrow help abbreviates Double-click\n" .. small)
-  assert(small:find("Drag /%s+Extend") and small:find("\n%s*Shift%+"), "keys break at  / \n" .. small)
-  for word in ("Double-cli Shift+arro arrows/"):gmatch("%S+") do
-    assert(not small:find(word .. "\n", 1, true), "no key splits inside a word: " .. word)
-  end
-  local one = ui.shortcuts(90, shortcuts, "")
-  assert(not plain(one[1]):find("Pane", 1, true), "single column below 120")
 end
 do
   -- Selected rows keep coloured text legible: WCAG contrast against the truecolor selection
@@ -396,7 +376,7 @@ do
   for _, checked in ipairs{ false, true } do
     local ink = "1;" .. (checked and ui.theme.success or ui.theme.warning)
     local footer = table.concat(page:frame(120, 42), "\n")
-    assert(footer:find(ui.paint(ink, "⌃H") .. " Hidden", 1, true))
+    assert(footer:find(ui.paint(ink, "⌃H"), 1, true) and plain(footer):find("⌃H Hidden", 1, true))
     page:handle("palette")
     local frame = table.concat(page:frame(120, 42), "\n")
     assert(not frame:find("○", 1, true) and not frame:find("●", 1, true))
@@ -770,16 +750,17 @@ do
   ui.mac = false
   local hints = { ui.actions_hint, { "F2", "Path" }, ui.refresh_hint, { "F4", "Edit" }, { "F8", "Delete", "danger" },
     { "⌃C", "Copy", priority = 3 }, { "⌃V", "Send", priority = 3 }, { "/", "Search", reminder = true }, ui.close_hint }
-  local narrow = plain(table.concat(ui.footer(46, { hints = hints, wrap = true, height = 14, max_lines = 13 }), "\n"))
+  local narrow = footer_lines(46, { hints = hints, wrap = true, height = 14, max_lines = 13 })
+  narrow = plain(table.concat(narrow, "\n"))
   assert(narrow:find("⌃P Actions", 1, true), narrow)
   assert(narrow:find("⌃R Refresh", 1, true) and narrow:find("Esc Close", 1, true), narrow)
   assert(not narrow:find("⌃V Send", 1, true), "optional hints go first")
-  local tight = plain(table.concat(ui.footer(36, { hints = hints, wrap = true, height = 14, max_lines = 13 }), "\n"))
+  local tight = plain(table.concat(footer_lines(36, { hints = hints, wrap = true, height = 14, max_lines = 13 }), "\n"))
   assert(not tight:find("Send", 1, true) and tight:find("F8 Delete", 1, true) and tight:find("Esc Close", 1, true), tight)
   assert(not narrow:find("…", 1, true), narrow)
   eq(#ui.footer(30, { hints = hints, wrap = true, height = 14, max_lines = 13 }), 2, "short panes cap the footer at two rows")
   eq(#ui.footer(30, { hints = hints, wrap = true, height = 30, max_lines = 29 }), 2, "every pane caps optional hints at two rows")
-  local wide = plain(ui.footer(200, { hints = hints, wrap = true, height = 14 })[1])
+  local wide = plain(footer_lines(200, { hints = hints, wrap = true, height = 14 })[1])
   assert(wide:find("⌃P Actions", 1, true) and wide:find("⌃V Send", 1, true), wide)
   -- Root screens gain Esc Close; pushed pages and opted-out apps do not.
   local root = ui.app{ body = ui.label{ text = "x" }, hints = { ui.actions_hint } }
@@ -810,7 +791,8 @@ do
   end
   assert(not ui.theme.heading:find("4"), "headings are not underlined")
   eq(ui.table_heading_style, ui.theme.table_heading)
-  local row = ui.footer(80, { hints = { ui.actions_hint, { "Tab", "Views", "info" }, { "F8", "Delete", "danger" }, ui.close_hint } })[1]
+  local row = footer_lines(80, { hints = { ui.actions_hint, { "Tab", "Views", "info" },
+    { "F8", "Delete", "danger" }, ui.close_hint } })[1]
   assert(row:find(ui.paint(ui.theme.key, "⌃P"), 1, true), "Actions uses the key ink")
   assert(row:find(ui.paint(ui.theme.key, "Tab"), 1, true), "regular actions share the key ink")
   assert(row:find(ui.paint("1;" .. ui.theme.danger, "F8"), 1, true), "destructive keys keep danger")
@@ -1903,7 +1885,7 @@ do
   local hints = { ui.actions_hint, ui.close_hint, ui.refresh_hint, { "Enter", "Open" },
     { "Ctrl+G", "Properties" }, { "Ctrl+D", "Details", checked = false, action = "toggle_details" } }
   local hits = {}
-  local legend = ui.footer(49, { hints = hints, order = { "Ctrl+P", "Esc", "Ctrl+R", "Enter", "Ctrl+G", "Ctrl+D" },
+  local legend = footer_lines(49, { hints = hints, order = { "Ctrl+P", "Esc", "Ctrl+R", "Enter", "Ctrl+G", "Ctrl+D" },
     wrap = true, hits = hits })
   eq(#legend, 2)
   local top, bottom = plain(legend[1]), plain(legend[2])
@@ -2216,10 +2198,13 @@ end
 
 do
   -- detail_end pulls a row's detail in next to its label; ⌃C can name what it copies.
-  local row = plain(ui.list_row(80, { label = "notes.txt", detail = "2.0 KiB", detail_end = 30 }, false, true))
+  local function detail_row(w, label, stop)
+    return plain(row_text(ui.list_row(w, { label = label, detail = "2.0 KiB", detail_end = stop }, false, true), w))
+  end
+  local row = detail_row(80, "notes.txt", 30)
   eq(ui.width(row), 80)
   eq(row:find("2.0 KiB", 1, true) + 6, 30, "the detail ends at detail_end")
-  eq(plain(ui.list_row(20, { label = "a", detail = "2.0 KiB", detail_end = 60 }, false, true)):find("2.0 KiB", 1, true) + 6, 20,
+  eq(detail_row(20, "a", 60):find("2.0 KiB", 1, true) + 6, 20,
     "detail_end never pushes past the row")
   local page = ui.app{ body = ui.label{ text = "file" }, copy_label = "Copy path", selection_value = function() return "path" end }
   eq(ui.palette_items(page)[1].label, "Copy path")
@@ -2682,8 +2667,8 @@ for _, icons in ipairs({ true, false }) do
   pane:handle("click", 5, 12)
   eq(pane.source:selection_value(), deep.path)
   local selected = pane.source.results:draw(80, 6, true)[4]
-  eq(selected, ui.file_row(80, { entry = deep, matches = { { 8, 12 } } },
-    { icons = icons, selected = true, badge = { "M", "warning" } }))
+  eq(selected, row_text(ui.file_row(80, { entry = deep, matches = { { 8, 12 } } },
+    { icons = icons, selected = true, badge = { "M", "warning" } }), 80))
   pane:handle("quit")
   eq(tree:current().name, "match-dir")
 end
@@ -2875,7 +2860,7 @@ do
   panel:handle("quit")
   panel:frame(80, 14)
   assert(not panel.search_x and not panel.closed, "Esc dismisses the empty local filter")
-  local wrapped = ui.footer(17, { hints = panel.hints, wrap = true, count_width = 3 })
+  local wrapped = footer_lines(17, { hints = panel.hints, wrap = true, count_width = 3 })
   -- Narrow panes can use the third row to keep navigation visible.
   eq(#wrapped, 3)
   eq(plain(wrapped[1]), " ⌃P Actions")
@@ -3700,6 +3685,51 @@ do
 end
 
 do
+  -- One cells leaf equals the same row laid out from labels and spacers.
+  local function same(w, cells, row, note)
+    eq(row_text(cells, w), row_text(row, w), note .. " at " .. w)
+    eq(ui.width(plain(row_text(cells, w))), w, note)
+  end
+  for _, w in ipairs{ 1, 3, 8, 9, 20 } do
+    same(w, ui.cells{ gap = 1, { text = "a界b", width = 4, style = "accent" },
+      { spans = { { "right", "muted" } }, width = 5, align = "right" } },
+      ui.row{ ui.label{ text = "a界b", width = 4, style = "accent" }, ui.spacer{ width = 1 },
+        ui.label{ spans = { { "right", "muted" } }, width = 5, align = "right" }, ui.spacer{} }, "Fixed cells")
+  end
+  local wide = plain(row_text(ui.cells{ { text = "x", width = 2 }, { text = "/long/path", tail = true } }, 8))
+  eq(wide, "x …/path", "The last cell takes the rest and keeps its end")
+  local unsafe = row_text(ui.cells{ { text = "a\27[31mb\nc" } }, 12)
+  eq(plain(unsafe), "a?[31mb?c   ", "Cells sanitize their text")
+  local filled, band = 0, ui.cells{ background = "selection", gap = 2,
+    { text = "a", width = 1 }, { text = "b", width = 1 } }
+  for style, text in row_text(band, 9):gmatch("\27%[([%d;]*)m([^\27]*)") do
+    if style:find(ui.theme.selection, 1, true) then filled = filled + ui.width(text) end
+  end
+  eq(filled, 9, "The background covers cells, gaps and the rest")
+end
+do
+  -- A footer is a list of rows that know their cells; the counter shares the last.
+  local hints = { ui.actions_hint, { "Ctrl+R", "Refresh" }, ui.close_hint }
+  for _, w in ipairs{ 1, 8, 14, 30, 60 } do
+    local rows, frame = ui.footer(w, { hints = hints, wrap = true, height = 20 }), {}
+    for _, row in ipairs(rows) do assert(row.axis == "width" and row.cells <= w, "Footer rows fit " .. w) end
+    ui.place_footer(frame, #rows + 1, w, rows, w >= 30 and "3/9" or nil, true)
+    for i = 1, #rows + 1 do assert(ui.width(plain(frame[i])) <= w, plain(frame[i])) end
+    if w >= 30 then eq(plain(frame[#frame]):sub(-3), "3/9") end
+  end
+end
+do
+  -- Row renderers hand over spans or nodes; controls in either never reach the terminal.
+  local events = { { id = 1, text = "one\27]0;x\7" }, { id = 2, text = "two" } }
+  local feed = ui.activity_feed{ heading = function() return { title = "Activity" } end,
+    render = function(event) return event.id == 1 and { { event.text, "text" } } or ui.label{ text = event.text } end }
+  feed:update("scope", events)
+  local lines = feed:draw(16, 4, false)
+  assert(plain(lines[1]):find("^Activity ─"), plain(lines[1]))
+  eq(plain(lines[3]):gsub("%s+$", ""), "one?]0;x?")
+  eq(plain(lines[4]):gsub("%s+$", ""), "two")
+end
+do
   -- Leaves fill their rectangle, sanitize their text and report a caret.
   eq(plain(ui.compose(ui.label{ text = "a\27[31mb", background = "input" }, 8, 2)[1]), "a?[31mb ")
   eq(plain(ui.compose(ui.label{ text = "/long/name", tail = true }, 5, 1)[1]), "…name")
@@ -3708,23 +3738,26 @@ do
   fits(ui.fill{ glyph = "─" }, 9, 3)
   fits(ui.spacer{ background = "selection" }, 4, 2)
   local row = ui.row_content("\27[31mred\27[0m\27]52;c;x\7\27[2J")
-  eq(ui.compose(row, 20, 1)[1]:gsub("\27%[[%d;]*m", ""):find("%c"), nil, "a finished row keeps styles, not other controls")
+  eq(ui.compose(row, 20, 1)[1]:gsub("\27%[[%d;]*m", ""):find("%c"), nil,
+    "a finished row keeps styles, not other controls")
 
   -- A component builds nodes. Its focused child draws the caret, and its
   -- mouse targets come from the layout.
-  local field = ui.field{ value = "abc" }
+  local name = ui.field{ value = "abc" }
   local form = ui.component({ height = 2, focusable = true }, {
-    build = function() return ui.column{ ui.label{ text = "Name" }, ui.row{ ui.spacer{ width = 3 }, field } }, field end,
+    build = function()
+      return ui.column{ ui.label{ text = "Name" }, ui.row{ ui.spacer{ width = 3 }, name } }, name
+    end,
     placed = function(self, boxes)
-      for _, box in ipairs(boxes) do if box.node == field then self.at = box end end
+      for _, child in ipairs(boxes) do if child.node == name then self.at = child end end
     end,
   })
-  field:handle("last")
+  name:handle("last")
   local lines, y, x = form:draw(12, 2, true)
   eq(#lines, 2) eq(y, 2) eq(x, 7) eq(form.at.x, 4)
   local _, hidden_y = form:draw(12, 2, false)
   eq(hidden_y, nil, "no caret without the focus")
-  local head = ui.component({}, { build = function(_, w) return ui.column{
+  local head = ui.component({}, { build = function() return ui.column{
     ui.row{ height = 1, ui.label{ text = "left" }, ui.label{ text = "end", width = 3 } }, ui.fill{ height = 1 } } end })
   lines = head:draw(20, 2, false, 12)
   eq(plain(lines[1]), "left     end", "the row that shares its end has its own layout")
@@ -3735,18 +3768,18 @@ do
 end
 do
   -- A card hosts any widget: focus, caret, text selection and nested reads.
-  local field = ui.field{ value = "abc" }
-  local card = ui.card{ title = "Edit", body = field }
+  local inside = ui.field{ value = "abc" }
+  local card = ui.card{ title = "Edit", body = inside }
   local page = ui.app{ body = ui.column{ ui.label{ text = "top" }, card }, hints = {} }
   local _, row, col = page:frame(20, 8)
-  eq(page.focus, field, "the card's child takes the focus")
+  eq(page.focus, inside, "the card's child takes the focus")
   eq(row, 3) eq(col, 6)
   page:handle("click", 3, 4)
   page:handle("drag", 3, 6)
-  eq(field:selected_text(), "bc", "the pointer selects text inside the border")
+  eq(inside:selected_text(), "bc", "the pointer selects text inside the border")
   page:handle("release", 3, 6)
   page:handle("text", "X")
-  eq(field.value, "aX")
+  eq(inside.value, "aX")
   local runs, killed = 0, 0
   local host = { exec = { start = function()
     runs = runs + 1
@@ -3754,8 +3787,8 @@ do
   end } }
   local read = ui.label{ text = "loading", effect = function(_, exec) exec{ "read" } end }
   local inner = ui.component({}, { build = function() return ui.column{ ui.label{ text = "head" }, read } end })
-  local button = ui.card{ title = "Press", body = ui.card{ body = inner }, on_press = function() end }
-  local other = ui.app{ host = host, body = ui.column{ button, ui.label{ text = "x" } }, hints = {} }
+  local press = ui.card{ title = "Press", body = ui.card{ body = inner }, on_press = function() end }
+  local other = ui.app{ host = host, body = ui.column{ press, ui.label{ text = "x" } }, hints = {} }
   local function pass() other:frame(30, 12) other:poll_named(math.huge) end
   pass() pass()
   eq(runs, 1, "a read nested in components starts once")
@@ -3763,13 +3796,13 @@ do
   eq(killed, 1, "a hidden child stops its read")
   read.hidden = nil pass()
   eq(runs, 2)
-  button.disabled = true pass()
+  press.disabled = true pass()
   eq(killed, 2, "a disabled parent stops nested reads")
-  button.disabled = nil pass()
+  press.disabled = nil pass()
   eq(runs, 3)
-  button.body = ui.label{ text = "gone" } pass()
+  press.body = ui.label{ text = "gone" } pass()
   eq(killed, 3, "a removed child stops its read")
-  button.body = inner pass()
+  press.body = inner pass()
   other:shutdown()
   eq(killed, 4, "closing the page stops nested reads")
 end

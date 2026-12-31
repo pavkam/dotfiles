@@ -194,7 +194,8 @@ local function draw_text(self, parts, start, stop, newline, room)
   end
 end
 
-local function draw_field(self, w, _, focus, align)
+local function field_row(self, w, _, focus)
+  local align = self.align
   local prefix = ui.fit_head(ui.text(self.prefix), math.max(0, w - 1))
   self.prefix_cells = ui.width(prefix)
   local parts = { { prefix, focus and "focus" or "muted" } }
@@ -232,8 +233,9 @@ local function draw_field(self, w, _, focus, align)
     self.prefix_cells = self.prefix_cells + pad
     if caret then caret = caret + pad end
   end
-  local line = ui.line(w, parts, { align = align, background = self.background, style = self.disabled and "muted" or self.style or "text" })
-  return { line }, caret and 1, caret
+  local row = ui.label{ spans = parts, caret = caret, align = align, background = self.background,
+    style = self.disabled and "muted" or self.style or "text" }
+  return row, row
 end
 
 function editor:draw_row(i, w, caret)
@@ -262,6 +264,7 @@ function editor:draw_row(i, w, caret)
     start = row.pad_at
   end
   draw_text(self, parts, start, row.paint_stop or row.stop, not row.soft, row.room)
+  if self.value == "" and self.placeholder then parts[#parts + 1] = { self.placeholder, "muted" } end
   -- Section headings extend to the edge with the shared rule. It is not part of the text.
   local rule = self.rule_lines and self.rule_lines[row.line]
   if rule and not row.soft then
@@ -500,7 +503,8 @@ end
 
 function ui.field(opts)
   local widget = ui.widget(opts or {}, editor)
-  widget.single_line, widget.height, widget.draw = true, widget.height or 1, draw_field
+  widget.single_line, widget.height = true, widget.height or 1
+  widget.build, widget.draw, widget.one_row = field_row, ui.component_draw, true
   widget:set(widget.value)
   return widget
 end
@@ -547,8 +551,8 @@ function ui.detail_document(spec)
       separate()
       if rows.sections then rows.sections[#rows + 1] = true end
       if section.title and section.title ~= "" then
-        ui.append_section(rows, { section_heading = section.title, on_open = section.on_open,
-          shortcut = section.shortcut }, { section_gap = true })
+        rows[#rows + 1] = { section_heading = section.title, on_open = section.on_open, shortcut = section.shortcut }
+        rows[#rows + 1] = { section_gap = true }
       end
       if section.fields and #section.fields > 0 then rows[#rows + 1] = ui.field_list(section.fields) end
       if section.items and #section.items > 0 then rows[#rows + 1] = { fields = section.items, selectable = true } end

@@ -7,9 +7,9 @@ function ui.form_field(opts)
     background = "input", on_submit = opts.on_submit, accept = opts.accept }
   local label = ui.status{ left = { { opts.label or "", "accent" } } }
   local help = type(opts.help) == "table" and opts.help or (opts.help and { opts.help }) or {}
-  local notes = ui.widget({}, {
-    draw = function(self, w, h)
-      local lines = {}
+  local notes = ui.component({}, {
+    build = function(self, w, h)
+      local lines = ui.column{}
       for i = 1, h do
         local note = help[i - (self.gap and 1 or 0)]
         local spans = { "  " }
@@ -21,22 +21,21 @@ function ui.form_field(opts)
           spans[#spans + 1] = { key, "muted" }
           spans[#spans + 1] = { ui.fit_tail(ui.text(note.value), math.max(0, w - ui.measure(spans))), "muted" }
         else spans[#spans + 1] = { note, "muted" } end
-        lines[i] = ui.line(w, spans)
+        lines[i] = ui.label{ spans = spans }
       end
       return lines
     end,
   })
-  local menu = ui.widget({ items = {}, index = 1, top = 1 }, {
+  local menu = ui.component({ items = {}, index = 1, top = 1 }, {
     row_at = function(self, y) return self.items[self.top + y - 1] end,
-    draw = function(self, w, h)
-      local lines = {}
+    build = function(self, _, h)
+      local lines = ui.column{}
       self.top = ui.viewport(self.top, self.index, #self.items, h, true)
       for i = 1, h do
         local n = self.top + i - 1
         local row, selected = self.items[n], self.index == n
-        lines[i] = ui.line(w, { { selected and "› " or "  ", "accent" },
-          { row.label or row.value, selected and "selected" or "text" } },
-          { background = selected and "selection" or nil })
+        lines[i] = ui.label{ background = selected and "selection" or nil, spans = {
+          { selected and "› " or "  ", "accent" }, { row.label or row.value, selected and "selected" or "text" } } }
       end
       return lines
     end,

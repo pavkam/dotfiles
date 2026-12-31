@@ -77,7 +77,8 @@ local function toggle_key(app, key_label, label, checked, w, h)
   w, h = w or 80, h or 18
   local frame = app:frame(w, h)
   local bar = table.concat(frame, "\n", app.footer_offset + 1, h)
-  has(bar, ui.paint("1;" .. (checked and ui.theme.success or ui.theme.warning), key_label) .. " " .. label)
+  has(bar, ui.paint("1;" .. (checked and ui.theme.success or ui.theme.warning), key_label))
+  has(bar:gsub("\27%[[%d;]*m", ""), key_label .. " " .. label)
   check(not bar:find("●", 1, true) and not bar:find("○", 1, true), "Toggle keys carry their own state")
   for _, item in ipairs(ui.palette_items(app)) do
     if ui.key_label(item.key) == key_label then

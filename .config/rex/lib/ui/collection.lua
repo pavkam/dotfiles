@@ -21,6 +21,8 @@ function ui.badge_cells(columns, badge)
   return badge and columns >= 10 and 2 or 0
 end
 
+-- One list row as a node: badge, cursor, mark, guide, icon and label at the
+-- left, the detail at the right.
 function ui.list_row(columns, item, selected, focus, marked, compact_marks, guide)
   local label = ui.item_label(item)
   local meta = type(item) == "table" and item or {}
@@ -40,15 +42,11 @@ function ui.list_row(columns, item, selected, focus, marked, compact_marks, guid
   end
   local n = right and ui.measure(right) or 0
   local background = selected and (focus == false and "selection_inactive" or "selection") or nil
-  if n > 0 and n + 7 <= columns then
-    -- detail_end pulls the detail in from the pane edge, next to the labels.
-    local stop = meta.detail_end and math.max(n + 7, math.min(columns, meta.detail_end)) or columns
-    return ui.line(stop - n - 1, parts, { background = background })
-      .. ui.line(1, {}, { background = background })
-      .. ui.line(n, right, { background = background })
-      .. (stop < columns and ui.line(columns - stop, {}, { background = background }) or "")
-  end
-  return ui.line(columns, parts, { background = background })
+  if n == 0 or n + 7 > columns then return ui.label{ spans = parts, background = background } end
+  -- detail_end pulls the detail in from the pane edge, next to the labels.
+  local stop = meta.detail_end and math.max(n + 7, math.min(columns, meta.detail_end)) or columns
+  return ui.cells{ gap = 1, background = background,
+    { spans = parts, width = stop - n - 1 }, { spans = right, width = n } }
 end
 
 local function cell(col, item)
@@ -99,24 +97,22 @@ local function measure_columns(view, width)
   return widths
 end
 
-local function table_row(self, w, item, selected, focus, y)
+local function table_row(self, w, item, selected, focus)
   if item and item == self.more_item then
     return ui.list_row(w, { label = "↓  Load more", style = "accent" }, selected, focus)
   end
   local header = item == nil
   local bold = not header and ui.resolve(self.row_bold, item, selected)
   local background = selected and (focus and "selection" or "selection_inactive") or nil
-  local lines, used = {}, math.min(2, w)
-  lines[1] = ui.line(
-    used,
-    { { selected and "❯ " or "  ", focus and "focus" or "muted" } },
-    { background = background }
-  )
+  local gap = self.column_gap or 1
+  local used = math.min(2, w)
+  local cells = ui.cells{ background = background, bold = bold,
+    { text = selected and "❯ " or "  ", style = focus and "focus" or "muted", width = used } }
+  local row = cells
   for i, size in ipairs(self.widths) do
     local col = self.columns[i]
-    if i > 1 then
-      local gap = self.column_gap or 1
-      lines[#lines + 1] = ui.line(gap, {}, { background = background })
+    if i > 1 and gap > 0 then
+      cells[#cells + 1] = { width = gap }
       used = used + gap
     end
     local value, style, spans
@@ -137,20 +133,18 @@ local function table_row(self, w, item, selected, focus, y)
     end
     local edit = self.cell_editor
     if selected and edit and edit.column == i then
-      local field, _, caret = edit.field:draw(size, 1, focus, col.align)
-      lines[#lines + 1] = field[1]
-      edit.x, edit.y, edit.width = used + 1, y, size
-      edit.caret = caret and math.min(w, used + caret)
+      -- The field is a widget of its own, between the cells on both sides.
+      edit.field.align = col.align
+      cells.width = used
+      cells = ui.cells{ background = background, bold = bold }
+      row = ui.row{ height = 1, row, ui.row{ width = size, edit.field }, cells }
     else
-      if col.tail and not spans then value = ui.fit_tail(ui.text(value), size) end
-      lines[#lines + 1] = ui.line(size, spans or { value }, {
-        style = style, align = col.align, background = background, bold = bold,
-      })
+      cells[#cells + 1] = { spans = spans, text = value, width = size, tail = col.tail,
+        style = style, align = col.align }
     end
     used = used + size
   end
-  lines[#lines + 1] = ui.line(w - used, {}, { background = background })
-  return table.concat(lines)
+  return row
 end
 
 -- A record can start with table cells and continue with free-form lines.
@@ -278,7 +272,8 @@ local function group_rows(self)
       self.sections[#self.sections + 1] = { group = group, start = #self.rows, count = #bucket }
       if self.continuous then
         if self.group_gap and #self.lines > 0 then self.lines[#self.lines + 1] = false end
-        ui.append_section(self.lines, group, false)
+        self.lines[#self.lines + 1] = group
+        self.lines[#self.lines + 1] = false
         if #bucket == 0 and group.empty then self.lines[#self.lines + 1] = { empty_group = group } end
       end
       for _, row in ipairs(bucket) do
@@ -355,10 +350,12 @@ function view:overlay(lines, now, box)
       for k = 0, self.visible - 1 do
         local i, y = top + k, self.offset + k + 1
         if self.rows[i] then
-          lines[y] = self.columns and table_row(self, self.drawn_w, self.rows[i].item, i == self.index, self.drawn_focus, y)
+          local row = self.columns
+            and table_row(self, self.drawn_w, self.rows[i].item, i == self.index, self.drawn_focus)
             or list_line(self, i, self.drawn_w, self.drawn_focus)
+          lines[y] = ui.compose(row, self.drawn_w, 1)[1]
         elseif lines[y] then
-          lines[y] = string.rep(" ", self.drawn_w)
+          lines[y] = ui.compose(ui.spacer{}, self.drawn_w, 1)[1]
         end
       end
       return true
@@ -378,9 +375,8 @@ function view:overlay(lines, now, box)
       local step = math.floor((now - at) / glow * #codes)
       local due = at + (step + 1) * glow / #codes
       if not next_at or due < next_at then next_at = due end
-      local code = codes[step + 1]
       -- The selected row keeps its selection colours.
-      if i ~= self.index and code and code ~= "" then lines[line] = ui.tint(lines[line], code) end
+      if i ~= self.index then ui.glow(lines, line, now - at) end
     end
   end
   for k, at in pairs(changed) do
@@ -554,24 +550,23 @@ function ui.empty_actions(actions, w)
   return spans, used
 end
 
-function view:draw_empty(lines, w, h, indent)
-  local state = ui.empty_state(self.empty, self.query, self)
-  local hint = #state.actions > 0 and h >= 2 and ui.empty_actions(state.actions, w - #(indent or "")) or {}
-  -- One placement everywhere: centred in the body, or on the first row of a shallow body (4 rows or fewer).
-  -- Set center_empty = false to keep a view's message on its first row, or true to centre even then.
-  if (self.center_empty == false or (h <= 4 and not self.center_empty)) and not state.art then
-    local text = state.short and ui.width(state.title) > w - #(indent or "") and state.short or state.title
-    lines[#lines + 1] = ui.line(w, { indent or "", { text, "muted" } })
+-- The message of an empty view. One placement everywhere: centred in the body,
+-- or on the first row of a shallow body (4 rows or fewer). center = false keeps
+-- it on the first row, true centres it even then.
+function ui.empty_message(state, w, h, indent, center)
+  indent = indent or ""
+  local hint = #state.actions > 0 and h >= 2 and ui.empty_actions(state.actions, w - #indent) or {}
+  if (center == false or (h <= 4 and not center)) and not state.art then
+    local text = state.short and ui.width(state.title) > w - #indent and state.short or state.title
+    local rows = ui.column{ ui.label{ spans = { indent, { text, "muted" } } } }
     if #hint > 0 then
-      table.insert(hint, 1, indent or "")
-      lines[#lines + 1] = ui.line(w, hint)
+      table.insert(hint, 1, indent)
+      rows[2] = ui.label{ spans = hint }
     end
-    return
+    return rows
   end
-  local empty = state
-  local center = { align = "center" }
-  local text = empty.short and ui.width(empty.title) > w and empty.short or empty.title
-  local art = empty.art
+  local text = state.short and ui.width(state.title) > w and state.short or state.title
+  local art = state.art
   if art and #art > 0 and h >= #art + 3 then
     for _, row in ipairs(art) do
       if ui.width(row) > w then art = nil break end
@@ -580,25 +575,27 @@ function view:draw_empty(lines, w, h, indent)
     art = nil
   end
   local height = (art and #art + 2 or 1) + (#hint > 0 and 1 or 0)
-  local blank = string.rep(" ", w)
   -- Keep the title on the middle row; the next step hangs below it.
   local pad = art and math.ceil((h - height) / 2) or math.min(math.ceil((h - 1) / 2), h - height)
-  for _ = 1, pad do lines[#lines + 1] = blank end
-  lines[#lines + 1] = ui.line(w, { { text, "muted" } }, center)
-  if #hint > 0 then lines[#lines + 1] = ui.line(w, hint, center) end
-  if not art then return end
-  lines[#lines + 1] = blank
-  for _, row in ipairs(art) do
-    lines[#lines + 1] = ui.line(w, { { row, "accent" } }, center)
-  end
+  local rows = ui.column{ ui.spacer{ height = math.max(0, pad) },
+    ui.label{ text = { text, "muted" }, align = "center" } }
+  if #hint > 0 then rows[#rows + 1] = ui.label{ spans = hint, align = "center" } end
+  if not art then return rows end
+  rows[#rows + 1] = ui.spacer{ height = 1 }
+  for _, row in ipairs(art) do rows[#rows + 1] = ui.label{ text = { row, "accent" }, align = "center" } end
+  return rows
+end
+
+function view:empty_rows(w, h, indent)
+  return ui.empty_message(ui.empty_state(self.empty, self.query, self), w, h, indent, self.center_empty)
 end
 
 function list_line(self, i, w, focus)
   local row = self.rows[i]
   if self.draw_item and row.item ~= self.more_item then
-    local line, mark_x = self.draw_item(row.item, w, i == self.index, focus, self.match_query or self.query)
+    local node, mark_x = self.draw_item(row.item, w, i == self.index, focus, self.match_query or self.query)
     row.mark_x = mark_x
-    return line
+    return ui.row_content(node, { height = 1 })
   end
   local label = row.item == self.more_item and { label = "↓  Load more", style = "accent" }
     or self.format and self.format(row.item, i) or row.item
@@ -621,13 +618,13 @@ local function scrollbar(self, w, h, top, count)
   return w - 2 -- Leave one blank cell between the content and the track.
 end
 
-local function paint_bar(self, lines)
+-- Rows with their track and thumb beside them, one blank cell apart.
+local function beside(self, rows)
   local bar = self.bar
-  if not bar then return end
-  local track, thumb = ui.paint(ui.theme.muted, "│"), ui.paint(ui.theme.accent, "█")
-  for y = 1, bar.height do
-    lines[y] = lines[y] .. " " .. (y >= bar.first and y <= bar.last and thumb or track)
-  end
+  if not bar then return rows end
+  local function track(height) return ui.fill{ glyph = "│", style = "muted", height = height } end
+  return ui.row{ rows, ui.spacer{ width = 1 }, ui.column{ width = 1, track(bar.first - 1),
+    ui.fill{ glyph = "█", style = "accent", height = bar.size }, track(bar.height - bar.last) } }
 end
 
 local function press_bar(self, y)
@@ -662,17 +659,17 @@ local function press_bar(self, y)
 end
 
 -- Read-only views share the same thumb and track, without selecting a row.
-ui.scrollbar = { layout = scrollbar, paint = paint_bar, press = press_bar }
+ui.scrollbar = { layout = scrollbar, beside = beside, press = press_bar }
 
-function view:draw(w, h, focus)
-  local lines = {}
+function view:build(w, h, focus)
+  local rows = ui.column{}
   local edit = self.cell_editor
-  if edit then edit.x, edit.y, edit.caret = nil, nil, nil end
+  if edit then edit.x, edit.y = nil, nil end
   if self.columns then
     self.widths, self.hits = measure_columns(self, math.max(0, w - 2)), {}
-    if h >= 2 then lines[1] = table_row(self, w, nil, false, focus) end
+    if h >= 2 then rows[1] = table_row(self, w, nil, false, focus) end
   end
-  self.offset = #lines
+  self.offset = #rows
   self.visible = math.max(0, h - self.offset)
   local preview = self.preview and not self.columns and layout_previews(self, w, h)
   self.preview_hits = preview and {} or nil
@@ -693,35 +690,40 @@ function view:draw(w, h, focus)
   if moving and rawget(self, "overlay") == false then self.overlay, self.overlay_borrowed = nil, true
   elseif not moving and self.overlay_borrowed then self.overlay, self.overlay_borrowed = false, nil end
   if loading then
-    lines[#lines + 1] = ui.loading_line(w, self.loading_label)
-    for _ = 2, self.visible do lines[#lines + 1] = string.rep(" ", w) end
+    rows[#rows + 1] = ui.loading_label(self.loading_label)
   elseif #self.rows == 0 and self.visible > 0 then
-    self:draw_empty(lines, w, self.visible)
+    rows[#rows + 1] = self:empty_rows(w, self.visible)
   end
   self.line_rows = {}
   for i = self.top, math.min(#self.rows, self.top + self.visible - 1) do
-    if #lines >= h then break end
+    if #rows >= h then break end
     if self.columns then
-      lines[#lines + 1] = table_row(self, w, self.rows[i].item, i == self.index, focus, #lines + 1)
-      self.line_rows[#lines] = i
+      rows[#rows + 1] = table_row(self, w, self.rows[i].item, i == self.index, focus)
+      self.line_rows[#rows] = i
     else
-      lines[#lines + 1] = list_line(self, i, w, focus)
-      self.line_rows[#lines] = i
+      rows[#rows + 1] = list_line(self, i, w, focus)
+      self.line_rows[#rows] = i
       if preview then
-        self.preview_hits[#lines] = i
+        self.preview_hits[#rows] = i
         local parts = preview(i)
-        local count = math.min(#parts, h - #lines)
+        local count = math.min(#parts, h - #rows)
         for n = 1, count do
-          lines[#lines + 1] = ui.line(w, { "    ", { parts[n], "muted" } })
-          self.preview_hits[#lines] = i
+          rows[#rows + 1] = ui.label{ spans = { "    ", { parts[n], "muted" } } }
+          self.preview_hits[#rows] = i
         end
         if count == #parts then self.visible = i - self.top + 1 end
       end
     end
   end
-  paint_bar(self, lines)
-  if edit and edit.caret then return lines, edit.y, edit.caret end
-  return lines
+  return beside(self, rows), edit and edit.field
+end
+
+-- The cell editor takes the pointer over the cell that it was drawn in.
+function view:placed(boxes)
+  local edit = self.cell_editor
+  for _, box in ipairs(edit and boxes or {}) do
+    if box.node == edit.field then edit.x, edit.y, edit.width = box.x, box.y, box.w end
+  end
 end
 
 function view:edit_cell(column, field)
@@ -825,7 +827,7 @@ function view:handle(key, y, x, click)
 end
 
 function ui.list(opts)
-  ui.widget(opts, view)
+  ui.component(opts, view)
   -- Only views that highlight changes take part in the animation layer.
   if not opts.highlight_changes then opts.overlay = false end
   opts.marked = {}
@@ -895,7 +897,7 @@ local function group_empty(self, group, w)
     row[#row + 1] = { " · ", "muted" }
     for _, span in ipairs(spans) do row[#row + 1] = span end
   end
-  return ui.line(w, row)
+  return ui.label{ spans = row }
 end
 
 -- Map each preview line to its parent item. Keep the unwrapped stream so a
@@ -928,8 +930,8 @@ end
 
 -- Render one uninterrupted stream of headings and items. Row indices stay
 -- independent of headings, so arrows, filtering and Tab all share selection.
-local function draw_continuous(self, w, h, focus)
-  local lines = {}
+local function continuous_rows(self, w, h, focus)
+  local lines = ui.column{}
   if not self.base_lines or self.wrap_width ~= w or self.wrap_height ~= h or self.wrap_preview ~= self.preview then
     self.wrap_width, self.wrap_height, self.wrap_preview = w, h, self.preview
     group_previews(self, w, h)
@@ -956,18 +958,17 @@ local function draw_continuous(self, w, h, focus)
   for i = top, math.min(top + h - 1, #self.lines) do
     local row = self.lines[i]
     if row == false then
-      lines[#lines + 1] = string.rep(" ", w)
+      lines[#lines + 1] = ui.spacer{ height = 1 }
     elseif type(row) == "table" then
       if row.empty_group then
         lines[#lines + 1] = group_empty(self, row.empty_group, w)
       else
-        lines[#lines + 1] = ui.section_line(w, ui.resolve(row.title, row, w), {
+        lines[#lines + 1] = ui.heading{ title = ui.resolve(row.title, row, w),
           inset = w > 1 and not row.icon and " " or "", icon = self.icons ~= false and row.icon or nil,
-          detail = row.detail, detail_style = row.detail_style,
-        })
+          detail = row.detail, detail_style = row.detail_style }
       end
     elseif self.line_of[row] ~= i then
-      lines[#lines + 1] = ui.line(w, { "    ", { self.rows[row].preview[i - self.line_of[row]], "muted" } })
+      lines[#lines + 1] = ui.label{ spans = { "    ", { self.rows[row].preview[i - self.line_of[row]], "muted" } } }
       self.preview_hits[#lines] = row
     else
       lines[#lines + 1] = list_line(self, row, w, focus)
@@ -975,14 +976,12 @@ local function draw_continuous(self, w, h, focus)
       self.visible = self.visible + 1
     end
   end
-  paint_bar(self, lines)
-  return lines
+  return beside(self, lines)
 end
 
 -- Draw one group: heading, optional blank, then its rows or its empty message.
-local function draw_section(self, section, w, height, focus, lines, hits)
+local function section_rows(self, section, w, height, focus, lines, hits)
   local group = section.group
-  local blank = string.rep(" ", w)
   local capacity = math.max(1, height - ui.section_height)
   local selected = self.index - section.start
   local active = selected >= 1 and selected <= section.count
@@ -997,10 +996,10 @@ local function draw_section(self, section, w, height, focus, lines, hits)
     -- A group that cannot show every row says how many are out of view, on
     -- its heading, so the cue costs no row and the window follows the selection.
     local hidden = top and section.count - (last - top + 1) or 0
-    ui.append_section(lines, ui.section_line(w, group.title, {
+    ui.add_heading(lines, { title = group.title,
       inset = w > 1 and " " or "", icon = self.icons ~= false and group.icon or nil,
       detail = hidden > 0 and ("+" .. hidden .. " more") or nil,
-    }), blank, height - capacity)
+    }, height - capacity)
   end
   if section.count == 0 then
     lines[#lines + 1] = group_empty(self, group, w)
@@ -1013,45 +1012,32 @@ local function draw_section(self, section, w, height, focus, lines, hits)
   end
 end
 
-local function draw_groups(self, w, h, focus)
-  local lines = {}
+local function grouped_tree(self, w, h, focus)
   self.preview_hits, self.preview_cols, self.visible, self.bar = {}, nil, 0, nil
-  if h < 1 then return lines end
-  if #self.sections == 0 then
-    self:draw_empty(lines, w, h)
-    return lines
-  end
-  local blank = string.rep(" ", w)
-  if self.continuous then return draw_continuous(self, w, h, focus) end
+  if #self.sections == 0 then return self:empty_rows(w, h) end
+  if self.continuous then return continuous_rows(self, w, h, focus) end
   -- Wide panes: one column per group, side by side, when group_columns cells fit them.
   local n = #self.sections
   if self.group_columns and w >= self.group_columns and n >= 2 and n <= (self.max_group_columns or 3) and h >= 3 then
     local gap = 2
     local cw = math.floor((w - gap * (n - 1)) / n)
-    local columns, x = {}, 1
+    local columns, x = ui.row{ gap = gap }, 1
     self.preview_hits = nil
     self.preview_cols = {}
     for i, section in ipairs(self.sections) do
       local width = i == n and w - (x - 1) or cw
-      local col, hits = {}, {}
-      draw_section(self, section, width, h, focus, col, hits)
-      columns[i] = { lines = col, width = width }
+      local hits = {}
+      columns[i] = ui.column{ width = width }
+      section_rows(self, section, width, h, focus, columns[i], hits)
       self.preview_cols[i] = { x = x, w = width, hits = hits }
       x = x + width + gap
     end
-    for row = 1, h do
-      local parts = {}
-      for i, col in ipairs(columns) do
-        parts[#parts + 1] = col.lines[row] or string.rep(" ", col.width)
-        if i < n then parts[#parts + 1] = string.rep(" ", gap) end
-      end
-      lines[row] = table.concat(parts)
-    end
-    return lines
+    return columns
   end
+  local lines = ui.column{}
   for index, section in ipairs(group_layout(self.sections, self.index, h)) do
-    if index > 1 then lines[#lines + 1] = blank end
-    draw_section(self, section, w, section.height, focus, lines, self.preview_hits)
+    if index > 1 then lines[#lines + 1] = ui.spacer{ height = 1 } end
+    section_rows(self, section, w, section.height, focus, lines, self.preview_hits)
   end
   return lines
 end
@@ -1064,7 +1050,7 @@ function ui.grouped_list(opts)
     assert(group.id and group.title and not opts.group_tops[group.id], "Each group needs a unique ID and a title")
     opts.group_tops[group.id] = 1
   end
-  opts.draw, opts.wheel_select = draw_groups, true
+  opts.build, opts.wheel_select = grouped_tree, true
   return ui.list(opts)
 end
 

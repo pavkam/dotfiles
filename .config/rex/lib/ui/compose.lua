@@ -33,7 +33,12 @@ function ui.compose(node, w, h, focused, header_width)
   for _, box in ipairs(boxes) do
     local focus = focused ~= nil and box.node == focused
     local drawn, row, col = box.node:draw(box.w, box.h, focus, box.y == 1 and header_width or nil)
-    if focus and row and col then caret_row, caret_col = box.y + row - 1, box.x + col - 1 end
+    if focus and row and col then
+      -- After the last character the caret can stand one cell past its own
+      -- widget, but never outside the tree around it.
+      caret_row, caret_col = box.y + row - 1, box.x + col - 1
+      if box.node ~= node then caret_col = math.min(w, caret_col) end
+    end
     for i = 1, box.h do
       local y = box.y + i - 1
       local parts = rows[y]
@@ -67,10 +72,15 @@ end
 -- mouse targets come from the same rectangles as the drawing.
 local function draw(self, w, h, focus, header_width)
   h = h or self.height or 1
+  -- The row that shares its end stays short, even with no cells left.
+  local used = header_width and 1 or w < 1 and h or 0
   if self.one_row or h == 1 then w, h, header_width = header_width or w, 1, nil end
   local tree, target = self:build(w, h, focus, header_width)
   local lines, boxes, row, col = ui.compose(tree, w, h, focus and target or nil, header_width)
   self.child_boxes = boxes
+  -- Return only the rows that hold a child. The parent leaves the rest blank.
+  for _, box in ipairs(boxes) do used = math.max(used, box.y + box.h - 1) end
+  for i = #lines, used + 1, -1 do lines[i] = nil end
   if self.placed then self:placed(boxes, w, h) end
   return lines, row, col
 end

@@ -186,7 +186,7 @@ While the divider sweep or any overlay is moving, `app:animating()` is true and 
 - `ui.ease.linear`, `out_cubic`, `in_out_cubic`, `out_back` and `out_expo` map 0..1 to 0..1 and clamp their input.
 - `ui.tween{ from, to, duration, ease, on_done }` has `:value(now)`, `:settled(now)` and `:retarget(to, now)`, which continues from the current value without a jump. `on_done` runs once.
 - `ui.spring(value, half_life)` smooths toward `:set(target)`, closing half the distance every `half_life` seconds. Use it for counters and live readings.
-- `ui.ramp(roles, steps)` returns cached SGR strings for `ui.paint` that step through theme roles (default `focus → accent → info → muted → divider`), so fades follow the terminal palette over SSH. Two `#rrggbb` ends blend on truecolor terminals. A theme change rebuilds ramps.
+- `ui.ramp(roles, steps)` returns cached span styles that step through theme roles (default `focus → accent → info → muted → divider`), so fades follow the terminal palette over SSH. Two `#rrggbb` ends blend on truecolor terminals. A theme change rebuilds ramps.
 - `ui.spinner(kind)` (`braille`, `dots`, `line`) picks `:frame(now)` from the wall clock, so dropped frames never slow it.
 - `app:play(item)` counts a tween, spring or anything with `settled(now)` as motion until it settles. Read its value in an overlay; set `item.redraw = true` only when `draw` reads it, which relayouts every frame.
 - Reduced motion: `REX_UI_MOTION=off` or `ui.set_motion(false)` makes tweens and springs return their targets and spinners hold a still glyph. Screenshots and tests can force it.
@@ -194,7 +194,7 @@ While the divider sweep or any overlay is moving, `app:animating()` is true and 
 ```lua
 local width = ui.tween{ from = 0, to = 1, duration = ui.motion.slow }
 function bar:overlay(lines, now, box)
-  lines[1] = ui.line(box.w, ui.progress_spans(box.w, width:value(now)))
+  ui.place(lines, ui.label{ spans = ui.progress_spans(box.w, width:value(now)) }, 1, 1, box.w)
   return not width:settled(now)
 end
 -- On new data: app:play(width:retarget(new_value, os.clock()))
@@ -208,7 +208,7 @@ The Motion tab in [demo.lua](demo.lua) shows each easing, the spinners, a spring
 - To show loading only in the footer, use `ui.loader{ label = "" }` or set `loading_label = ""` on a list or table. Tables keep their column headings.
 - A list, table or tree with no rows draws the same line under its real headings while its page's foreground read runs (`read_async(..., true)` sets `app.loading`), or while `view.loading` is true. Content replaces it in place.
 - While there is [work](#work-and-the-divider), the divider shows a spinner at its right end; the sweep crosses the whole divider with an eased six-cell head.
-- Reduced motion holds the spinner on a fixed glyph. `ui.loading_line(w, label)` draws the placeholder line for custom views.
+- Reduced motion holds the spinner on a fixed glyph. `ui.loading_label(text)` is the placeholder row for custom views.
 
 ### Navigation motion
 
@@ -346,6 +346,30 @@ Phones show Rex panes about 46 to 50 columns wide, and a keyboard can leave 20 r
 - Use `hints` for a wrapped footer, `counter` for its right edge and `message` for a temporary warning. Each accepts a value or a function of the app. Set `shortcuts` to key and description pairs for **Actions**.
 - Add raw key mappings in `keys`, for example `keys = { ["\18"] = "refresh" }`. `on_key(app, action, value, column)` runs before normal dispatch on the active page. Return true to consume it. `value` holds typed text or the mouse row. Ignore idle events unless you need them.
 - `on_tick(app, now)` runs about once a second on the active page. Return true to redraw. Keep handlers quick. `app:push(another_app)` and `app:pop()` preserve underlying state.
+
+### Leaves and components
+
+Two kinds of widget make up every screen. A **leaf** turns content into cells: `ui.label`, `ui.cells`, `ui.spacer`, `ui.fill` and `ui.segments` in [text.lua](text.lua). It sanitizes, clips, colours and pads its own rectangle. A **component** builds a tree of leaves and other components and never writes a row, an escape code or padding itself.
+
+```lua
+local function person(opts)
+  return ui.component(opts, {
+    height = 1,
+    build = function(self, width, height, focus)
+      return ui.row{
+        ui.label{ text = self.name, style = focus and "focus" or "text" },
+        ui.label{ text = self.state, style = "muted", align = "right", width = 12 },
+      }
+    end,
+  })
+end
+```
+
+- `build(self, width, height, focus)` returns the tree for this frame. Return the child that holds the keyboard focus as a second value, and its caret and focus colours follow.
+- `placed(self, boxes, width, height)` runs after the layout with the `x`, `y`, `w`, `h` and `node` of every child. Take mouse targets from these boxes, so that they match the drawing.
+- Content is plain text or a list of spans, `{ text, style }`. Row renderers, such as `render` of `ui.records`, `ui.rows` and `ui.activity_feed`, return spans or a node. `ui.content(value, props)` turns either into a node.
+- A component keeps child widgets that hold state, such as a field, and builds the rest anew in each frame.
+- An overlay draws a node over finished rows with `ui.place(lines, node, x, y, width, height)`.
 
 Use `ui.metric_spans(metrics, width, icons)` for a status row of totals. Each
 entry supplies `icon`, `style`, `value`, and optionally `label` and `short`.
@@ -525,8 +549,8 @@ An operation keeps going while another page covers its dialog, and closes the
 dialog only once it is on top again.
 
 The operation and Tasks share `ui.activity_feed{ heading = fn, render = fn }`.
-Supply `heading(self, width)` and `render(event, width)` returning styled
-lines. Call `feed:update(scope, events)` with an oldest-first snapshot of
+`heading(self, width)` returns the options of `ui.heading` or a node, and
+`render(event, width)` the spans or the node of one row. Call `feed:update(scope, events)` with an oldest-first snapshot of
 events with increasing IDs. Allow a row for the heading. New rows rise from
 the bottom with a brief glow. Switching scope resets the animation, and
 reduced motion displays updates immediately.
@@ -678,7 +702,11 @@ end, true)
 
 | Constructor | Options and behavior |
 | --- | --- |
-| `ui.label` | `text` string or function, `style`, `align` left, center or right |
+| `ui.label` | One row of text. `text` string or function, or `spans` as a list or function of the label and its width. `style`, `align` left, center or right, `background`, `bold`, and `tail = true` to keep the end of a long text |
+| `ui.cells` | One row of cells from left to right, each `{ text or spans, width, align, style, tail }`. `gap` separates them and `background` fills the row. A cell without a width takes the rest. Use it for rows that repeat, such as table rows |
+| `ui.spacer` / `ui.fill` | Empty cells, and one `glyph` (`─`) repeated in a `style`. Both take any size, or share the free space |
+| `ui.segments` | Powerline `segments` as in `ui.status`, with `icons` and an optional `divider` style |
+| `ui.heading` | A bold `title`, a rule and an optional `detail` in one row, with optional `icon`, `inset` and `style` |
 | `ui.status` | `left` and `right` strings, span arrays or functions. For a segmented left side, pass `segments` as a list or a function returning one. The right side takes priority |
 | `ui.rule()` | Horizontal divider with optional `style`. Supply `badge` for right-aligned spans and `left` for a summary. Both accept functions of available width. The summary takes priority when both cannot fit. Use `segments` alone for a Powerline strip. |
 | `ui.section` | A horizontal rule connects the `title` to optional right-aligned `detail` text when it fits. Pass a function for live detail. The heading includes one blank row below it. Tight columns reclaim that row for content. Wrap an existing status or rule in `ui.section_header(widget)` for the same spacing. |
@@ -725,7 +753,8 @@ end, true)
 | `ui.chip(label, fill, width, ink)` | Spans for one chip: half-block caps around a centered label on a filled background. `fill` is a palette name, index or `#RRGGBB`, since theme roles cannot become backgrounds. `ui.chip_ink(fill)` picks black or bright white ink |
 | `ui.legend(items, style)` | Spans for `{label, fill}` pairs, each drawn as a colored square and its label |
 | `ui.proportion(amounts, count)` | Splits `count` cells between amounts and returns each cell's part index, for strips and chip grids |
-| `ui.compose(node, w, h)` | Lays out a widget tree in a rectangle and returns its rows and widget boxes |
+| `ui.surface` | The bordered panel under `ui.card`, dialogs included: `title`, `right`, `body`, `border` style and `padding` |
+| `ui.compose(node, w, h, focused)` | Lays out a widget tree in a rectangle. Returns its rows, the widget boxes and the caret of the `focused` widget |
 
 The [Browser picker](../../plugins/browser/viewer.lua) lists Pinned and Recent in the order given by
 `groups`. Items keep their input order within each group. Arrow keys and the mouse wheel move one
@@ -1030,7 +1059,7 @@ The selected row is an accent tint (`selection`, about 15% cyan over a dark back
 
 Keep one accent. Use status colours only for state, never decoration. Weight and `muted`/`faint` set hierarchy before colour does. Underline is only for accelerators and links, so headings and table headings are bold without it. Ordinary shortcuts use `key`. Toggle keys use `success` when on and `warning` when off. Give a hint `"danger"` as its third field only when the key is destructive, such as Delete or Kill.
 
-`ui.section`, `ui.grouped_list`, `ui.detail_document`, Help and Actions draw a bold section title, a rule to the right edge and one blank row before the content. In custom controls, use `ui.append_section(rows, ui.section_line(width, title, opts), blank)` with the control’s empty row. Reserve `ui.section_height` rows and pass a fourth argument of `1` when only the title fits. Keep Powerline segments for location breadcrumbs.
+`ui.section`, `ui.grouped_list`, `ui.detail_document`, Help and Actions draw a bold section title, a rule to the right edge and one blank row before the content. In a component, call `ui.add_heading(rows, { title = title }, height)` on the column that you build. It adds a `ui.heading` and the blank row. Reserve `ui.section_height` rows and pass a height of `1` when only the title fits. Keep Powerline segments for location breadcrumbs.
 
 Roles can name a richer variant per colour tier: `{ fg = "black", fg256 = 236, fg24 = "#303030" }`, and the same with `bg256` and `bg24`. `ui.color_depth()` returns 16, 256 or 24 from `REX_COLOR_DEPTH`, `COLORTERM` and `TERM`. Panes on 16-colour terminals keep the plain `fg` and `bg`, so `raised` has no fill there and should sit inside a `border`. `ui.set_color_depth(n)` forces a tier and rebuilds the theme; pass nil to detect it again. The gallery's Colors tab cycles the tiers.
 
@@ -1038,11 +1067,11 @@ For artwork like file icons, `ui.palette` maps `black`, `red`, `green`, `yellow`
 
 ```lua
 ui.file_type("◆", "magenta", "toml ini")
-local line = ui.line(30, { {"● ", "success"}, {"Ready", "title"}, "  3 tasks" })
+local status = ui.label{ spans = { {"● ", "success"}, {"Ready", "title"}, "  3 tasks" } }
 local badge = ui.style { fg = "black", bg = "bright_cyan", bold = true }
 ```
 
-Use `ui.set_theme(overrides)` for shared role overrides. Call `ui.set_theme()` to restore terminal palette defaults. See [theme.lua](theme.lua) for all roles. Use `ui.line` for plain text and colored spans. It sanitizes control bytes, clips before styling and pads the row to the requested cell width. Use `ui.measure` for spans, `ui.width` for plain text. Width is approximate for complex emoji sequences. Editing moves by UTF-8 code point.
+Use `ui.set_theme(overrides)` for shared role overrides. Call `ui.set_theme()` to restore terminal palette defaults. See [theme.lua](theme.lua) for all roles. Draw text with `ui.label` or `ui.cells`, never with escape codes of your own. They sanitize control bytes, clip before styling and pad the row to its width. Use `ui.measure` for spans, `ui.width` for plain text. Width is approximate for complex emoji sequences. Editing moves by UTF-8 code point.
 
 A custom widget supplies `widget:draw(width, height, focused)` returning at most that many lines, each exactly the requested cell width. Add `focusable = true` and `widget:handle(action, value, column)` for input. Mouse coordinates are relative to the widget. Return true when something changed. Use `app:frame(width, height)` followed by `app:handle(...)` to test without a terminal.
 
