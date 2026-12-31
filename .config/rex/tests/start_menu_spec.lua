@@ -338,6 +338,34 @@ describe("start menu pane", function()
     end)
   end)
 
+  it("opens no file while it draws", function()
+    -- A viewer that has just started, so nothing is known yet.
+    local shared, sys, open, opened = ui, package.loaded["dot.sys"], io.open, {}
+    package.loaded["dot.sys"] = nil
+    ui = dofile("lib/ui.lua")
+    local ok, problem = pcall(function()
+      local app = launch()
+      local frame = app.frame
+      function app:frame(...)
+        rawset(io, "open", function(name, ...)
+          opened[#opened + 1] = name
+          return open(name, ...)
+        end)
+        local drawn = { pcall(frame, self, ...) }
+        rawset(io, "open", open)
+        assert(drawn[1], drawn[2])
+        return drawn[2], drawn[3], drawn[4]
+      end
+      app:frame(90, 40)
+      pass(app)
+      has(reply(app, "list", view()), "Start")
+      pass(app)
+    end)
+    ui, package.loaded["dot.sys"] = shared, sys
+    assert(ok, problem)
+    assert.same({}, opened)
+  end)
+
   it("shows the name at once when a file tells it", function()
     local app = launch()
     pass(app)

@@ -258,6 +258,9 @@ function host.machine_name()
   if not from_file then shown_name() end
   return from_file or machine
 end
+-- A frame opens no file, so the first look at it is here. It is kept, also when
+-- there is no such file.
+ui.here():known_hostname()
 
 local function local_place(rex_host, block, process, evidence)
   local fg = process.foreground or process.child or {}
