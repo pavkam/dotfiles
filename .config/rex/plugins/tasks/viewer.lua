@@ -193,15 +193,15 @@ local function feed_line(e, w)
     local room = w - ui.width(mark[1] .. " " .. who[1] .. "  ") - ui.width(" " .. id)
     action = e.category == "comment" and id or ui.fit_head(feed_short[summary] or summary, math.max(1, room)) .. " " .. id
   end
-  return ui.line(w, { { clock and clock .. "  " or "", "muted" },
+  return { { clock and clock .. "  " or "", "muted" },
     { mark[1] .. " ", mark[2] }, who, "  ", { action, mark[2] },
-    { "  " .. (e.text or ""), "text" } })
+    { "  " .. (e.text or ""), "text" } }
 end
 
 local feed = ui.activity_feed{
   hidden = true, render = feed_line, heading_height = ui.section_height,
   heading = function(self, w)
-    return ui.section_line(w, "Activity · " .. ui.fit_head(self.title, w - 13), { style = "accent" })
+    return { title = "Activity · " .. ui.fit_head(self.title, w - 13), style = "accent" }
   end,
 }
 

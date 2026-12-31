@@ -11,10 +11,7 @@ local leaves = { ["lib/ui.lua"] = true, ["lib/ui/theme.lua"] = true, ["lib/ui/mo
 
 -- What is left to move. A number may only go down, and a file that reaches
 -- zero leaves the list. New files start at zero.
-local debt = {
-  ["plugins/tasks/decision.lua"] = 2,
-  ["plugins/tasks/viewer.lua"] = 1,
-}
+local debt = {}
 
 -- Names that return or change finished terminal text. "rendered" is the bridge
 -- for renderers that still return strings.

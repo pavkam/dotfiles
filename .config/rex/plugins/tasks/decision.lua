@@ -98,17 +98,12 @@ return function(ui, options)
     }
     -- The list and its rule end near the longest answer. The space beside them
     -- picks nothing, but the wheel still scrolls the list from there.
-    local function blank(_, w, h)
-      local lines = {}
-      for i = 1, h do lines[i] = string.rep(" ", w) end
-      return lines
-    end
-    local beside = ui.widget({ focusable = true, draw = blank, handle = function(_, key)
+    local beside = ui.spacer{ focusable = true, handle = function(_, key)
       form.focus = page.writing and page.editor or page.choices
       return (key == "wheel_up" or key == "wheel_down") and page.choices:handle(key) or false
-    end })
+    end }
     page.list = ui.row{ page.choices, beside, hidden = function() return page.choices.hidden end }
-    page.heading = ui.row{ rule, ui.widget({ draw = blank }), height = 1, hidden = function() return rule.hidden end }
+    page.heading = ui.row{ rule, ui.spacer{}, height = 1, hidden = function() return rule.hidden end }
     return page
   end
 
