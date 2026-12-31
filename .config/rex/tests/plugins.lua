@@ -3,6 +3,9 @@ local root = debug.getinfo(1, "S").source:gsub("^@", ""):match("^(.*)/tests/") o
 local ui = dofile(root .. "/lib/ui.lua")
 -- A desktop clipboard tool, so copies go through the fake host's exec.
 ui.clipboard_writer = function() return { "pbcopy" } end
+-- Whether a viewer's pane is on screen is up to its fake host (hidden = true),
+-- never to the pane these checks run in.
+ui.pane_hidden = function(app) return app ~= nil and app.host ~= nil and app.host.hidden == true end
 local checks = 0
 local function check(ok, msg)
   checks = checks + 1
@@ -55,15 +58,26 @@ end
 
 local function screen(app, w, h)
   w, h = w or 80, h or 18
-  -- Like the run loop, deliver a finished background read before drawing.
-  if app.pending_read and app.poll_read then app:poll_read() end
+  -- Like the run loop, deliver a finished background read before drawing. A
+  -- read of several steps has one command after the other.
+  local function deliver()
+    for _ = 1, 10 do
+      if not (app.pending_read and app.poll_read) or app.pending_read.job:running() then break end
+      app:poll_read()
+    end
+  end
+  deliver()
   for _ = 1, 10 do
     if not (app.poll_work and ui.saving(app)) then break end
     app:poll_work(os.clock())
   end
   local observing = app.observers
   for _, page in ipairs(app.pages or {}) do observing = observing or page.observers end
-  if observing then for _ = 1, 2 do app:poll_work() end end
+  if observing then
+    for _ = 1, 2 do app:poll_work() end
+    -- The first lookup of the host may have started one.
+    deliver()
+  end
   local lines = app:frame(w, h)
   -- It also calls on_paint after a paint, where a board reads its next rows.
   if app.on_paint and app.status and app.status.app == "rex-tasks" then
@@ -117,12 +131,20 @@ local function click_footer(app, label, w, h)
   end
   error("Missing footer control: " .. label)
 end
+-- A search can read in several background steps. Deliver each one.
+local function load_source(app, due)
+  app:poll_source(due)
+  for _ = 1, 10 do
+    if not (app.source and app.source.pending_read) then break end
+    app:poll_source(os.clock())
+  end
+end
 local function source_results(app, query)
   key(app, "text", "/")
   local source = assert(app.source, "Expected inline source search")
   check(#app.pages == 0 and not app.closed)
   key(app, "insert", query)
-  app:poll_source(assert(source.due))
+  load_source(app, assert(source.due))
   screen(app)
   return source
 end
@@ -2578,7 +2600,12 @@ do
       local result = { ok = true, stdout = "@@ss\n" .. listing.stdout .. "\n@@forwards\n" .. forwards.stdout .. "\n" }
       return { running = function() return false end, wait = function() return result end, kill = function() end }
     end
-    assert(argv[3] == "new" and argv[6] == "-L" and opts.detach)
+    if argv[1] ~= "rex" or argv[3] ~= "new" then
+      -- Every other command answers like the direct call, as a finished job.
+      local result = argv[1] == "sleep" and { ok = true, stdout = "" } or exec(argv)
+      return { running = function() return false end, wait = function() return result end, kill = function() end }
+    end
+    assert(argv[6] == "-L" and opts.detach)
     started[#started + 1] = argv[7]
     local port = tonumber(argv[7]:match("^127%.0%.0%.1:(%d+):127%.0%.0%.1:8000$"))
     assert(port)
@@ -2629,7 +2656,7 @@ do
   check(not filtered_ports:current(), "Mine only applies to source searches")
   key(ports, "toggle_mine")
   toggle_key(ports, "F7", "Mine only", false)
-  ports:poll_source(assert(filtered_ports.due))
+  load_source(ports, assert(filtered_ports.due))
   check(filtered_ports:selection_value() == "0.0.0.0:8000")
   key(ports, "quit")
   check(#grid.rows == 2)
