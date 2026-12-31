@@ -105,6 +105,16 @@ class Inventory(Case):
             self.assertEqual((await self.directory.receive("peer", {"op": "machine"}))["cpu_free_pct"], 78.7)
             self.assertEqual(probe.call_count, 1)
 
+    async def test_no_new_workers_still_allows_mail_for_a_permitted_project(self):
+        with mock.patch.dict(os.environ, MESH_MACHINE='{"spawn":false,"allow_projects":["app"]}'), \
+                mock.patch.object(machines, "probe_local", return_value=SAMPLE):
+            app, = await self.directory.command({"op": "machines", "project": "app"})
+            other, = await self.directory.command({"op": "machines", "project": "other"})
+        self.assertTrue(app["project_allowed"])
+        self.assertFalse(app["spawn"])
+        self.assertIn("disabled", view("machines", [app]))
+        self.assertFalse(other["project_allowed"])
+
     async def test_outages_older_peers_and_bad_replies_remain_visible_and_ineligible(self):
         network = self.directory.network
         for host in ("old", "bad", "away", "secret"):

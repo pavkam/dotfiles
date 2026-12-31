@@ -53,8 +53,9 @@ def checkout(path):
                         link = stream.readline(4096).decode().strip()
                     if link.startswith("gitdir: "):
                         git = (parent / link[8:]).resolve(strict=True)
-                        if git.parent.name == "worktrees" and git.parent.parent.name == ".git":
-                            return folder, git.parent.parent.parent.name.lstrip(".")
+                        if git.parent.name == "worktrees":
+                            common = git.parent.parent
+                            return folder, (common.parent if common.name == ".git" else common).name.lstrip(".")
                         return folder, parent.name.lstrip(".")
     except (OSError, RuntimeError, ValueError):
         pass

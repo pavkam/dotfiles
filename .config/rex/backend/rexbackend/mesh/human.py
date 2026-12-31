@@ -74,7 +74,7 @@ def machine(row):
             room.append(tag(label, f"{row[key] / 2**30:.1f} GiB"))
     if room:
         pieces.append("  ".join(room))
-    allowed = row.get("project_allowed", row["spawn"])
+    allowed = row["spawn"] and row.get("project_allowed", True)
     harnesses = ", ".join(row.get("harnesses", []))
     details = [tag("spawn", (harnesses or "no harness") if allowed else "disabled",
                    "ok" if allowed and harnesses else "warn")]

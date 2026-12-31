@@ -15,6 +15,11 @@ HARNESSES = ("claude", "codex")
 RULES = ("details", "spawn", "allow_projects", "deny_projects")
 
 
+def project_key(label):
+    key = label.lower()
+    return key[:-4] if key.endswith(".git") else key
+
+
 def rules(data):
     """Only these public fields leave the computer. Treat project names case-insensitively."""
     if not isinstance(data, dict) or type(data.get("spawn", True)) is not bool:
@@ -25,7 +30,7 @@ def rules(data):
         projects = data.get(field, [])
         if not isinstance(projects, list) or len(projects) > 64:
             raise MeshError("Invalid project list.")
-        public[field] = sorted({name(p, "project").lower() for p in projects})
+        public[field] = sorted({project_key(name(p, "project")) for p in projects})
     return public
 
 
@@ -40,10 +45,14 @@ def policy():
         return {**rules({"spawn": False}), "error": "Invalid MESH_MACHINE. Spawning is disabled."}
 
 
-def permits(machine, project):
+def project_allowed(machine, project):
     allowed = machine.get("allow_projects", [])
-    key = project.lower()
-    return bool(machine.get("spawn") and (not allowed or key in allowed) and key not in machine.get("deny_projects", []))
+    key = project_key(project)
+    return not machine.get("error") and (not allowed or key in allowed) and key not in machine.get("deny_projects", [])
+
+
+def permits(machine, project):
+    return bool(machine.get("spawn") and project_allowed(machine, project))
 
 
 def sample():
@@ -154,6 +163,6 @@ class Machines:
             if host in targets:
                 row["rex_host"] = targets[host]
             if project:
-                row["project_allowed"] = permits(row, project)
+                row["project_allowed"] = project_allowed(row, project)
             rows.append(row)
         return rows

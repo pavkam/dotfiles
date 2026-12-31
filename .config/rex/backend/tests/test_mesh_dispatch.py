@@ -104,6 +104,19 @@ class Dispatch(Case):
                 await self.spawn(**bad)
         self.assertFalse(self.runs)
 
+    async def test_bare_repository_worktree_keeps_the_repository_policy(self):
+        repo = self.root / "example.git/worktrees/alternate"
+        repo.mkdir(parents=True)
+        worktree = self.root / "alternate"
+        worktree.mkdir()
+        (worktree / ".git").write_text(f"gitdir: {repo}\n")
+        with mock.patch.dict(os.environ, MESH_MACHINE='{"deny_projects":["example"]}'):
+            with self.assertRaisesRegex(MeshError, "policy"):
+                await self.spawn(cwd=str(worktree))
+        with mock.patch.dict(os.environ, MESH_MACHINE='{"deny_projects":["example.git"]}'):
+            with self.assertRaisesRegex(MeshError, "policy"):
+                await self.spawn(cwd=str(worktree))
+
     async def test_launch_is_once_and_only_the_assigned_pane_can_read_the_brief(self):
         first, again = await asyncio.gather(self.spawn(), self.spawn())
         self.assertEqual(first["block_id"], BLOCK)
