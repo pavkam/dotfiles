@@ -501,12 +501,12 @@ describe("Activity", function()
     it("keep no secret from the command lines of a wide pane", function()
       -- Addresses that the length limit cut off.
       local function cut(pid, address)
-        return ("    %d alex     "):format(pid) .. ("x"):rep(200 - 17 - #address - 1) .. " " .. address
+        return ("    %d demo     "):format(pid) .. ("x"):rep(200 - 17 - #address - 1) .. " " .. address
       end
       local function round(port)
         return linux("Test CPU") .. table.concat({ "@@pargs",
-          "    100 alex     /bin/builder --port " .. port .. " --token canary-token --later canary-later",
-          "    101 alex     /bin/fetch https://me:canary-login@host/x",
+          "    100 demo     /bin/builder --port " .. port .. " --token canary-token --later canary-later",
+          "    101 demo     /bin/fetch https://me:canary-login@host/x",
           "canary-orphan", "@@canary", "canary-section",
           cut(102, "https://me:canary-cut"), cut(103, "https://me@corp.test:canary-cut"),
           cut(104, "https://me:p@canary-cut"), "" }, "\n")
@@ -515,7 +515,7 @@ describe("Activity", function()
         local shown = plain(page, 180, 40)
         assert.is_truthy(shown:find("builder --port " .. port .. " --token …", 1, true), port)
         assert.is_nil(shown:find("canary", 1, true))
-        local kept = "@@pargs\n    100 alex     /bin/builder --port " .. port
+        local kept = "@@pargs\n    100 demo     /bin/builder --port " .. port
         assert.is_true(holds(page, kept), "The kept round is searched")
         assert.is_false(holds(page, "canary"))
       end
