@@ -1,5 +1,19 @@
 local ui = ...
 
+-- The table without this key, or nil when nothing is left. Rex holds on to every key
+-- that a table has ever had, with all it refers to, and an effect or an observer can
+-- be named after a widget. So the rest moves to a new table. Meant for a few names.
+function ui.without(names, key)
+  local rest
+  for name, value in pairs(names or {}) do
+    if name ~= key then
+      rest = rest or {}
+      rest[name] = value
+    end
+  end
+  return rest
+end
+
 -- A named effect owns one chain of reads. Only its current job is live.
 -- A replacement drops the continuation as well as cancelling the process.
 local effects = {}
@@ -10,8 +24,7 @@ end
 function effects:cancel_named(key)
   local task = self.readers and self.readers[key]
   if not task then return end
-  self.readers[key] = nil
-  if not next(self.readers) then self.readers = nil end
+  self.readers = ui.without(self.readers, key)
   if task.job and task.job:running() then task.job:kill() end
 end
 
@@ -94,8 +107,7 @@ function effects:poll_named(now)
   local changed = false
   for key, task in pairs(ready or {}) do
     if self.readers and self.readers[key] == task then
-      self.readers[key] = nil
-      if not next(self.readers) then self.readers = nil end
+      self.readers = ui.without(self.readers, key)
       if task.due then
         task.due = nil
         changed = resume(self, key, task) or changed
@@ -114,8 +126,7 @@ end
 function effects:finish_named(key)
   while self.readers and self.readers[key] do
     local task = self.readers[key]
-    self.readers[key] = nil
-    if not next(self.readers) then self.readers = nil end
+    self.readers = ui.without(self.readers, key)
     if task.due then
       task.due = nil
       resume(self, key, task)

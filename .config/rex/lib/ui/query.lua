@@ -70,6 +70,26 @@ local function same(a, b, depth)
   return true
 end
 
+-- Sets ------------------------------------------------------------------------
+
+-- Rex holds on to every key that a table has ever had, with all it refers to, and
+-- walks past the deleted ones. So a page, an observer or an answer is never a key
+-- here. A set is a list, and each member knows its place in it.
+local function put(set, item, place)
+  if item[place] then return end
+  set[#set + 1] = item
+  item[place] = #set
+end
+
+local function drop(set, item, place)
+  local at, count = item[place], #set
+  if not at then return end
+  set[at], set[count][place] = set[count], at
+  -- Rex also keeps what the last slot had when it shrinks a list.
+  set[count], item[place] = false, nil
+  table.remove(set)
+end
+
 -- Cache -----------------------------------------------------------------------
 
 local client = {}
@@ -81,7 +101,7 @@ function ui.queries(host)
   if not clients[host] then
     clients[host] = ui.widget({
       host = host, entries = {}, due = {}, fetching = {}, finished = {}, failures = {},
-      scopes = {}, saves = 0, sequence = 0, swept = 0,
+      scopes = {}, saves = 0, sequence = 0, swept = 0, forgotten = 0, room = 0,
       jobs = ui.effects(host), writer = ui.effects(host),
     }, client)
   end
@@ -93,11 +113,22 @@ local function client_of(page) return clients[page.host or rex or ui] end
 -- The time of the last pass, so a drawing and the loop share one clock.
 function client:now() return self.time or os.clock() end
 
+-- The keys of forgotten entries are only text, but a walk passes them all. Start a
+-- new table once they outnumber what was left at the last one.
+function client:forget(hash)
+  self.entries[hash], self.forgotten = nil, self.forgotten + 1
+  if self.forgotten <= math.max(self.room, 64) then return end
+  local kept, count = {}, 0
+  for name, entry in pairs(self.entries) do kept[name], count = entry, count + 1 end
+  self.entries, self.room, self.forgotten = kept, count, 0
+end
+
 -- An answer nobody observes expires after the longest keep asked for it.
 function client:live(hash)
   local entry = self.entries[hash]
-  if entry and not next(entry.observers) and self:now() - entry.idle >= (entry.keep or defaults.keep) then
-    self.entries[hash], entry = nil, nil
+  if entry and #entry.observers == 0 and self:now() - entry.idle >= (entry.keep or defaults.keep) then
+    self:forget(hash)
+    return
   end
   return entry
 end
@@ -121,7 +152,7 @@ end
 -- The observer that lends its fetch, or nil when nobody wants one.
 local function reader_of(entry)
   local found
-  for observer in pairs(entry.observers) do
+  for _, observer in ipairs(entry.observers) do
     if observer.enabled and (not found or observer.order < found.order) then found = observer end
   end
   return found
@@ -159,9 +190,11 @@ local function snapshot(entry, def, now, observer)
 end
 
 function client:cancel_fetch(entry)
-  entry.due, self.due[entry] = nil, nil
+  entry.due = nil
+  drop(self.due, entry, "due_at")
   if not entry.fetch then return end
-  entry.fetch, self.fetching[entry] = nil, nil
+  entry.fetch = nil
+  drop(self.fetching, entry, "fetch_at")
   self.jobs:cancel_named(entry.hash)
 end
 
@@ -180,11 +213,11 @@ function client:request(entry, at, quiet)
     entry.quiet = entry.quiet and quiet
   end
   entry.due = math.min(entry.due or math.huge, at or -math.huge)
-  self.due[entry] = true
+  put(self.due, entry, "due_at")
 end
 
 local function redraw_flags(entry)
-  for observer in pairs(entry.observers) do
+  for _, observer in ipairs(entry.observers) do
     if observer.tracks then observer.page.needs_frame = true end
   end
 end
@@ -193,10 +226,10 @@ end
 -- page that is not open, such as another tab, hears of it when it is shown.
 function client:publish(entry, changed, pulse)
   local observers = {}
-  for observer in pairs(entry.observers) do observers[#observers + 1] = observer end
+  for i, observer in ipairs(entry.observers) do observers[i] = observer end
   table.sort(observers, function(a, b) return a.order < b.order end)
   for _, observer in ipairs(observers) do
-    if entry.observers[observer] then
+    if observer.place then
       local page = observer.page
       page.needs_frame = true
       if self.pages and not self.pages[page] then
@@ -248,7 +281,7 @@ end
 local function watched(self, entry)
   if not reader_of(entry) then return false end
   if not self.pages then return true end
-  for observer in pairs(entry.observers) do
+  for _, observer in ipairs(entry.observers) do
     if observer.enabled and self.pages[observer.page] then return true end
   end
   return false
@@ -276,7 +309,7 @@ function client:attach(observer, entry)
   self.sequence = self.sequence + 1
   observer.order, observer.entry, observer.client = self.sequence, entry, self
   observer.enabled = def.enabled ~= false
-  entry.observers[observer] = true
+  put(entry.observers, observer, "place")
   entry.keep = math.max(entry.keep or 0, def.keep or defaults.keep)
   self:want(observer, 0, now)
 end
@@ -292,9 +325,9 @@ end
 
 function client:detach(observer)
   local entry = observer.entry
-  entry.observers[observer] = nil
+  drop(entry.observers, observer, "place")
   if not reader_of(entry) then self:cancel_fetch(entry) end
-  if not next(entry.observers) then entry.idle = self:now() end
+  if #entry.observers == 0 then entry.idle = self:now() end
 end
 
 local function check(def)
@@ -350,15 +383,18 @@ end
 function ui.end_queries(page, previous, failed)
   ui.drawing = previous
   if failed then return end
+  local kept, dropped = {}, false
   for hash, observer in pairs(page.drawn_queries or {}) do
-    if observer.pass ~= page.query_pass then
-      page.drawn_queries[hash] = nil
+    if observer.pass == page.query_pass then kept[hash] = observer end
+    if not kept[hash] then
+      dropped = true
       observer.client:detach(observer)
     elseif not observer.enabled and not reader_of(observer.entry) then
       -- Decided once every caller of this frame has been heard.
       observer.client:cancel_fetch(observer.entry)
     end
   end
+  if dropped then page.drawn_queries = kept end
 end
 
 function ui.observed(page, name)
@@ -369,8 +405,7 @@ end
 function ui.unobserve(page, name)
   local observer = page.observers and page.observers[name]
   if not observer then return end
-  page.observers[name] = nil
-  if not next(page.observers) then page.observers = nil end
+  page.observers = ui.without(page.observers, name)
   observer.client:detach(observer)
 end
 
@@ -479,10 +514,12 @@ end
 
 function client:start(entry, now)
   local observer = reader_of(entry)
-  self.due[entry], entry.due = nil, nil
+  entry.due = nil
+  drop(self.due, entry, "due_at")
   if not observer then return end
   local fetch = { quiet = entry.quiet, started = now, def = observer.def, entry = entry }
-  entry.fetch, self.fetching[entry] = fetch, true
+  entry.fetch = fetch
+  put(self.fetching, entry, "fetch_at")
   local context = { key = entry.key, data = entry.data, host = self.host }
   -- The next request is held open until there is news: no work and no slot.
   function context.wait()
@@ -510,7 +547,8 @@ function client:settle(now)
   for _, fetch in ipairs(finished) do
     local entry, def = fetch.entry, fetch.def
     if entry.fetch == fetch then
-      entry.fetch, self.fetching[entry] = nil, nil
+      entry.fetch = nil
+      drop(self.fetching, entry, "fetch_at")
       redraw_flags(entry)
       if fetch.data ~= nil then
         local changed = not entry.has or not same(entry.data, fetch.data, 0)
@@ -521,7 +559,8 @@ function client:settle(now)
         if visible then self:publish(entry, changed, fetch.quiet) end
       elseif entry.attempt < (def.retry or defaults.retry) then
         entry.attempt = entry.attempt + 1
-        entry.due, self.due[entry] = now + 2 ^ (entry.attempt - 1), true
+        entry.due = now + 2 ^ (entry.attempt - 1)
+        put(self.due, entry, "due_at")
       else
         local message = tostring(fetch.error or "No data")
         local visible = entry.error ~= message
@@ -541,11 +580,11 @@ end
 
 function client:start_due(now)
   local free, ready = defaults.slots, {}
-  for entry in pairs(self.fetching) do
+  for _, entry in ipairs(self.fetching) do
     if not entry.fetch.waiting then free = free - 1 end
   end
   if free <= 0 then return end
-  for entry in pairs(self.due) do
+  for _, entry in ipairs(self.due) do
     if now >= entry.due then ready[#ready + 1] = entry end
   end
   table.sort(ready, by_urgency)
@@ -568,7 +607,7 @@ function client:schedule(now, page)
   each_observer(page, function(observer)
     if observer.client ~= self then return end
     local entry = observer.entry
-    if observer.held and entry.observers[observer] then self:deliver(observer) end
+    if observer.held and observer.place then self:deliver(observer) end
     if observer.fresh_for and is_stale(entry, observer.fresh_for, now) then
       observer.fresh_for, page.needs_frame = nil, true
     end
@@ -600,10 +639,10 @@ function client:sweep(now)
   self.swept = now
   local idle = {}
   for hash, entry in pairs(self.entries) do
-    if not next(entry.observers) and self:live(hash) then idle[#idle + 1] = entry end
+    if #entry.observers == 0 and self:live(hash) then idle[#idle + 1] = entry end
   end
   table.sort(idle, function(a, b) return a.idle < b.idle end)
-  for i = 1, #idle - defaults.limit do self.entries[idle[i].hash] = nil end
+  for i = 1, #idle - defaults.limit do self:forget(idle[i].hash) end
 end
 
 -- One pass: collect answers, then start what is due. page is the visible page
@@ -626,16 +665,16 @@ function client:poll(now, page, pages)
 end
 
 function client:work(now, items)
-  for entry in pairs(self.fetching) do
+  for _, entry in ipairs(self.fetching) do
     local fetch = entry.fetch
     if not fetch.waiting and (not fetch.quiet or now - fetch.started >= defaults.grace) then
       items[#items + 1] = { kind = "query", key = entry.key }
     end
   end
-  for entry in pairs(self.due) do
+  for _, entry in ipairs(self.due) do
     if not entry.quiet then items[#items + 1] = { kind = "query", key = entry.key } end
   end
-  for _, queue in pairs(self.scopes) do
+  for _, queue in ipairs(self.scopes) do
     for _, save in ipairs(queue) do items[#items + 1] = { kind = "mutation", key = save.mutation.scope } end
   end
 end
@@ -662,8 +701,13 @@ function mutation:run(input)
   local cache = ui.queries(self.page.host)
   local save = { mutation = self, input = input }
   self.waiting, self.pending, self.error = self.waiting + 1, true, nil
-  local queue = cache.scopes[self.scope] or {}
-  cache.scopes[self.scope] = queue
+  -- The scope may be the mutation itself, which knows its page.
+  local queue
+  for _, open in ipairs(cache.scopes) do if open.scope == self.scope then queue = open end end
+  if not queue then
+    queue = { scope = self.scope }
+    cache.scopes[#cache.scopes + 1] = queue
+  end
   queue[#queue + 1] = save
   cache.saves = cache.saves + 1
   self.page.needs_frame = true
@@ -673,8 +717,8 @@ end
 function client:start_writes()
   -- Collect first: a run may ask for another write, which adds a scope.
   local due = {}
-  for scope, queue in pairs(self.scopes) do
-    if queue[1] and not queue[1].started then due[#due + 1] = { scope = scope, save = queue[1] } end
+  for _, queue in ipairs(self.scopes) do
+    if not queue[1].started then due[#due + 1] = { scope = queue.scope, save = queue[1] } end
   end
   for _, item in ipairs(due) do
     local save = item.save
@@ -688,13 +732,12 @@ function client:start_writes()
 end
 
 function client:settle_writes()
-  local finished = {}
-  for scope, queue in pairs(self.scopes) do
-    if queue[1].finished then
-      finished[#finished + 1] = table.remove(queue, 1)
-      if #queue == 0 then self.scopes[scope] = nil end
-    end
+  local finished, open = {}, {}
+  for _, queue in ipairs(self.scopes) do
+    if queue[1].finished then finished[#finished + 1] = table.remove(queue, 1) end
+    if #queue > 0 then open[#open + 1] = queue end
   end
+  if #finished > 0 then self.scopes = open end
   for _, save in ipairs(finished) do
     -- As for a fetch, nil without an error is a failure. false is an answer.
     if save.data == nil and save.error == nil then save.error = "No answer" end
@@ -728,7 +771,7 @@ function ui.saving(page)
   local cache = client_of(page)
   if not cache or cache.saves == 0 then return false end
   local text
-  for _, queue in pairs(cache.scopes) do
+  for _, queue in ipairs(cache.scopes) do
     for _, save in ipairs(queue) do
       local closing = save.mutation.def.closing
       if not closing then return true, "Saving…" end
@@ -755,9 +798,10 @@ function ui.close_queries(page)
   while cache.saves > 0 do
     cache:settle_writes()
     cache:start_writes()
-    for scope in pairs(cache.scopes) do cache.writer:finish_named(scope) end
+    for _, queue in ipairs(cache.scopes) do cache.writer:finish_named(queue.scope) end
   end
-  for entry in pairs(cache.fetching) do cache:cancel_fetch(entry) end
-  for entry in pairs(cache.due) do cache:cancel_fetch(entry) end
+  for _, set in ipairs({ cache.fetching, cache.due }) do
+    while set[1] do cache:cancel_fetch(set[1]) end
+  end
   cache.visible, cache.pages = nil, nil
 end

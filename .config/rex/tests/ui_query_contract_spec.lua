@@ -823,6 +823,89 @@ describe("Shared data", function()
     assert.is_nil(mark())
   end)
 
+  it("never uses a page, an observer or an answer as a table key", function()
+    -- Rex would hold on to it. See ui_memory.lua for what that costs there.
+    local function look(value, seen, path)
+      if type(value) ~= "table" or seen[value] or value == host or value == page
+        or value == ui.queries(host) then return end
+      seen[value] = true
+      for key, inner in pairs(value) do
+        assert.is_not_equal("table", type(key), path)
+        look(inner, seen, path .. "." .. tostring(key))
+      end
+    end
+    local function check()
+      local cache = ui.queries(host)
+      for _, name in ipairs({ "entries", "due", "fetching", "finished", "scopes" }) do
+        look(cache[name], {}, name)
+      end
+    end
+    local save = page:mutation{ run = function(exec) return exec({ "write" }).stdout end }
+    page:observe("list", read("list"))
+    page:observe("news", { key = "news", fetch = function(exec, context)
+      context.wait()
+      return exec({ "news" }).stdout
+    end })
+    local other = new_page()
+    other:observe("list", read("list"))
+    save:run("one")
+    save:run("two")
+    check()
+    pass()
+    check()
+    for _, job in ipairs(jobs) do if job.argv[1] ~= "news" then job.result = { ok = true, stdout = "done" } end end
+    pass()
+    check()
+    ui.release_queries(other)
+    -- Names may be widgets, so what is left moves to a new table.
+    local observers, readers = page.observers, ui.queries(host).writer.readers
+    page:unobserve("list")
+    assert.is_not_equal(observers, page.observers)
+    assert.equal(1, #ui.queries(host).fetching)
+    jobs[#jobs].result = { ok = true, stdout = "done" }
+    pass()
+    assert.is_not_nil(readers)
+    assert.is_nil(ui.queries(host).writer.readers)
+    check()
+  end)
+
+  it("keeps every due, running and waiting read while others come and go", function()
+    local def = read("steady")
+    page:observe("steady", def)
+    for i = 1, 40 do page:observe("short " .. i, read("short " .. i, { keep = 0 })) end
+    pass()
+    assert.equal(6, #jobs)
+    for i = 40, 1, -3 do page:unobserve("short " .. i) end
+    for _ = 1, 60 do
+      for _, job in ipairs(jobs) do job.result = job.result or { ok = true, stdout = job.argv[2] } end
+      pass()
+    end
+    assert.is_false(busy())
+    assert.equal("steady", page:observed("steady").data)
+    for i = 1, 40 do
+      local result = page:observed("short " .. i)
+      if (40 - i) % 3 == 0 then assert.is_nil(result) else assert.equal("short " .. i, result.data) end
+    end
+  end)
+
+  it("forgets the keys of answers that have expired", function()
+    local cache = ui.queries(host)
+    page:observe("kept", read("kept"))
+    pass()
+    reply(jobs[1], "one")
+    for i = 1, 500 do
+      cache:set({ "short", i }, i)
+      cache.entries[cache:entry({ "short", i }).hash].keep = 0
+    end
+    local before = cache.entries
+    pass(31)
+    assert.is_not_equal(before, cache.entries)
+    local left = 0
+    for _ in pairs(cache.entries) do left = left + 1 end
+    assert.equal(1, left)
+    assert.equal("one", cache:get("kept"))
+  end)
+
   describe("a key", function()
     local function taken(key) return (pcall(function() return ui.queries(host):entry(key) end)) end
 

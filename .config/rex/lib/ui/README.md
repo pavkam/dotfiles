@@ -1246,6 +1246,8 @@ To see motion, use `--burst N --burst-key KEY` (for example `screens.py files --
 
 `rex do "$PWD/.config/rex/tests/ui_bench.lua"` times full frames, selection moves and the animated overlay path for a 500-row table, a tree, records and a long text view at 46x40, 90x28 and 180x48, and checks that an idle app draws nothing for two seconds. It fails when a median exceeds its budget: 25 ms per frame or move, 2 ms per overlay pass.
 
+`rex do "$PWD/.config/rex/tests/ui_memory.lua"` checks on Linux that old answers, closed pages and finished work give their memory back. Rex keeps every key that a table has ever had, with all it refers to, also after `t[key] = nil` and with weak keys. In code that runs for long, don't use pages, widgets or answers as keys of a table that stays. Use a list or an ID, or move what is left to a new table.
+
 ```sh
 python3 .config/rex/tests/screens.py files --sizes 46x40,90x28,180x48 --out .tmp/screens
 python3 .config/rex/tests/screens.py tasks --keys tab --frames 8 --interval 120

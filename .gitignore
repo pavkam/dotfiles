@@ -24,6 +24,7 @@
 !/.config/rex/tests/ui_read_steps.lua
 !/.config/rex/tests/ui_query.lua
 !/.config/rex/tests/ui_bench.lua
+!/.config/rex/tests/ui_memory.lua
 !/.config/rex/tests/ui_bundle.lua
 !/.config/rex/tests/burst.lua
 !/.config/rex/tests/browser.py
