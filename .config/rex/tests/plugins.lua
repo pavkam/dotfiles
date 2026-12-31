@@ -1211,9 +1211,11 @@ end
 
 -- The browser picker keeps its query and editing focus while reloading history.
 do
-  local visits, pinned_url = 0, nil
+  local pinned_url
+  local addresses_saved = { { url = "https://example.org/1" } }
   local picker = launch("browser", {
     exec = function(argv, opts)
+      if argv[4] == "listening" then return { ok = true, stdout = "@@ss\n" } end
       if argv[4] == "pin" then
         pinned_url = opts.stdin
         return { ok = true, stdout = "addresses" }
@@ -1223,12 +1225,11 @@ do
         return { ok = true, stdout = "matches" }
       end
       assert(argv[1] == "python3" and argv[3] == "browser" and argv[4] == "list")
-      visits = visits + 1
       return { ok = true, stdout = "addresses" }
     end,
     json = { decode = function(value)
       if value == "matches" then return { items = { { url = "https://example.org/deep/path" } } } end
-      return { { url = "https://example.org/" .. visits } }
+      return addresses_saved
     end },
   })
   has(screen(picker), "example.org/1")
@@ -1260,6 +1261,7 @@ do
   local field = picker.focus
   key(picker, "text", "example")
   picker.pulse_start = nil
+  addresses_saved = { { url = "https://example.org/2" } }
   has(key(picker, "refresh"), "example.org/2")
   check(picker:selection_value() == "example", "The address field copies its typed value")
   check(picker.pulse_start and picker.focus == field and field.value == "example")
@@ -1284,7 +1286,8 @@ do
   check(not chosen, "URL headings, gaps and empty messages are not addresses")
   key(picker, "click", 9, 6)
   check(chosen == "https://example.org/2", "Single-click picker still opens an address")
-  addresses:set_items({ { pinned = true, url = "https://example.org/pinned" }, { url = chosen } })
+  addresses_saved = { { pinned = true, url = "https://example.org/pinned" }, { url = chosen } }
+  key(picker, "refresh")
   key(picker, "text", "example")
   key(picker, "down")
   key(picker, "down")
@@ -5925,7 +5928,7 @@ do
   end })
   local same = false
   function exec.start(argv)
-    started = argv
+    if argv[4] == "listening" then started = argv end
     if same then
       return { running = function() return false end, wait = function() return { ok = true, stdout = "@@same\n" } end,
         kill = function() end }
@@ -5941,10 +5944,9 @@ do
     if value == "url" then return "http://localhost:8765" end
     return {}
   end } })
-  check(started and started[1] == "python3" and started[3] == "browser" and started[4] == "listening",
-    "the listener scan runs in the background")
-  picker:poll_read()
+  check(not started, "the picker paints before it scans")
   local text = screen(picker, 90, 28)
+  check(started[1] == "python3" and started[3] == "browser", "the listener scan runs in the background")
   has(text, "Listening")
   has(text, "3000   node")
   has(text, "8765   python3")
@@ -5957,8 +5959,7 @@ do
   -- An unchanged port set skips the owner lookup and keeps the rows.
   key(picker, "clear")
   same = true
-  picker.auto_refresh.run(picker)
-  for _ = 1, 10 do picker.auto_refresh.run(picker) picker:poll_read() end
+  follow_pane(picker)
   check(started[#started] == "0.0.0.0:8765 ", "the scan passes the last port set")
   has(screen(picker, 90, 28), "8765   python3")
 end
@@ -5992,7 +5993,7 @@ do
     return {}
   end } }, io, { source_block = "fixture", history_store = store })
   local run = picker.auto_refresh.run
-  local function tick() run(picker) picker:poll_read() picker:poll_named() end
+  local function tick() run(picker) screen(picker, 90, 28) end
   tick() tick() tick()
   has(screen(picker, 90, 28), "example.org/a")
   key(picker, "text", "example")
@@ -6017,7 +6018,6 @@ do
     return { running = function() return false end, wait = function() return result end, kill = function() end }
   end
   local picker = launch("browser", { exec = exec, json = { decode = function() return {} end } })
-  picker:poll_read()
   local text = screen(picker, 90, 28)
   has(text, "8765   python3")
   check(not text:find("MainThread", 1, true), "thread names resolve to the program")
@@ -6025,7 +6025,6 @@ do
   has(text, "another user's process")
   fail = true
   key(picker, "refresh")
-  picker:poll_read()
   text = screen(picker, 90, 28)
   has(text, "Can't reach 127.0.0.1: authentication failed")
   has(text, "⌃R Retry")
