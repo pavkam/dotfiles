@@ -240,6 +240,20 @@ describe("an operation", function()
         assert.truthy(draw(100, 24):find("Ctrl+C Copy", 1, true))
       end)
 
+      it("copies it with the key as the terminal sends it, in a " .. name, function()
+        open()
+        assert.is_nil(app:binding("\3"))
+        step()
+        for i, raw in ipairs({ "\3", "[99;5u", "[99;9u" }) do
+          app:handle("tab")
+          app:handle(assert(app:binding(raw)))
+          pass()
+          assert.equal(i, #copied)
+          assert.equal("Move · 0 of 1 completed\n" .. table.concat(errors, "\n"), copied[i])
+          assert.truthy(draw(100, 24):find("Copied", 1, true))
+        end
+      end)
+
       it("scrolls it in a small pane, and can only be closed, in a " .. name, function()
         for i = 3, 12 do errors[i] = "Refresh · /b" .. i end
         errors[13] = "Last"
@@ -269,6 +283,21 @@ describe("an operation", function()
         end
       end)
     end
+
+    it("names the key also below a long summary", function()
+      start(function(work)
+        work.exec({ "move" })
+        return "Move · 0 of 1 completed · 1 not confirmed", errors
+      end)
+      step()
+      for _, size in ipairs({ { 100, 24 }, { 56, 20 }, { 46, 20 }, { 40, 12 } }) do
+        local text = draw(size[1], size[2])
+        assert.truthy(text:find("Ctrl+C Copy", 1, true), text)
+      end
+      local text = draw(56, 20)
+      assert.truthy(text:find("1 not confirmed", 1, true), text)
+      assert.truthy(plain(text):find(path, 1, true), text)
+    end)
 
     it("copies the reason as it is, only on Ctrl+C, and says so", function()
       errors[1] = errors[1] .. "\27[31m  x"

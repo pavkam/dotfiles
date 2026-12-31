@@ -72,7 +72,10 @@ function ui.operation(opts)
   local work = ui.column{ hidden = true }
   local gap = ui.label{ text = "" }
   local interval = 0.08
-  local copy_hint = "  Ctrl+C Copy"
+  local copy_hint = "Ctrl+C Copy"
+  local hint = ui.label{ text = copy_hint, style = "muted", height = 1, hidden = true }
+  -- The hint ends the row of the summary, or has the next one to itself.
+  local function hint_fits(w) return w >= ui.width(work.summary) + 2 + ui.width(copy_hint) end
   local spinner = ui.spinner("braille", interval)
   local feed = ui.activity_feed{
     heading = function(_, w)
@@ -80,7 +83,7 @@ function ui.operation(opts)
       local count = work.total and not work.summary and ("  %d of %d"):format(work.done, work.total) or ""
       local mark = work.summary and "" or spinner:frame() .. " "
       local style = "accent"
-      if work.errors and w >= ui.width(text) + ui.width(copy_hint) then count, style = copy_hint, "muted" end
+      if work.errors and hint_fits(w) then count, style = "  " .. copy_hint, "muted" end
       return ui.row{ height = 1, ui.label{ text = { mark, "accent" }, width = ui.width(mark) },
         ui.label{ text = { text, "title" } }, ui.label{ text = { count, style }, width = math.min(w, #count) } }
     end,
@@ -123,7 +126,8 @@ function ui.operation(opts)
     gap.hidden = h < rows
     feed.height = self.errors and 1 or math.min(#feed.events + 1, math.max(1, h - (gap.hidden and 1 or 2)))
     -- The reason of a failure needs the row more than a finished bar.
-    meter.hidden = h < 2 or self.errors ~= nil and h < rows - 1
+    hint.hidden = not self.errors or hint_fits(w) or h < 5
+    meter.hidden = h < 2 or self.errors ~= nil and (not hint.hidden or h < rows - 1)
   end
   function work:cancel()
     if not self.thread then return end
@@ -229,7 +233,11 @@ function ui.operation(opts)
         for line in (tostring(text) .. "\n"):gmatch("(.-)\r?\n") do shown[#shown + 1] = ui.display(line) end
       end
       self.errors = ui.text_view{ text = shown, word_wrap = true, scrollbar = true }
-      self[4] = self.errors
+      self[4], self[5] = hint, self.errors
+      -- Close has the focus and no text to select, so the page binds the key.
+      local keys = { ["\3"] = "copy", ["[99;5u"] = "copy", ["[99;9u"] = "copy" }
+      for key, action in pairs(page.keys or {}) do keys[key] = action end
+      page.keys = keys
       feed.burst = nil
       self.errors.focusable = false
     else
