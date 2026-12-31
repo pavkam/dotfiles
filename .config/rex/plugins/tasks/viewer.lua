@@ -976,16 +976,18 @@ local function poll_lane_totals()
     end
   end
   if not wanted then return false end
-  if app.readers and app.readers.lanes then return false end
-  local argv, opts = command({ op = "list", kind = "lane", limit = 100 }, true)
   local revision = state.revision
-  app:read_named("lanes", argv, opts, function(result)
-    if state.revision ~= revision then return true end
+  -- One answer for each revision. A failure waits for the next one.
+  app:observe("lanes", { key = { "tasks", "lanes", board or "local", tostring(board_folder or ""), revision },
+    stale = math.huge, fetch = function(exec)
+      local data, problem = decode(exec(command({ op = "list", kind = "lane", limit = 100 }, true)))
+      if data and type(data.items) == "table" then return data.items end
+      return nil, problem or "Invalid lane list"
+    end }, function(lanes)
     lane_totals_revision = revision
-    local data = decode(result)
-    if not data or type(data.items) ~= "table" then return true end
+    if not lanes then return end
     local totals = {}
-    for _, lane in ipairs(data.items) do
+    for _, lane in ipairs(lanes) do
       lane_titles[lane.id] = lane.title
       local entry = totals[lane.parent] or { completed = 0, total = 0, lanes = 0 }
       entry.completed, entry.total = entry.completed + (lane.completed or 0), entry.total + (lane.total or 0)
@@ -993,7 +995,6 @@ local function poll_lane_totals()
       totals[lane.parent] = entry
     end
     lane_totals = totals
-    return true
   end)
   return false
 end
@@ -1900,6 +1901,7 @@ local function open_board(repository, alias)
   end
   set_board(repository, alias)
   route, notice, notice_until, moved = {}, nil, nil, nil
+  app:unobserve("lanes")
   lane_totals, lane_totals_revision, lane_titles = {}, nil, {}
   locating, picked = false, true
   app:end_source()
