@@ -463,4 +463,38 @@ do -- A page that is not open hears of a change when it is shown. pulse = false 
   tab:poll_work(6.2)
   eq(#heard, 3)
 end
+do -- A fetch that waits for news is no work, holds no slot and gives way to Ctrl+R.
+  local host, jobs = rig()
+  local page, seen, saw = page_with(host, "x"), {}, nil
+  local function news(exec, context)
+    if context.data then context.wait() end
+    local result = exec({ context.data and "wait" or "read" }, { timeout = 60 })
+    return result.ok and result.stdout or nil, result.stderr
+  end
+  for i = 1, 7 do
+    page:observe("v" .. i, { key = { "v", i }, every = 0, idle_every = 0, stale = 60, fetch = news },
+      function(data) seen[i] = data end)
+  end
+  page:poll_work(1)
+  eq(#jobs, 6, "Reads share the slots")
+  for i = 1, 6 do jobs[i]:reply("a") end
+  page:poll_work(2) jobs[7]:reply("a") page:poll_work(3) page:poll_work(4)
+  eq(#jobs, 14, "All seven wait at the same time")
+  check(not page:working(60), "Waiting is no work, however long")
+  check(not page:observed("v1").fetching and not page:observed("v1").stale)
+  page.pulse_start = nil
+  local first
+  for i = 8, 14 do first = first or jobs[i].name == "wait" and jobs[i] end
+  first:reply("b") page:poll_work(5)
+  for i = 1, 7 do saw = saw or seen[i] == "b" end
+  check(saw and page.pulse_start, "News is delivered and pulses the divider")
+  page:poll_work(6)
+  local before = #jobs
+  page:refresh()
+  check(page:working(6), "Ctrl+R is work at once")
+  page:poll_work(7)
+  local killed = 0
+  for i = 1, before do if jobs[i].killed then killed = killed + 1 end end
+  eq(killed, 7, "It replaces every waiting request")
+end
 print("ui_query: " .. checks .. " checks passed")

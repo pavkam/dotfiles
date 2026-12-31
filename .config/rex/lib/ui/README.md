@@ -103,7 +103,7 @@ end
 | Definition | Meaning |
 |---|---|
 | `key` | A string, or a list of strings, numbers, booleans and lists. Include everything that changes the answer, such as the host |
-| `fetch(exec, context)` | Returns the data, or nil and an error. `exec` suspends as in an effect. A thrown error or a bare nil is a failure. `context` has `key`, `host` and the present `data` |
+| `fetch(exec, context)` | Returns the data, or nil and an error. `exec` suspends as in an effect. A thrown error or a bare nil is a failure. `context` has `key`, `host`, the present `data` and `wait()` |
 | `stale` | Seconds an answer counts as fresh (0). A stale one is shown and read again when a component mounts |
 | `every` | Refresh interval, with `idle_every`, `hidden_every` and `idle_after` as in [Auto-refresh](#auto-refresh). Failures double it, up to five minutes |
 | `keep` | Seconds an answer nobody observes stays cached (300) |
@@ -115,6 +115,8 @@ end
 | `previous = true` | `observe` only: keep the old key's data until the new key answers |
 
 Readers of one key share one fetch, and at most six fetches run together. A replaced or cancelled fetch never publishes. Only the visible page refreshes on its interval. A covered page or another tab catches up when it is shown. The `on_change` of a tab waits until then too. **Ctrl+R** reads everything the page observes again, together with `on_refresh`.
+
+Call `context.wait()` before a request that the other side holds open until there is news. From then on the fetch is not work, takes none of the six places and leaves `fetching` false. **Ctrl+R** or an `invalidate` replaces it at once. Use it with `every = 0` and `idle_every = 0`, and give the command a `timeout` above the longest wait.
 
 `ui.queries(page.host)` is the cache. `:get(key)` reads it, `:set(key, value)` stores a value known to be right, such as the reply to a save, and takes a function of the old value too. `:invalidate({ "tasks" })` marks `{ "tasks", 12 }` and every other key that starts so as outdated. Open pages read those again at once, also when an older read is still running. The cache belongs to one viewer process. Other Rex panes have their own.
 

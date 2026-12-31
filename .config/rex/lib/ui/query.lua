@@ -121,7 +121,8 @@ end
 -- for one when the shortest age read has passed. Other pages stay still.
 local function snapshot(entry, def, now, observer)
   local limit = def.stale or defaults.stale
-  local flags = { fetching = entry.fetch ~= nil or entry.due ~= nil, stale = is_stale(entry, limit, now) or false }
+  local fetching = entry.due ~= nil or entry.fetch ~= nil and not entry.fetch.waiting
+  local flags = { fetching = fetching, stale = is_stale(entry, limit, now) or false }
   local result = setmetatable({
     status = entry.error and "failed" or entry.has and "ready" or "loading",
     error = entry.error, updated = entry.updated,
@@ -153,8 +154,10 @@ function client:cancel_fetch(entry)
   self.jobs:cancel_named(entry.hash)
 end
 
--- Ask for a fetch. A request while one runs joins it.
+-- Ask for a fetch. A request while one runs joins it. One that only waits for
+-- news has no answer to share, so a request that is not a poll replaces it.
 function client:request(entry, at, quiet)
+  if entry.fetch and entry.fetch.waiting and not quiet then self:cancel_fetch(entry) end
   if entry.fetch then
     if not quiet then entry.fetch.quiet = false end
     return
@@ -441,6 +444,12 @@ function client:start(entry, now)
   local fetch = { quiet = entry.quiet, started = now, def = observer.def, entry = entry }
   entry.fetch, self.fetching[entry] = fetch, true
   local context = { key = entry.key, data = entry.data, host = self.host }
+  -- The next request is held open until there is news: no work and no slot.
+  function context.wait()
+    if entry.fetch ~= fetch then return end
+    fetch.waiting, fetch.quiet = true, true
+    redraw_flags(entry)
+  end
   local function finish(data, err)
     if entry.fetch ~= fetch then return end
     fetch.data, fetch.error = data, err
@@ -492,7 +501,9 @@ end
 
 function client:start_due(now)
   local free, ready = defaults.slots, {}
-  for _ in pairs(self.fetching) do free = free - 1 end
+  for entry in pairs(self.fetching) do
+    if not entry.fetch.waiting then free = free - 1 end
+  end
   if free <= 0 then return end
   for entry in pairs(self.due) do
     if now >= entry.due then ready[#ready + 1] = entry end
@@ -562,7 +573,7 @@ end
 function client:work(now, items)
   for entry in pairs(self.fetching) do
     local fetch = entry.fetch
-    if not fetch.quiet or now - fetch.started >= defaults.grace then
+    if not fetch.waiting and (not fetch.quiet or now - fetch.started >= defaults.grace) then
       items[#items + 1] = { kind = "query", key = entry.key }
     end
   end
