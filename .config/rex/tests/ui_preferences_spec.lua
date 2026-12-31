@@ -147,5 +147,34 @@ describe("viewer settings", function()
       assert.same({ "wiki" }, offered())
       assert.equal(2, #jobs)
     end)
+
+    it("are read again after a minute, and a failure takes none away", function()
+      local app, complete = page(), ui.path_completion()
+      local function wait(seconds) -- the cache tells the time of the last pass
+        clock = clock + seconds
+        app:poll_work(clock)
+      end
+      wait(1)
+      ask(complete, app, "ssh://")
+      read_ends(app, { ok = true, stdout = json.encode{ "web" }, stderr = "" })
+      wait(55)
+      ask(complete, app, "ssh://w")
+      assert.equal(1, #jobs)
+      wait(10)
+      ask(complete, app, "ssh://w")
+      assert.same({ "web" }, offered()) -- at once, while it reads
+      assert.equal(2, #jobs)
+      read_ends(app, { ok = false, stdout = "", stderr = "gone" })
+      wait(3600) -- far longer than an answer is kept without a reader
+      ask(complete, app, "ssh://w")
+      assert.same({ "web" }, offered())
+      assert.is_nil(answers.err)
+      assert.equal(3, #jobs)
+      read_ends(app, { ok = true, stdout = json.encode{ "web", "wiki" }, stderr = "" })
+      ask(complete, app, "ssh://w")
+      assert.same({ "web", "wiki" }, offered())
+      assert.equal(3, #jobs)
+    end)
+
   end)
 end)

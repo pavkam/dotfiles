@@ -159,7 +159,12 @@ function ui.path_completion(opts)
     local query = value:match("^ssh://([^/]*)$")
     local shared = ui.queries(page.host)
     local names = query and shared:get(names_key)
-    if names then return done(addresses(query, names)) end
+    if names then
+      done(addresses(query, names.rows))
+      if shared:now() - names.at < 60 then return end
+      -- Old names were offered at once. The next text gets those read now.
+      done = function() end
+    end
     if value == "ssh:" or value == "ssh:/" or (base.host and value == "ssh") then
       return done({ { value = "ssh://" } })
     end
@@ -196,7 +201,8 @@ function ui.path_completion(opts)
       if not ok or type(rows) ~= "table" then rows = nil end
       if query then
         -- Only an answer is kept, so the next text asks again after a failure.
-        if rows then shared:set(names_key, rows) end
+        -- It outlives a machine that is away for long: old names beat none.
+        if rows then shared:set(names_key, { rows = rows, at = shared:now() }, math.huge) end
         return done(addresses(query, rows or {}), not rows and "Unavailable" or nil)
       end
       if not rows then return done(nil, "Unavailable") end

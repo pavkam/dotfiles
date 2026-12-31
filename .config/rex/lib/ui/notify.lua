@@ -52,8 +52,9 @@ end
 -- Plain words for raw ssh failures, newlines and URL-encoded CR/LF folded into one line.
 -- "alex@rigbox: Permission denied (publickey)." becomes "Can't reach rigbox: key rejected".
 local ssh_reasons = {
-  -- With its methods, as only ssh says it. The words alone can be about a file.
-  { "Permission denied (", "authentication failed (key rejected)" },
+  -- With its methods, as only ssh says it: "(publickey,password)". The words
+  -- alone, or with "(os error 13)", can be about a file.
+  { "Permission denied %([%w,-]+%)", "authentication failed (key rejected)", pattern = true },
   { "Permission denied, please try again", "authentication failed (key rejected)" },
   { "Too many authentication failures", "authentication failed (too many keys)" },
   { "Host key verification failed", "host key changed or unknown" },
@@ -71,7 +72,7 @@ function ui.readable_error(text, label)
     return "Access denied. Check file and folder permissions."
   end
   for _, entry in ipairs(ssh_reasons) do
-    if text:find(entry[1], 1, true) then
+    if text:find(entry[1], 1, not entry.pattern) then
       local host = text:match("[%w._-]+@([%w._-]+):") or text:match("Connection to ([%w._:-]+) ")
         or text:match("hostname ([%w._-]+)") or text:match("host ([%w._-]+)")
       host = label or (host and host:gsub(":%d+$", ""))

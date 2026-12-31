@@ -118,7 +118,7 @@ Readers of one key share one fetch, and at most six fetches run together. A repl
 
 Call `context.wait()` before a request that the other side holds open until there is news. From then on the fetch is not work, takes none of the six places and leaves `fetching` false. **Ctrl+R** or an `invalidate` replaces it at once. Use it with `every = 0` and `idle_every = 0`, and give the command a `timeout` above the longest wait.
 
-`ui.queries(page.host)` is the cache. `:get(key)` reads it, `:set(key, value)` stores a value known to be right, such as the reply to a save, and takes a function of the old value too. `:invalidate({ "tasks" })` marks `{ "tasks", 12 }` and every other key that starts so as outdated. Open pages read those again at once, also when an older read is still running. The cache belongs to one viewer process. Other Rex panes have their own.
+`ui.queries(page.host)` is the cache. `:get(key)` reads it, `:set(key, value)` stores a value known to be right, such as the reply to a save, and takes a function of the old value too. A third argument is a longer `keep` for it. `:invalidate({ "tasks" })` marks `{ "tasks", 12 }` and every other key that starts so as outdated. Open pages read those again at once, also when an older read is still running. The cache belongs to one viewer process. Other Rex panes have their own.
 
 ### Mutations
 
