@@ -163,6 +163,12 @@ local function choose(src, dest, shortcut, title, query)
   key(src, "enter")
 end
 
+-- The card to move files looks at them first. Until then a press on Move does nothing.
+local function move_card(pane)
+  visible(pane, "Move files")
+  wait_for("the check of the files", function() return not screen(pane):find("Checking…", 1, true) end)
+end
+
 local function cases()
   local source, destination, moved = temporary(), temporary(rex.args.ssh), temporary()
   local function git(...)
@@ -238,16 +244,21 @@ local function cases()
   visible(origin, "Open a local or SSH path")
   -- Compare passive motion against the settled keyboard selection, not an
   -- intermediate frame of the transition that opened the Actions menu.
+  -- The divider moves by itself while something is read, so rows with a rule
+  -- are left out.
+  local function menu()
+    return (command(origin, "capture", "--format=vt"):gsub("[^\n]*\226\148[\128\129][^\n]*", ""))
+  end
   local before
   wait_for("Actions to settle", function()
-    local current = command(origin, "capture", "--format=vt")
-    local stable = before == current and not current:find("━", 1, true)
+    local current = menu()
+    local stable = before == current
     before = current
     return stable
   end)
   command(origin, "send", pointer)
   rex.sleep(0.15)
-  assert(command(origin, "capture", "--format=vt") == before, "Passive motion changed Actions")
+  assert(menu() == before, "Passive motion changed Actions")
   key(origin, "down")
   visible(origin, "Use this folder as root")
   command(origin, "send", "Ctrl+H")
@@ -328,6 +339,8 @@ local function cases()
     key(origin, tab)
     visible(origin, "integrated")
     if tab == "alt+t" then
+      -- The Git Log names that branch too, and keys do nothing before the list is there.
+      visible(origin, "2 worktrees")
       key(origin, "home")
       key(origin, "down")
       key(origin, "enter")
@@ -412,10 +425,7 @@ local function cases()
   visible(origin, "Directory tab fixture")
   key(origin, "shift+tab")
   visible(origin, "1 marked")
-  key(origin, "f5")
-  visible(origin, "Copy to Files pane")
-  command(origin, "send", duplicate.id:sub(-8))
-  key(origin, "enter")
+  choose(origin, duplicate, "f5", "Copy to Files pane")
   visible(origin, "Copy files")
   assert(screen(origin):match("From[^\n]*│[^\n]*Destination"), "Wide review places the destination beside the source")
   key(origin, "alt+o")
@@ -506,7 +516,7 @@ local function cases()
   visible(remote_sink, "Differences marked")
   assert(screen(origin):find("1 marked", 1, true))
   choose(origin, local_sink, "f6", "Move to Files pane")
-  visible(origin, "Move files")
+  move_card(origin)
   key(origin, "alt+m")
   visible(origin, "1 of 1 completed")
   wait_for("move card to close", function() return not screen(origin):find("[ Close ]", 1, true) end)
@@ -517,7 +527,7 @@ local function cases()
   -- A recipient closed after selection must not silently turn into another
   -- pane or an operation against the last known path.
   choose(remote_sink, local_sink, "f6", "Move to Files pane")
-  visible(remote_sink, "Move files")
+  move_card(remote_sink)
   run{ "rex", "block", "close", "-s", local_sink.session, local_sink.id }
   key(remote_sink, "alt+m")
   wait_for("closed destination notice", function()
@@ -553,7 +563,7 @@ local function cases()
   key(origin, "f6")
   visible(origin, "Move to Files pane")
   key(origin, "alt+n")
-  visible(origin, "Move files")
+  move_card(origin)
   command(origin, "send", fs.format(fresh) .. "/compl")
   key(origin, "tab")
   visible(origin, "/completed/")
