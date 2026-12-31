@@ -458,10 +458,29 @@ ui.pick_folder(app, {
 ```
 
 `validate(path)` can return another path, or `nil, message` to keep the dialog
-open. Supply `list_dir(path, block, folders)` for another provider. The call
-starts at home when `path` cannot be read, and returns `nil, message` when
-neither can. `ui.file_view{ folders = true }`
-is the same folders-only tree for a custom layout.
+open. The dialog shows at once and reads its folders in the background, so
+**Esc** always works. It starts at home when `path` cannot be read, and says why
+with **Ctrl+R** to retry when neither can. `ui.file_view{ folders = true }` is the
+same folders-only tree for a custom layout.
+
+`ui.file_view` reads each folder through a query of the page that draws it. A
+folder shows "Loading…" on its row until its first answer, and the reason when it
+cannot be read. Old rows stay. For the folders of another place supply `listing`:
+
+```lua
+local listing = {
+  key = { "files", "folders", machine }, -- the view adds the path and folders-only
+  fetch = function(exec, path, folders)  -- waits only through exec; "" is the default folder
+    return { status = "ok", path = resolved, home = home, entries = { { name = "src" }, { name = "a.txt", file = true } } }
+    -- or: return nil, reason
+  end,
+}
+```
+
+`view:set_listing(listing, path)` moves the view to another place.
+`ui.queries(host):invalidate(prefix)` reads the open folders of a place again after
+a write. The older `list_dir(path, block, folders)` blocks and goes once Files has
+moved.
 
 #### Dialog sizes
 
@@ -1127,7 +1146,7 @@ When **Enter** opens a selected item's contents or details, open the existing vi
 
 Capture `local panes = ui:viewer_panes(rex)` in the viewer entry file. Call `panes.open(label, options)` from the row handler. The toolkit keeps the remote bundle and original work pane, opens below the list and focuses the child. Pass a third argument such as `{ position = "right" }` or `{ position = "column" }` for a different placement. Pass identifiers and load the data in the child. Use `panes.rename(label)` in the child to update its title after a save.
 
-Use `ui.open_pane` for another command and `ui.pane_toggle` for an owned child. Its opener returns the new block ID. Check the toggle periodically to reflect external closure. The shared controls own focus, close, zoom, hide and restore.
+Use `ui.open_pane` for another command and `ui.pane_toggle` for an owned child. Its opener returns the new block ID. `toggle:watch(page, on_closed)` learns in the background when that pane was closed elsewhere. It reads only while the pane is open, shares one read between all toggles and counts as no work. A failed read says nothing about the pane, so the toggle keeps it. `toggle:switch(page)` opens the pane or closes it, and `toggle:own(id)` takes one that was opened another way. `check()` and `toggle()` block and remain only for Tasks until it has moved. The shared controls own focus, close, zoom, hide and restore.
 
 Run the [checks](../../tests/ui.lua) from the dotfiles checkout.
 

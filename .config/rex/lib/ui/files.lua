@@ -164,6 +164,10 @@ function ui.file_row(columns, row, opts)
   local branch = columns >= 4 and (entry.file and "  " or mark .. " ") or ""
   local badge = ui.badge_cells(columns, opts.badge)
   local room = columns - 1 - width(branch) - width(icon) - badge
+  -- What a folder is doing or why it can't be read gives way to its name.
+  local note = opts.note and opts.note[1] and " · " .. opts.note[1] or ""
+  if note ~= "" and room - width(note) < math.min(12, width(display(entry.label or entry.name)) + 1) then note = "" end
+  room = room - width(note)
   local guide = fit_tail(row.guide or "", room - 3)
   room = room - width(guide)
   local suffix = room >= 2 and not entry.file and "/" or ""
@@ -185,18 +189,41 @@ function ui.file_row(columns, row, opts)
   end
   parts[#parts + 1] = { label:sub(cursor) .. suffix, name_style }
   parts[#parts + 1] = { link, "special" }
+  if note ~= "" then parts[#parts + 1] = { note, opts.note[2] or "muted" } end
   local band = opts.focus == false and "selection_inactive" or "selection"
   return ui.label{ spans = parts, background = opts.selected and band or nil }
 end
 
-local function read_dir(path, block, folders)
-  return rex.block.call("com.superlogical.terminal", "list_dir", {
-    block_id = block or rex.block_id,
-    path = path,
-    files = not folders,
-  })
+-- What Rex says about a folder that it did not list.
+local unread = { missing = "No such folder", denied = "No permission", not_directory = "Not a folder" }
+
+-- The folders of a pane's machine, read by a command, so that no frame waits.
+-- An empty path is the directory of the source pane, or of the viewer without one.
+local function block_listing(host, source_block)
+  local own = host and host.block_id or "viewer"
+  local function read(exec, block, path, folders)
+    local result, err = exec({ "rex", "block", "call", "-s", block, "-b", block, "list_dir",
+      host.json.encode{ path = path, files = not folders } }, { timeout = 15 })
+    if not result or not result.ok then
+      return nil, ((result and result.stderr or err or ""):match("[^\r\n]+") or "Cannot read this folder")
+    end
+    local ok, reply = pcall(host.json.decode, result.stdout)
+    if not ok or type(reply) ~= "table" then return nil, "Cannot read the folder listing" end
+    return reply
+  end
+  return { key = { "rex", "folders", source_block or own }, fetch = function(exec, path, folders)
+    local reply, err = read(exec, path == "" and source_block or own, path, folders)
+    if path == "" and source_block and not (reply and reply.status == "ok") then
+      reply, err = read(exec, own, path, folders)
+    end
+    return reply, err
+  end }
 end
 
+-- opts.listing = { key, fetch(exec, path, folders) } reads the folders of another
+-- place in the background, one query for each folder. fetch returns { status = "ok",
+-- path, home, entries, truncated } or nil and a reason. The view adds the path and
+-- folders-only to the key. opts.list_dir is the older provider, which blocks.
 function ui.file_view(opts)
   local view = ui.component(opts, { focusable = true, search_header = true })
   view.show_hidden = opts.show_hidden ~= false
@@ -206,31 +233,25 @@ function ui.file_view(opts)
   local expanded, query = {}, nil
   local selected, top, follow_selection = 1, 1, true
   local visible_rows = 0
-  local list = opts.list_dir or read_dir
+  local list, listing_source = opts.list_dir, opts.listing
+  local page, wanted -- the page that draws the view, and the folder that it waits for
 
   local function move_selection(index)
     selected = math.max(1, math.min(index, #shown))
     follow_selection = true
   end
 
-  local function listing(path_request, block)
-    local result, err = list(path_request, block, opts.folders)
-    if not result or result.status ~= "ok" then
-      view.message = "Cannot read directory: " .. (err or (result and result.status) or path_request)
-      return nil
-    end
-    result.entries = result.entries or {}
-    if opts.folders then
-      local folders = {}
-      for _, entry in ipairs(result.entries) do
-        if not entry.file then folders[#folders + 1] = entry end
+  -- The answer can be shared, so the rows are copies.
+  local function arrange(answer)
+    local result = { path = answer.path, home = answer.home, truncated = answer.truncated, source = answer,
+      entries = {} }
+    for _, found in ipairs(answer.entries or {}) do
+      if not opts.folders or not found.file then
+        local entry = {}
+        for name, value in pairs(found) do entry[name] = value end
+        entry.label, entry.path = display(entry.name), join(result.path, entry.name)
+        result.entries[#result.entries + 1] = entry
       end
-      result.entries = folders
-    end
-    local base = result.path
-    for _, entry in ipairs(result.entries) do
-      entry.label = display(entry.name)
-      entry.path = join(base, entry.name)
     end
     table.sort(result.entries, function(a, b)
       local a_file, b_file = a.file == true, b.file == true
@@ -240,6 +261,32 @@ function ui.file_view(opts)
       return left < right
     end)
     return result
+  end
+
+  local function listing(path_request, block)
+    local answer, err = list(path_request, block, opts.folders)
+    if not answer or answer.status ~= "ok" then
+      view.message = "Cannot read directory: " .. (err or (answer and answer.status) or path_request)
+      return nil
+    end
+    return arrange(answer)
+  end
+
+  local function folder_key(directory)
+    local key = {}
+    for i, part in ipairs(listing_source.key) do key[i] = part end
+    key[#key + 1], key[#key + 2] = directory, opts.folders and true or false
+    return key
+  end
+  -- Read a folder for as long as frames ask for it.
+  local function answer_for(directory)
+    local source = listing_source
+    return ui.query{ key = folder_key(directory), stale = 2, fetch = function(exec)
+      local answer, err = source.fetch(exec, directory, opts.folders and true or false)
+      if not answer then return nil, err or "Cannot read this folder" end
+      if answer.status ~= "ok" then return nil, unread[answer.status] or answer.status or "Cannot read this folder" end
+      return answer
+    end }
   end
 
   -- Change glow: rows whose name, size or time differ after a refresh. A new
@@ -259,6 +306,7 @@ function ui.file_view(opts)
 
   local function filter(select_path, refresh)
     shown, truncated = {}, false
+    if not root then return end
     local needle = query and query:lower()
     local letters = {}
     if needle then
@@ -290,7 +338,7 @@ function ui.file_view(opts)
         end
         local child = not entry.file and expanded[entry.path]
         if child then
-          if refresh then
+          if refresh and list then
             child = listing(entry.path) or child
             expanded[entry.path] = child
           end
@@ -312,9 +360,7 @@ function ui.file_view(opts)
     end
   end
 
-  local function load(path_request, select_path, block, refresh)
-    local result = listing(path_request, block)
-    if not result then return false end
+  local function show(result, select_path, refresh)
     path, home, root = result.path, result.home, result
     view.message = nil
     if not refresh then
@@ -325,10 +371,111 @@ function ui.file_view(opts)
     return true
   end
 
+  local function parent_of(directory)
+    local parent = directory and directory:match("^(.*)/[^/]+$")
+    return parent == "" and "/" or parent
+  end
+
+  local function load(path_request, select_path, block, refresh)
+    if not list then
+      -- The rows on screen stay until the new ones are there.
+      if refresh then
+        local cache = page and ui.queries(page.host)
+        if wanted and cache then cache:invalidate(folder_key(wanted.path)) end
+        if root and cache then
+          cache:invalidate(folder_key(path))
+          for directory in pairs(expanded) do cache:invalidate(folder_key(directory)) end
+        end
+      else wanted = { path = path_request, select = select_path } end
+      return true
+    end
+    local result = listing(path_request, block)
+    return result and show(result, select_path, refresh) or false
+  end
+
+  -- Take the answers that this frame has. A later choice replaces wanted, so an
+  -- answer for a folder that was given up changes nothing.
+  local function follow()
+    while wanted do
+      local target, answer = wanted, answer_for(wanted.path)
+      if answer.data then
+        local result = arrange(answer.data)
+        local above = target.above and parent_of(result.path)
+        if above then
+          wanted = { path = above, select = result.path, instead = result }
+        else
+          wanted = nil
+          -- Read it by its real path from now on, wherever the pane goes.
+          if page and result.path ~= target.path then
+            ui.queries(page.host):set(folder_key(result.path), answer.data)
+          end
+          show(result, target.select)
+          if page then page.needs_frame = true end -- the counter was drawn before the rows
+        end
+      elseif answer.error and not answer.fetching then
+        if target.instead then
+          wanted = nil
+          show(target.instead)
+          if page then page.needs_frame = true end
+        elseif target.otherwise then
+          wanted = { path = target.otherwise, above = target.above }
+        else
+          target.error = answer.error
+          if not root then return end -- Refresh asks again
+          wanted = nil
+          view.message = "Cannot read directory: " .. answer.error
+          if page then page.needs_frame = true end
+        end
+      else
+        target.error = nil
+        break
+      end
+    end
+    if not root then return end
+    local changed, again = false, false
+    local current = answer_for(path)
+    root.error = current.error
+    if current.data and current.data ~= root.source then
+      local error_text = root.error
+      root = arrange(current.data)
+      root.error, changed, again = error_text, true, true
+    end
+    local function visit(directory)
+      for _, entry in ipairs(directory.entries) do
+        local child = not entry.file and expanded[entry.path]
+        if child then
+          local answer = answer_for(entry.path)
+          if answer.data and answer.data ~= child.source then
+            changed, again = true, again or child.source ~= nil
+            child = arrange(answer.data)
+            expanded[entry.path] = child
+          end
+          child.error, child.waiting = answer.error, not child.source and not answer.error
+          visit(child)
+        end
+      end
+    end
+    if next(expanded) then visit(root) end
+    if changed then
+      local entry, following = view:current(), follow_selection
+      filter(entry and entry.path, again)
+      follow_selection = following
+      if page then page.needs_frame = true end
+    end
+  end
+
+  -- Another place, such as another host. Nothing of the old one stays.
+  function view:set_listing(source, directory)
+    list, listing_source = nil, source
+    path, home, root, shown, truncated = nil, nil, nil, {}, false
+    expanded, query, selected, top, signatures, changed_at = {}, nil, 1, 1, nil, {}
+    self.message = nil
+    return load(directory or "")
+  end
   function view:current() return shown[selected] and shown[selected].entry end
   function view:counter() return (#shown == 0 and 0 or selected) .. "/" .. #shown .. (truncated and "+" or "") end
   function view:visit(directory) return load(directory) end
-  function view:directory() return path end
+  function view:directory() return path or wanted and wanted.path end
   function view:display_path(value) return display(path_label(value, home)) end
   function view:query() return query end
   function view:set_show_hidden(show)
@@ -346,14 +493,24 @@ function ui.file_view(opts)
     local entry = self:current()
     return load(path, entry and entry.path, nil, true)
   end
-  local function location()
-    return ui.segments{ icons = show_icons, segments = {
-      { text = view:display_path(path), icon = folder_open, tail = true }, ui.resolve(view.context, view) } }
+  local function location(columns)
+    local shown_path = view:display_path(view:directory() or "")
+    -- The reason of a failed refresh needs its room beside a long path.
+    if root and root.error then shown_path = fit_tail(shown_path, math.max(8, columns - width(root.error) - 10)) end
+    local segments = { { text = shown_path, icon = folder_open, tail = true } }
+    segments[2] = ui.resolve(view.context, view)
+    if root and root.error then
+      segments[#segments + 1] = { text = root.error, icon = show_icons and ui.glyph("warning") or nil,
+        style = "warning" }
+    end
+    return ui.segments{ icons = show_icons, segments = segments }
   end
   -- Source search keeps the location above its own results.
-  function view.draw_header(_, columns) return ui.compose(location(), columns, 1)[1] end
+  function view.draw_header(_, columns) return ui.compose(location(columns), columns, 1)[1] end
   local function draw_row(row, columns, selected, focus)
+    local open = expanded[row.entry.path]
     return ui.file_row(columns, row, {
+      note = open and (open.error and { open.error, "warning" } or open.waiting and { "Loading…", "muted" }) or nil,
       selected = selected, focus = focus, icons = show_icons,
       expanded = expanded[row.entry.path], badge = view.badge and view.badge(row.entry),
     })
@@ -368,8 +525,16 @@ function ui.file_view(opts)
   function view.build(_, columns, rows, focus)
     local available = math.max(0, rows - 1)
     visible_rows = available
+    page = ui.drawing or page
+    if not list then follow() end
     top = ui.viewport(top, selected, #shown, available, follow_selection)
-    local frame = ui.column{ location() }
+    local frame = ui.column{ location(columns) }
+    if not root and available > 0 then
+      local problem = wanted and wanted.error
+      if not problem then frame[2] = ui.loading_label() return frame end
+      frame[2] = ui.empty_message(ui.empty_state{ title = problem, key = "Ctrl+R", hint = "Retry" }, columns, available)
+      return frame
+    end
     if #shown == 0 and available > 0 then
       frame[2] = ui.label{ text = query and "No matches" or opts.folders and "(no folders here)" or "(empty directory)",
         style = "muted" }
@@ -411,6 +576,10 @@ function ui.file_view(opts)
     click = click or ui.item_click(self, action)
     if self.disabled or action == "idle" then return false end
     self.message = nil
+    if not root then
+      if action ~= "refresh" then return false end
+      return load("", nil, nil, true)
+    end
     local height = visible_rows
     if action == "drag" then return self:drag_to(value) end
     if action == "click" then
@@ -436,8 +605,10 @@ function ui.file_view(opts)
     elseif action == "source" then
       load("", nil, source_block)
     elseif action == "backspace" then
-      local parent = path:match("^(.*)/[^/]+$")
-      if parent then load(parent == "" and "/" or parent, path) end
+      -- A second step up doesn't wait for the answer to the first one.
+      local from = wanted and wanted.path or path
+      local parent = parent_of(from)
+      if parent then load(parent, from) end
     elseif action == "root" and entry and not entry.file then
       load(target)
     elseif action == "edit" and entry and entry.file then
@@ -459,7 +630,8 @@ function ui.file_view(opts)
       if entry.file then
         if self.on_open then self:on_open(entry) end
       elseif not children then
-        expanded[target] = listing(target)
+        if list then expanded[target] = listing(target)
+        else expanded[target] = { path = target, entries = {}, waiting = true } end
         filter(target)
       elseif action == "open" then
         expanded[target] = nil
@@ -472,6 +644,13 @@ function ui.file_view(opts)
       return false
     end
     return true
+  end
+  shown = {}
+  if not list then
+    listing_source = listing_source or block_listing(opts.host or rex, source_block)
+    -- A chooser starts in the folder above, and somewhere else when it can't be read.
+    wanted = { path = opts.path or "", above = opts.above, otherwise = opts.otherwise }
+    return view
   end
   if not load(opts.path or "", nil, source_block) then
     if not source_block or opts.path or not load("") then return nil, view.message end

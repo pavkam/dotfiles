@@ -987,7 +987,10 @@ else
     source_block = assert(source_block, "Open this browser with the Rex Open Files action"),
     path = rex.args.path, icons = rex.args.icons, on_open = preview, on_edit = edit,
     show_hidden = prefs:get("hidden", true),
-    list_dir = ssh_host and ssh_directory or nil,
+    list_dir = ssh_host and ssh_directory or function(path, block, folders)
+      return rex.block.call("com.superlogical.terminal", "list_dir",
+        { block_id = block or rex.block_id, path = path, files = not folders })
+    end,
     context = function()
       if repo and not ui.compact() then return { text = repo.head .. (repo.detached and " (detached)" or ""), icon = branch_icon } end
     end,

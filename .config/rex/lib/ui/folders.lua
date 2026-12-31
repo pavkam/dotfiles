@@ -2,15 +2,19 @@ local ui = ...
 
 -- Choose one folder on the machine the viewer runs on. The dialog opens on the
 -- parent with opts.path selected, so Enter takes the folder it started from.
--- A path that can't be read, such as a removed worktree, starts at home.
---   opts: title, verb, path, source_block, list_dir, icons, show_hidden,
+-- A path that can't be read, such as a removed worktree, starts at home. The
+-- dialog shows at once and reads its folders in the background.
+--   opts: title, verb, path, source_block, listing, icons, show_hidden,
 --   validate(path) -> path | nil, message; accepted(path).
--- Returns the dialog page, or nil and a message when the folder can't be read.
+-- listing is the provider of ui.file_view, for the folders of another place.
+-- Returns the dialog page. With the older list_dir, which blocks, it can also
+-- return nil and a message.
 function ui.pick_folder(owner, opts)
   local dialog
   local function view(path)
     return ui.file_view{
       folders = true, path = path, source_block = opts.source_block, list_dir = opts.list_dir, icons = opts.icons,
+      listing = opts.listing, host = owner.host, above = true, otherwise = os.getenv("HOME"),
       -- A start inside a dot folder has to stay visible in its parent.
       show_hidden = opts.show_hidden or (path or ""):find("/%.[^/]") ~= nil,
     }
@@ -19,7 +23,7 @@ function ui.pick_folder(owner, opts)
   if not files then files = view(os.getenv("HOME")) end
   if not files then return nil, err or "Cannot read this folder" end
   local browse = files.handle
-  browse(files, "backspace")
+  if opts.list_dir then browse(files, "backspace") end
 
   local function dismiss()
     if owner.pages[#owner.pages] == dialog then owner:pop() end
@@ -40,9 +44,7 @@ function ui.pick_folder(owner, opts)
   function files:handle(key, ...)
     if key == "open" then return choose() end
     -- A press also returns its release and drag handlers. Double-click opens.
-    local handled, release, drag = browse(self, key, ...)
-    if self.message then dialog:notify(self.message, "warning") end
-    return handled, release, drag
+    return browse(self, key, ...)
   end
 
   local target = ui.rows(function(w)
@@ -52,6 +54,7 @@ function ui.pick_folder(owner, opts)
   dialog = ui.app{
     host = owner.host, card_title = opts.title or "Choose folder", close_hint = false, footer_lines = 2,
     counter = function() return files:counter() end,
+    message = function() return files.message end,
     body = ui.column{ files, target }, focus = files, search = files,
     keys = { ["\8"] = "hidden", ["[104;5u"] = "hidden" },
     hints = function()
