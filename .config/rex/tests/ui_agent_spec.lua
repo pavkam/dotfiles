@@ -92,6 +92,87 @@ describe("Agent", function()
     assert.equal(0, #jobs)
   end)
 
+  -- Rex answers for panes of the viewer's own session without a command.
+  local function own_session(answers)
+    local calls = {}
+    host.block = { call = function(service, name, args)
+      assert.is_false(drawing, "A frame asked Rex for " .. name)
+      assert.equal("com.superlogical.terminal", service)
+      calls[#calls + 1] = args.block_id .. " " .. name
+      local answer = answers[args.block_id]
+      if not answer then error("block not found") end
+      return answer[name]
+    end }
+    return calls
+  end
+
+  it("asks its own session without a command, after the name was painted", function()
+    local calls = own_session{ ["block:1"] = runs("codex") }
+    local draw = show(rows{ { id = "a", name = "planner", block = "block:1" },
+      { id = "b", name = "planner", block = "block:1" } })
+    assert.falsy(draw():find(ui.identity("planner", "codex"), 1, true))
+    assert.are.same({}, calls)
+    pass()
+    assert.truthy(draw():find(ui.identity("planner", "codex"), 1, true))
+    assert.are.same({ "block:1 program_status", "block:1 process" }, calls)
+    assert.equal(0, #jobs)
+  end)
+
+  it("notices within seconds that an agent of its own session has left", function()
+    local answers = { ["block:1"] = runs("codex") }
+    own_session(answers)
+    local draw = show(rows{ { name = "planner", block = "block:1" } })
+    assert.truthy(settle(draw):find(ui.identity("planner", "codex"), 1, true))
+    answers["block:1"] = idle("zsh")
+    for _ = 1, 12 do pass() draw() end
+    assert.falsy(draw():find(ui.identity("planner", "codex"), 1, true))
+    assert.matches("planner", draw())
+    answers["block:1"] = runs("claude")
+    for _ = 1, 12 do pass() draw() end
+    assert.truthy(draw():find(ui.identity("planner", "claude"), 1, true))
+    assert.equal(0, #jobs)
+  end)
+
+  it("asks with a command when its session does not know the pane or answers in part", function()
+    local partial = runs("claude")
+    partial.process = {}
+    own_session{ ["block:2"] = partial }
+    pane("here", "block:1", runs("codex"))
+    pane("here", "block:2", runs("codex"))
+    local screen = settle(show(rows{ { name = "elsewhere", block = "block:1" }, { name = "partly", block = "block:2" } }))
+    assert.truthy(screen:find(ui.identity("elsewhere", "codex"), 1, true))
+    assert.truthy(screen:find(ui.identity("partly", "codex"), 1, true))
+    assert.equal(4, #jobs)
+  end)
+
+  it("never asks its own session about a pane of another computer", function()
+    local calls = own_session{ ["block:1"] = runs("claude") }
+    replies["here - hosts"] = { hosts = { { host = { label = "Studio" } } } }
+    pane("Studio", "block:1", runs("codex"))
+    local screen = settle(show(rows{ { name = "planner", block = "block:1@studio", here = "hub" } }))
+    assert.truthy(screen:find(ui.identity("planner", "codex"), 1, true))
+    assert.are.same({}, calls)
+  end)
+
+  it("asks for a long list a few panes at a time", function()
+    local answers, items = {}, {}
+    for i = 1, 40 do
+      answers["block:" .. i] = runs("codex")
+      items[i] = { name = "planner " .. i, block = "block:" .. i }
+    end
+    local calls = own_session(answers)
+    local draw = show(rows(items), 60, 50)
+    draw()
+    local before = 0
+    for _ = 1, 8 do
+      pass() draw()
+      assert.is_true(#calls - before <= 12, #calls - before .. " calls in one pass")
+      before = #calls
+    end
+    assert.equal(80, #calls)
+    assert.equal(0, #jobs)
+  end)
+
   it("names the agent first and asks each pane once, however many rows show it", function()
     pane("here", "block:1", runs("codex"))
     held = true

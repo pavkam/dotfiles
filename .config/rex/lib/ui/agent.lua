@@ -28,7 +28,8 @@ local function rex_command(label, ...)
   return argv
 end
 
-local settled, unsettled = 300, 3 -- seconds until an answer, or the lack of one, is checked again
+-- Seconds until an answer, the lack of one, or an answer from this session is checked again.
+local settled, unsettled, nearby = 300, 3, 10
 local closed = { gone = true }    -- a pane that is gone stays gone, so it counts as an answer
 
 -- The decoded reply, false when the pane is gone, or nil and the problem.
@@ -78,8 +79,9 @@ local function drawing_host() return ui.drawing and ui.drawing.host or rex end
 -- interval after every failure, up to the settled one.
 local function ask_until_known(host, key, stale, fetch)
   local answer = ui.queries(host):get(key)
-  local every = answer and not answer.left and settled or unsettled
-  return ui.query{ key = key, stale = stale, every = every, fetch = fetch }.data or nil
+  local every = answer and not answer.left and (answer.near and nearby or settled) or unsettled
+  return ui.query{ key = key, stale = stale, every = every, idle_every = every == nearby and nearby or nil,
+    fetch = fetch }.data or nil
 end
 
 -- The computers Rex can reach, by the name Mesh and Tasks give them.
@@ -145,7 +147,8 @@ local function lookup(what, identity, fetch)
   if not id then return end
   local rex_host = drawing_host()
   local answer = ask_until_known(rex_host, { "rex", what, label or "", id }, 60, function(exec, context)
-    local reply, err = fetch(function(...) return ask(rex_host, exec, label, ...) end, id, context.data)
+    local reply, err = fetch(function(...) return ask(rex_host, exec, label, ...) end, id, context.data,
+      not label and rex_host or nil)
     if reply == false then return closed end
     return reply, err
   end)
@@ -155,6 +158,20 @@ end
 -- One method of a pane. Without -s, Rex looks only in the viewer's own session.
 local function method(call, id, name) return call("block", "call", "-s", id, "-b", id, name) end
 
+-- Both reports of a pane in the viewer's own session, which Rex gives without a
+-- command, or nothing. It blocks for a few milliseconds, so only a fetch may
+-- ask, and the queries start just a few of those in one pass. A pane that Rex
+-- does not find here can be in another session: only the command can tell.
+local function own_session(host, id)
+  local call = type(host.block) == "table" and host.block.call
+  if type(call) ~= "function" then return end
+  local ok, status = pcall(call, "com.superlogical.terminal", "program_status", { block_id = id })
+  if not ok or type(status) ~= "table" or type(status.records) ~= "table" then return end
+  local answered, process = pcall(call, "com.superlogical.terminal", "process", { block_id = id })
+  if not answered or type(process) ~= "table" or type(process.foreground) ~= "table" then return end
+  return status, process
+end
+
 local function read(identity) return type(identity) == "function" and identity() or identity end
 
 -- The harness of an agent, or nil while it is unknown.
@@ -162,13 +179,18 @@ function ui.agent_harness(identity)
   identity = read(identity)
   local stored = ui.program_kind(identity.program)
   if stored then return stored end
-  local answer = lookup("harness", identity, function(call, id, known)
-    local status, err = method(call, id, "program_status")
-    if not status then return status, err end
-    local process, problem = method(call, id, "process")
-    if not process then return process, problem end
+  local answer = lookup("harness", identity, function(call, id, known, here)
+    local status, process, problem
+    if here then status, process = own_session(here, id) end
+    local near = status ~= nil or nil
+    if not near then
+      status, problem = method(call, id, "program_status")
+      if not status then return status, problem end
+      process, problem = method(call, id, "process")
+      if not process then return process, problem end
+    end
     local kind = running(status, process)
-    if kind then return { kind = kind } end
+    if kind then return { kind = kind, near = near } end
     -- The agent has left its pane: drop what was known, then look again.
     if known and known.kind then return { left = true } end
     return nil, "No harness reported"
