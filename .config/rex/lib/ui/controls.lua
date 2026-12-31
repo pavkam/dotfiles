@@ -14,10 +14,6 @@ local function single(opts, draw, handle)
   )
 end
 
-function ui.label(opts)
-  return single(opts, function(self, w) return ui.line(w, { ui.resolve(self.text, self) }, self) end)
-end
-
 local function spans(source, self)
   local value = ui.resolve(source, self)
   if type(value) == "table" then return value end

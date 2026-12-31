@@ -226,46 +226,18 @@ function ui.plot(opts)
   return ui.widget(opts, methods)
 end
 
--- Lay out any widget tree inside a rectangle and return its rows, as the app
--- does for its body. Nested focus and the caret are not tracked.
-function ui.compose(node, w, h)
-  local lines = {}
-  if w < 1 or h < 1 then
-    for row = 1, math.max(0, h) do lines[row] = "" end
-    return lines
-  end
-  local boxes, positions = {}, {}
-  if not ui.resolve(node.hidden, node) then ui.layout(node, boxes, 1, 1, w, h) end
-  for _, box in ipairs(boxes) do
-    local drawn = box.node:draw(box.w, box.h, false)
-    for i = 1, box.h do
-      local row = box.y + i - 1
-      local gap = box.x - (positions[row] or 1)
-      lines[row] = (lines[row] or "") .. string.rep(" ", gap) .. (drawn[i] or string.rep(" ", box.w))
-      positions[row] = box.x + box.w
-    end
-  end
-  for row = 1, h do
-    lines[row] = (lines[row] or "") .. string.rep(" ", w - (positions[row] or 1) + 1)
-  end
-  return lines, boxes
-end
-
--- Route a click through the same composed card boxes used to draw the charts.
+-- Route a click to the sample under it, using the boxes of the same layout
+-- that drew the charts.
 function ui.chart_click(boxes, y, x)
   for _, box in ipairs(boxes or {}) do
     local row, col = y - box.y + 1, x - box.x + 1
     if row >= 1 and row <= box.h and col >= 1 and col <= box.w then
       local node = box.node
-      if node.child_boxes then
-        local pad = box.w >= 6 and box.h >= 3 and (node.padding or 1) + 1 or 0
-        return ui.chart_click(node.child_boxes, row - 1, col - pad)
-      end
       if node.on_sample and node.sample_at then
         local i = node.sample_at(col)
         if i and i >= 1 then node.on_sample(i) return true end
       end
-      break
+      return node.child_boxes ~= nil and ui.chart_click(node.child_boxes, row, col)
     end
   end
   return false
@@ -274,55 +246,21 @@ end
 -- A rounded panel with a title in its top border and any widget tree inside.
 -- Set on_press to make the whole card a button: click or Enter runs it.
 function ui.card(opts)
-  local methods = { focusable = opts.on_press ~= nil }
-  local function spans(value, self)
-    value = ui.resolve(value, self)
-    if value == nil then return {} end
-    if type(value) == "table" then return value end
-    -- Card titles use the shared section heading style.
-    return { { value, "help_section" } }
-  end
-  function methods:draw(w, h, focus)
-    local border = focus and "border_focus" or self.border or "border"
-    if w < 6 or h < 3 then
-      local lines = { ui.line(w, spans(self.title, self)) }
-      local inner
-      inner, self.child_boxes = ui.compose(self.body, w, h - 1)
-      for i = 1, h - 1 do lines[i + 1] = inner[i] end
-      return lines
-    end
-    local title, right = spans(self.title, self), spans(self.right, self)
-    -- Corners and dashes take five cells around the title; the right label adds three.
-    local room = w - 5
-    local right_width = ui.measure(right)
-    if right_width + 3 > room - math.min(ui.measure(title), 8) then right_width = 0 end
-    local title_width = math.max(0, math.min(ui.measure(title), room - (right_width > 0 and right_width + 3 or 0)))
-    local function edge(n, text) return ui.line(n, { { text, border } }) end
-    local parts = { edge(2, "╭─") }
-    if title_width > 0 then parts[#parts + 1] = " " .. ui.line(title_width, title) .. " " end
-    local used = 2 + (title_width > 0 and title_width + 2 or 0)
-    local fill = w - used - 1 - (right_width > 0 and right_width + 3 or 0)
-    parts[#parts + 1] = edge(math.max(0, fill), string.rep("─", math.max(0, fill)))
-    if right_width > 0 then parts[#parts + 1] = " " .. ui.line(right_width, right) .. edge(2, " ─") end
-    parts[#parts + 1] = edge(1, "╮")
-    local lines = { table.concat(parts) }
-    local pad = self.padding or 1
-    local inner
-    inner, self.child_boxes = ui.compose(self.body, w - 2 - pad * 2, h - 2)
-    local left = ui.line(1 + pad, { { "│", border } })
-    local right_edge = ui.line(1 + pad, { { "│", border } }, { align = "right" })
-    for i = 1, h - 2 do lines[i + 1] = left .. inner[i] .. right_edge end
-    lines[h] = ui.line(w, { { "╰" .. string.rep("─", w - 2) .. "╯", border } })
-    return lines
-  end
-  function methods:handle(key)
-    if self.on_press and (key == "click" or key == "open") then
+  if not opts.on_press then return ui.surface(opts) end
+  local frame = ui.surface{}
+  return ui.component(opts, {
+    focusable = true,
+    build = function(self, _, _, focus)
+      frame.title, frame.right = ui.resolve(self.title, self), ui.resolve(self.right, self)
+      frame.body, frame.border, frame.padding, frame.lit = self.body, self.border, self.padding, focus
+      return frame
+    end,
+    handle = function(self, key)
+      if key ~= "click" and key ~= "open" then return false end
       self:on_press()
       return true
-    end
-    return false
-  end
-  return ui.widget(opts, methods)
+    end,
+  })
 end
 
 -- Data visualisation: meters, gauges and sparklines with 1/8-cell precision.

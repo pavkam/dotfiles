@@ -257,6 +257,42 @@ function ui.rolling(key, number, fmt)
   return tostring(math.floor(value + 0.5))
 end
 
+-- Lay a style under a whole drawn row, keeping the styles of its cells.
+function ui.tint(line, code)
+  return "\27[" .. code .. "m" .. line:gsub("\27%[0m", "\27[0;" .. code .. "m") .. "\27[0m"
+end
+
+-- The background steps of a change glow, richest colour tier first.
+local glow_cache = {}
+function ui.glow_codes()
+  local depth = ui.color_depth()
+  if glow_cache[depth] then return glow_cache[depth] end
+  local codes
+  if depth == 24 then
+    -- A teal glow easing into a faint surface, then the row's own colours.
+    local from, to = { 29, 74, 92 }, { 37, 43, 47 }
+    codes = {}
+    for i = 0, 11 do
+      local t = i / 11
+      local function mix(n) return math.floor(from[n] + (to[n] - from[n]) * t + 0.5) end
+      codes[#codes + 1] = ("48;2;%d;%d;%d"):format(mix(1), mix(2), mix(3))
+    end
+  elseif depth == 256 then
+    codes = { "48;5;24", "48;5;239", "48;5;238", "48;5;237", "48;5;236" }
+  else
+    codes = { "44", "100" }
+  end
+  glow_cache[depth] = codes
+  return codes
+end
+
+-- The change glow for one drawn row, age seconds after the change; nil once it has faded.
+function ui.glow_line(line, age)
+  if age < 0 or age >= ui.motion.glow then return nil end
+  local codes = ui.glow_codes()
+  return ui.tint(line, codes[math.floor(age / ui.motion.glow * #codes) + 1])
+end
+
 -- Presentation is separate from layout. Always paint the latest text and
 -- hit targets, fading only a surface tint. In particular a removed row never
 -- leaves a readable or clickable copy of its previous contents.
@@ -363,7 +399,7 @@ local function transition_line(line, kind, step)
   elseif depth == 256 then code = "48;5;" .. (step < 3 and 236 or 234)
   else code = step < 3 and "2" or "" end
   if code == "" then return line end
-  return "\27[" .. code .. "m" .. line:gsub("\27%[0m", "\27[0;" .. code .. "m") .. "\27[0m"
+  return ui.tint(line, code)
 end
 
 function transitions:due(now)

@@ -293,30 +293,7 @@ local function group_rows(self)
 end
 
 -- Change highlight. Rows whose signature differs from the last refresh glow
--- and fade over ui.motion.glow. Background steps run richest-tier first.
-local glow_cache = {}
-local function glow_codes()
-  local depth = ui.color_depth()
-  if glow_cache[depth] then return glow_cache[depth] end
-  local codes
-  if depth == 24 then
-    -- A teal glow easing into a faint surface, then the row's own colours.
-    local from, to = { 29, 74, 92 }, { 37, 43, 47 }
-    codes = {}
-    for i = 0, 11 do
-      local t = i / 11
-      local function mix(n) return math.floor(from[n] + (to[n] - from[n]) * t + 0.5) end
-      codes[#codes + 1] = ("48;2;%d;%d;%d"):format(mix(1), mix(2), mix(3))
-    end
-  elseif depth == 256 then
-    codes = { "48;5;24", "48;5;239", "48;5;238", "48;5;237", "48;5;236" }
-  else
-    codes = { "44", "100" }
-  end
-  glow_cache[depth] = codes
-  return codes
-end
-
+-- and fade over ui.motion.glow, see motion.lua.
 local function signature_of(self, item)
   if type(self.highlight_changes) == "function" then return self.highlight_changes(item) end
   if self.columns then
@@ -366,17 +343,6 @@ end
 
 local list_line -- defined with the drawing code below
 
-local function tint(line, code)
-  return "\27[" .. code .. "m" .. line:gsub("\27%[0m", "\27[0;" .. code .. "m") .. "\27[0m"
-end
-
--- The change glow for one rendered row, age seconds after the change; nil once it has faded.
-function ui.glow_line(line, age)
-  if age < 0 or age >= ui.motion.glow then return nil end
-  local codes = glow_codes()
-  return tint(line, codes[math.floor(age / ui.motion.glow * #codes) + 1])
-end
-
 function view:overlay(lines, now, box)
   local scroll = self.scroll
   if scroll then
@@ -403,7 +369,7 @@ function view:overlay(lines, now, box)
   local map, glow, active = self.line_rows or self.preview_hits, ui.motion.glow, false
   -- The glow changes colour only at its steps, so report when the next one is due
   -- and let the run loop sleep until then instead of drawing every frame.
-  local codes, next_at = glow_codes(), nil
+  local codes, next_at = ui.glow_codes(), nil
   for line, i in pairs(map or {}) do
     local row = self.rows[i]
     local at = row and changed[key(row.id)]
@@ -414,7 +380,7 @@ function view:overlay(lines, now, box)
       if not next_at or due < next_at then next_at = due end
       local code = codes[step + 1]
       -- The selected row keeps its selection colours.
-      if i ~= self.index and code and code ~= "" then lines[line] = tint(lines[line], code) end
+      if i ~= self.index and code and code ~= "" then lines[line] = ui.tint(lines[line], code) end
     end
   end
   for k, at in pairs(changed) do

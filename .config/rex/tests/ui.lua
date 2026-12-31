@@ -3699,4 +3699,79 @@ do
   eq(view.bar, nil)
 end
 
+do
+  -- Leaves fill their rectangle, sanitize their text and report a caret.
+  eq(plain(ui.compose(ui.label{ text = "a\27[31mb", background = "input" }, 8, 2)[1]), "a?[31mb ")
+  eq(plain(ui.compose(ui.label{ text = "/long/name", tail = true }, 5, 1)[1]), "…name")
+  eq(plain(ui.compose(ui.row{ ui.label{ spans = { { "ab", "title" }, "c" } }, ui.spacer{ width = 1 },
+    ui.fill{ glyph = "│", width = 2 } }, 7, 2)[2]), "     ││")
+  fits(ui.fill{ glyph = "─" }, 9, 3)
+  fits(ui.spacer{ background = "selection" }, 4, 2)
+  local row = ui.row_content("\27[31mred\27[0m\27]52;c;x\7\27[2J")
+  eq(ui.compose(row, 20, 1)[1]:gsub("\27%[[%d;]*m", ""):find("%c"), nil, "a finished row keeps styles, not other controls")
+
+  -- A component builds nodes. Its focused child draws the caret, and its
+  -- mouse targets come from the layout.
+  local field = ui.field{ value = "abc" }
+  local form = ui.component({ height = 2, focusable = true }, {
+    build = function() return ui.column{ ui.label{ text = "Name" }, ui.row{ ui.spacer{ width = 3 }, field } }, field end,
+    placed = function(self, boxes)
+      for _, box in ipairs(boxes) do if box.node == field then self.at = box end end
+    end,
+  })
+  field:handle("last")
+  local lines, y, x = form:draw(12, 2, true)
+  eq(#lines, 2) eq(y, 2) eq(x, 7) eq(form.at.x, 4)
+  local _, hidden_y = form:draw(12, 2, false)
+  eq(hidden_y, nil, "no caret without the focus")
+  local head = ui.component({}, { build = function(_, w) return ui.column{
+    ui.row{ height = 1, ui.label{ text = "left" }, ui.label{ text = "end", width = 3 } }, ui.fill{ height = 1 } } end })
+  lines = head:draw(20, 2, false, 12)
+  eq(plain(lines[1]), "left     end", "the row that shares its end has its own layout")
+  eq(ui.width(plain(lines[2])), 20)
+  local under = { ui.line(6, { "abcdef" }), ui.line(6, { "ghijkl" }) }
+  ui.place(under, ui.label{ text = "XY", style = "accent" }, 3, 2, 2)
+  eq(plain(under[1] .. under[2]), "abcdefghXYkl")
+end
+do
+  -- A card hosts any widget: focus, caret, text selection and nested reads.
+  local field = ui.field{ value = "abc" }
+  local card = ui.card{ title = "Edit", body = field }
+  local page = ui.app{ body = ui.column{ ui.label{ text = "top" }, card }, hints = {} }
+  local _, row, col = page:frame(20, 8)
+  eq(page.focus, field, "the card's child takes the focus")
+  eq(row, 3) eq(col, 6)
+  page:handle("click", 3, 4)
+  page:handle("drag", 3, 6)
+  eq(field:selected_text(), "bc", "the pointer selects text inside the border")
+  page:handle("release", 3, 6)
+  page:handle("text", "X")
+  eq(field.value, "aX")
+  local runs, killed = 0, 0
+  local host = { exec = { start = function()
+    runs = runs + 1
+    return { running = function() return true end, kill = function() killed = killed + 1 end }
+  end } }
+  local read = ui.label{ text = "loading", effect = function(_, exec) exec{ "read" } end }
+  local inner = ui.component({}, { build = function() return ui.column{ ui.label{ text = "head" }, read } end })
+  local button = ui.card{ title = "Press", body = ui.card{ body = inner }, on_press = function() end }
+  local other = ui.app{ host = host, body = ui.column{ button, ui.label{ text = "x" } }, hints = {} }
+  local function pass() other:frame(30, 12) other:poll_named(math.huge) end
+  pass() pass()
+  eq(runs, 1, "a read nested in components starts once")
+  read.hidden = true pass()
+  eq(killed, 1, "a hidden child stops its read")
+  read.hidden = nil pass()
+  eq(runs, 2)
+  button.disabled = true pass()
+  eq(killed, 2, "a disabled parent stops nested reads")
+  button.disabled = nil pass()
+  eq(runs, 3)
+  button.body = ui.label{ text = "gone" } pass()
+  eq(killed, 3, "a removed child stops its read")
+  button.body = inner pass()
+  other:shutdown()
+  eq(killed, 4, "closing the page stops nested reads")
+end
+
 print("Passed " .. checks .. " UI checks")
