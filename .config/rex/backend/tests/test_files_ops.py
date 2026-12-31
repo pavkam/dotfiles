@@ -105,6 +105,10 @@ class OpsTests(unittest.TestCase):
         echo = "tar: This does not look like a tar archive\ntar: Exiting with failure status due to previous errors\n"
         eof = "tar: Unexpected EOF in archive\ntar: Error is not recoverable: exiting now\n"
         lost = "The connection to me@box was lost"
+        # The words of tar on macOS 27, found by cutting a real stream at many places.
+        delayed = "tar: Error exit delayed from previous errors.\n"
+        cut = ": Truncated tar archive: Unknown error: -1\n"
+        short = ": Truncated input file (needed 509 bytes, only 357 available): Unknown error: -1\n"
         full = "tar: ./a b/c: Cannot write: No space left on device"
         denied = "tar: ./secret: Cannot open: Permission denied"
         cases = {
@@ -114,6 +118,23 @@ class OpsTests(unittest.TestCase):
             "closed": ([(ssh, 255, "Connection to box closed by remote host.\r\n"), (here, 2, eof)], lost),
             "cut while sending": ([(here, 2, "tar: -: Cannot write: Broken pipe\n" + eof), (ssh, 255, "")], lost),
             "macOS": ([(ssh, 255, ""), (here, 1, "tar: Error opening archive: Unrecognized archive format\n")], lost),
+            "macOS, before the first name": ([(ssh, 255, ""), (here, 1, "tar: (null)\n" + delayed)], lost),
+            "macOS, in the first header": ([(ssh, 255, ""), (here, 1, "tar: Damaged tar archive\n" + delayed)], lost),
+            "macOS, in a file": ([(ssh, 255, ""), (here, 1, "./src/big" + cut + delayed)], lost),
+            "macOS, in a small file": ([(ssh, 255, ""), (here, 1, "./src/small" + short + delayed)], lost),
+            "macOS, only that line": ([(ssh, 255, ""), (here, 1, "./src/big" + cut)], lost),
+            "macOS, a name with these words": ([(ssh, 255, ""), (here, 1, "./a: Truncated tar archive: b c" + cut)], lost),
+            "macOS, far end": ([(here, 1, "tar: Write error\n"), (ssh, 255, "./src/big" + cut + delayed)], lost),
+            "macOS, no space before a cut": ([(ssh, 255, ""), (here, 1, "./x: Write failed: No space left on device\n"
+                                               + "./x" + cut + delayed)],
+                                             "./x: Write failed: No space left on device; the connection to me@box was lost"),
+            "macOS, no permission for a name with these words": (
+                [(ssh, 255, ""), (here, 1, "./a: Truncated tar archive: Can't create 'a': Permission denied\n" + delayed)],
+                "./a: Truncated tar archive: Can't create 'a': Permission denied; the connection to me@box was lost"),
+            "macOS, a damaged archive": ([(ssh, 0, ""), (here, 1, "./src/big" + cut + delayed)],
+                                         "./src/big: Truncated tar archive: Unknown error: -1"),
+            "macOS, a damaged header": ([(ssh, 0, ""), (here, 1, "tar: Damaged tar archive\n" + delayed)],
+                                        "tar: Damaged tar archive"),
             "hung": ([(ssh, 255, "Timeout, server box not responding.\r\n"), (here, 2, echo)], lost),
             "a warning is no reason": ([(ssh, 255, "Warning: Permanently added 'box' to the list.\n"), (here, 2, echo)], lost),
             "refused": ([(ssh, 255, "ssh: connect to host box port 22: Connection refused\r\n"), (here, 2, echo)],

@@ -327,6 +327,10 @@ TAR_ECHO = re.compile(r"(bsd)?tar: (" + "|".join((
     r"Unexpected EOF in archive", r"Skipping to next header", r"Truncated (tar archive|input file).*",
     r"Error opening archive: (Unrecognized archive format|Truncated .*)", r"Write error",
     r"-: Cannot write: Broken pipe", r"-: Wrote only \d+ of \d+ bytes")) + ")")
+# What tar on macOS says about a stream that ends too early. A damaged archive reads the same, so this
+# is left out only when ssh has ended. The words stand at the end, since a path before them can hold any.
+TAR_CUT = re.compile(r"tar: (\(null\)|Damaged tar archive)|.+: Truncated (tar archive|input file "
+                     r"\(needed \d+ bytes, only \d+ available\))(: Unknown error: -?\d+)?")
 SSH_FAILED = re.compile(r"ssh: |.*Permission denied \(|Host key verification failed|.*Too many authentication failures")
 SSH_CUT = re.compile(r"closed by|reset by|broken pipe|not responding|disconnect|^connection to .* closed", re.I)
 
@@ -347,14 +351,18 @@ def pipe_reason(ends):
     """One line from what both ends of a stream said. ends: (argv, exit code,
     stderr). An error with a cause of its own stays word for word."""
     causes, echoes, connections = [], [], []
-    for argv, code, text in ends:
+    ended = [os.path.basename(argv[0]) == "ssh" and code == 255 for argv, code, _ in ends]
+    for (argv, code, text), lost in zip(ends, ended):
         name = os.path.basename(argv[0])
         lines = [line.strip() for line in re.split(r"[\r\n]+", text) if line.strip()]
-        if name == "ssh" and code == 255:
+        silent = not lines
+        if any(ended):
+            lines = [line for line in lines if not TAR_CUT.fullmatch(line)]
+        if lost:
             # The far tar speaks through the same stderr.
             connections.append(connection_reason(argv, [line for line in lines if not line.startswith("tar: ")]))
             lines = [line for line in lines if line.startswith("tar: ")]
-        elif code != 0 and not lines:
+        elif code != 0 and silent:
             lines = ["%s failed (exit %d)" % (name, code)]
         for line in lines:
             (echoes if TAR_ECHO.fullmatch(line) else causes).append(line)
