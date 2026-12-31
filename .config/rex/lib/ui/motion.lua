@@ -432,19 +432,8 @@ function transitions:paint(frame, now)
       if not line or line == "" then line = string.rep(" ", layer and layer.w or self.width) end
       local step = 1 + math.floor(4 * clamp(elapsed))
       self.next_at = math.min(self.next_at or math.huge, change.start + step * ui.motion.base / 4)
-      local segments = change.nodes and page.segments and page.segments[y]
-      if segments and #segments > 1 and page.composed[y] == line then
-        local parts = {}
-        for i, segment in ipairs(segments) do
-          local box = segment.box
-          local cells = box.shown[segment.index] or string.rep(" ", box.w)
-          if change.nodes[box.node] then cells = transition_line(cells, change.kind, step) end
-          parts[i] = segment.pad .. cells
-        end
-        line = table.concat(parts)
-      else
-        line = transition_line(line, change.kind, step)
-      end
+      local function tinted(cells) return transition_line(cells, change.kind, step) end
+      line = change.nodes and page.canvas and page.canvas:changed(y, line, change.nodes, tinted) or tinted(line)
       if layer then output[layer.y + y] = layer.render(y, line)
       else output[y] = line end
     end

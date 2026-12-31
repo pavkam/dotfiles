@@ -70,7 +70,7 @@ function ui.draw_search(app, field, frame, w)
       or app.source and " Search " or " Filter loaded "
   end
   local lines, _, _, col = ui.compose(field, width, 1, field)
-  frame[1] = (frame[1] or ui.compose(ui.spacer{}, left, 1)[1]) .. lines[1]
+  app.canvas:add(frame, { x = left + 1, y = 1, w = width, h = 1 }, lines)
   app.search_x = left + 1
   return col and 1, col and left + col
 end

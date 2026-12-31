@@ -162,13 +162,13 @@ ui.layout = layout
 local reader = ui.effects()
 local app = ui.widget({}, reader)
 local function draw_body(self, frame, w, h, top, header_width)
-  local boxes, positions = {}, {}
+  local boxes, canvas = {}, ui.canvas(true)
   local cursor_row, cursor_col
   if not ui.resolve(self.body.hidden, self.body) then layout(self.body, boxes, 1, top, w, h, self) end
   self.focus_order, self.boxes = {}, boxes
-  -- Overlays repaint a widget's own lines between layouts; the segments rebuild
-  -- just the rows they touch.
-  self.overlays, self.segments, self.composed = {}, {}, {}
+  -- Overlays repaint a widget's own lines between layouts, and the canvas makes
+  -- just the rows they touch again.
+  self.overlays, self.canvas = {}, canvas
   local found, first_load = false, self.loading or ui.first_load(self)
   for _, box in ipairs(boxes) do
     local node = box.node
@@ -197,37 +197,13 @@ local function draw_body(self, frame, w, h, top, header_width)
     if focused and row and col then
       cursor_row, cursor_col = box.y + row - 1, box.x + col - 1
     end
-    box.lines, box.shown = lines, lines
+    box.lines = lines
     if node.overlay then self.overlays[#self.overlays + 1] = box end
-    for i = 1, box.h do
-      local row = box.y + i - 1
-      local pad = string.rep(" ", box.x - (positions[row] or 1))
-      frame[row] = (frame[row] or "") .. pad .. (lines[i] or string.rep(" ", box.w))
-      positions[row] = box.x + box.w
-      local segments = self.segments[row] or {}
-      self.segments[row] = segments
-      segments[#segments + 1] = { pad = pad, box = box, index = i }
-    end
+    canvas:put(box, lines)
   end
+  canvas:write(frame)
   self:sync_effects(boxes)
-  for row in pairs(self.segments) do self.composed[row] = frame[row] end
   return cursor_row, cursor_col
-end
-
--- Rebuild one body row from its boxes. Rows that the search bar or another
--- pass rewrote after layout keep their content until the next frame.
-local function recompose(self, frame, row)
-  local segments = self.segments and self.segments[row]
-  if not segments or frame[row] ~= self.composed[row] then return false end
-  local parts = {}
-  for i, segment in ipairs(segments) do
-    local box = segment.box
-    parts[i] = segment.pad .. (box.shown[segment.index] or string.rep(" ", box.w))
-  end
-  local line = table.concat(parts)
-  if line == frame[row] then return false end
-  frame[row], self.composed[row] = line, line
-  return true
 end
 
 -- A nested page owns its actions and focus until dismissed.
@@ -419,14 +395,7 @@ function app:animate(frame, now)
       active, full = true, true
     end
     for i = 1, box.h do
-      if lines[i] ~= box.shown[i] then
-        if box.shown == box.lines then
-          box.shown = {}
-          for j = 1, box.h do box.shown[j] = box.lines[j] end
-        end
-        box.shown[i] = lines[i]
-        if recompose(self, frame, box.y + i - 1) then changed = true end
-      end
+      if self.canvas:replace(frame, box, i, lines[i]) then changed = true end
     end
   end
   self.motion_active = active

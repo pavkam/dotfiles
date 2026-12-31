@@ -6,6 +6,88 @@ local function first_child(node)
   end
 end
 
+-- Boxes side by side, put together as terminal rows. A layout, the search bar
+-- on the first row, overlays and transitions all make their rows here.
+local canvas = {}
+canvas.__index = canvas
+
+-- A page keeps its canvas, live, to change boxes between two layouts.
+function ui.canvas(live)
+  local made = { parts = {}, ends = {} }
+  if live then made.written, made.slots, made.owners = {}, {}, {} end
+  return setmetatable(made, canvas)
+end
+
+-- Add a box to the right of what its rows have so far. A missing line is blank.
+function canvas:put(box, lines)
+  local slots = self.slots and {}
+  for i = 1, box.h do
+    local y = box.y + i - 1
+    local parts = self.parts[y]
+    if not parts then
+      parts = {}
+      self.parts[y], self.ends[y] = parts, 1
+      if slots then self.owners[y] = {} end
+    end
+    local gap = box.x - self.ends[y]
+    if gap > 0 then parts[#parts + 1] = string.rep(" ", gap) end
+    parts[#parts + 1] = lines[i] or string.rep(" ", box.w)
+    self.ends[y] = box.x + box.w
+    if slots then slots[i], self.owners[y][#parts] = #parts, box.node end
+  end
+  if slots then self.slots[box] = slots end
+end
+
+-- One row, blank up to w cells when a width is given.
+function canvas:line(y, w)
+  local parts = self.parts[y]
+  local rest = w and w - (parts and self.ends[y] or 1) + 1 or 0
+  local text = parts and table.concat(parts) or ""
+  return rest > 0 and text .. string.rep(" ", rest) or text
+end
+
+function canvas:write(frame)
+  for y in pairs(self.parts) do
+    local line = self:line(y)
+    frame[y], self.written[y] = line, line
+  end
+end
+
+-- Add a box to a row that is written, such as the search bar. The row then
+-- keeps its content until the next frame.
+function canvas:add(frame, box, lines)
+  self:put(box, lines)
+  for y = box.y, box.y + box.h - 1 do frame[y] = self:line(y) end
+end
+
+-- Change one line of a box. Returns whether its row in the frame changed. A row
+-- that something else has written to since is left alone.
+function canvas:replace(frame, box, i, line)
+  local y, slot = box.y + i - 1, self.slots[box][i]
+  local parts = self.parts[y]
+  line = line or string.rep(" ", box.w)
+  if parts[slot] == line then return false end
+  parts[slot] = line
+  if frame[y] ~= self.written[y] then return false end
+  line = self:line(y)
+  if line == frame[y] then return false end
+  frame[y], self.written[y] = line, line
+  return true
+end
+
+-- The row with the cells of some widgets passed through change, or nil when it
+-- has only one widget or is no longer the line that was written.
+function canvas:changed(y, line, nodes, change)
+  local owners, parts, count = self.owners[y], {}, 0
+  if not owners or self.written[y] ~= line then return end
+  for slot, cells in ipairs(self.parts[y]) do
+    local node = owners[slot]
+    if node then count = count + 1 end
+    parts[slot] = node and nodes[node] and change(cells) or cells
+  end
+  return count > 1 and table.concat(parts) or nil
+end
+
 -- Lay out a widget tree in a rectangle and return its rows, the box of every
 -- widget and the caret. focused names the widget with the keyboard focus. The
 -- first row takes header_width cells when something else shares its end. With
@@ -29,7 +111,7 @@ function ui.compose(node, w, h, focused, header_width, top, last)
     end
     boxes, header_width = rest, nil
   end
-  local rows, positions = {}, {}
+  local rows = ui.canvas()
   local caret_row, caret_col
   local function draw_box(box)
     local focus = focused ~= nil and box.node == focused
@@ -40,25 +122,12 @@ function ui.compose(node, w, h, focused, header_width, top, last)
       caret_row, caret_col = box.y + row - 1, box.x + col - 1
       if box.node ~= node then caret_col = math.min(w, caret_col) end
     end
-    for i = 1, box.h do
-      local y = box.y + i - 1
-      local parts = rows[y]
-      if not parts then parts, positions[y] = {}, 1 rows[y] = parts end
-      local gap = box.x - positions[y]
-      if gap > 0 then parts[#parts + 1] = string.rep(" ", gap) end
-      parts[#parts + 1] = drawn[i] or string.rep(" ", box.w)
-      positions[y] = box.x + box.w
-    end
+    rows:put(box, drawn)
   end
   for _, box in ipairs(boxes) do
     if not top or box.y <= last and box.y + box.h > top then draw_box(box) end
   end
-  for y = 1, h do
-    local parts = rows[y] or {}
-    local rest = (y == 1 and first or w) - (positions[y] or 1) + 1
-    if rest > 0 then parts[#parts + 1] = string.rep(" ", rest) end
-    lines[y] = table.concat(parts)
-  end
+  for y = 1, h do lines[y] = rows:line(y, y == 1 and first or w) end
   return lines, boxes, caret_row, caret_col
 end
 
