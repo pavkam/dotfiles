@@ -151,7 +151,8 @@ describe("Writes of Files", function()
       end,
       done = { item = "content", old = "old" }, made = "to/a.tgz" },
     extract = { run = function(dir, work) return ops.extract({ path = dir .. "/a.tgz" }, new(dir), work) end,
-      before = function(dir) sh('cd "$1"; tar -czf a.tgz item', dir) end,
+      -- Without the variable, tar on macOS packs extended attributes as a file ._item.
+      before = function(dir) sh('cd "$1"; COPYFILE_DISABLE=1 tar -czf a.tgz item', dir) end,
       done = { item = "content", old = "old", ["to/new/item"] = "content" }, made = "a.tgz" },
   }
   local function start(case, fault)

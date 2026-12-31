@@ -740,7 +740,8 @@ describe("Shared data", function()
       local broken = new_page({ body = ui.label{ text = function() error(case[1], 0) end } })
       local ok, err = pcall(broken.frame, broken, 60, 12)
       assert.is_false(ok)
-      assert.are.equal(case[1], err)
+      -- Lua 5.5 makes a text of an error that is nil.
+      assert.are.equal(select(2, pcall(error, case[1], 0)), err)
       assert.is_nil(ui.drawing)
     end
     local broken = new_page({ body = ui.label{ text = function() error("Broken view") end } })
