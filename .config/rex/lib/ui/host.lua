@@ -250,6 +250,15 @@ local function shown_name()
   return machine or "Rex host"
 end
 
+-- The name of this machine for text in a frame, nil until it is known. On Linux a
+-- file tells it at once. On a Mac a query asks after the frame, so call it in
+-- every frame.
+function host.machine_name()
+  local from_file = ui.here():known_hostname()
+  if not from_file then shown_name() end
+  return from_file or machine
+end
+
 local function local_place(rex_host, block, process, evidence)
   local fg = process.foreground or process.child or {}
   local pwd = call(rex_host, "pwd", block)
@@ -858,6 +867,7 @@ end
 -- Forget cached masters and the mux folder (tests and Ctrl+R retries).
 function host.reset()
   runtime.masters, runtime.mux_dir = {}, nil
+  machine, retry_at = nil, 0
 end
 
 -- Port forwards through the place's shared connection -----------------------

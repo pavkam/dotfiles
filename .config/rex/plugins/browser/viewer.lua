@@ -264,6 +264,8 @@ app = ui.app {
   -- A reload would forget a page that is already open, and open it twice.
   can_reload = function() return not ui.saving(app) and not unsaved_visit() and not start_address end,
   counter = function() return #list.rows > 0 and list:counter() or nil end,
+  -- Actions names this machine, so it is asked for before they open.
+  before_frame = function() ui.host.machine_name() end,
   keys = {
     F2 = "pin", F5 = "open",
     ["\4"] = "remove", ["[100;5u"] = "remove",
@@ -551,7 +553,7 @@ app.actions = function()
   local saved = item and not item.fallback and not item.listening
   local function need(ok, reason) return function() return ok end, reason end
   local some = item ~= nil
-  local local_name = ui.here():hostname() or "this machine"
+  local local_name = ui.host.machine_name() or "this machine"
   local actions = {
     { label = "Open", key = "Enter", action = "open", section = "Address", enabled = need(some, "Type or choose an address"),
       run = function() app:handle("open") end },

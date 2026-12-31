@@ -37,6 +37,7 @@ Rules:
 | `run` | `rex.exec(argv, opts)` |
 | `which` | `PATH` plus `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, by reading files |
 | `sysname`, `hostname`, `uid` | `/proc` and system files, a program only as a fallback |
+| `known_sysname`, `known_hostname` | files only, or nil. They never start a program, so a frame can ask. A Mac has no file with its name |
 | `mkdir` | `mkdir -p`, or `install -d -m` with a mode |
 | `list` | `ls -1A` |
 | Also | `start` (background job), `sleep` |

@@ -8,7 +8,7 @@ local SITE = "https://example.org/"
 local MOVED = "The pane is on another host now"
 
 describe("Browser", function()
-  local saved, clock, jobs, held, reply, pane, splits, focused, detached, installed
+  local saved, clock, jobs, held, reply, pane, splits, focused, detached, installed, known_name
 
   -- The pane runs a local shell, a local container or an ssh client.
   local function at_local() pane = { process = { foreground = { name = "bash", pid = 1 }, child = { pid = 1 } } } end
@@ -25,6 +25,8 @@ describe("Browser", function()
     saved, clock = { rex = _G.rex, ui = _G.ui, which = getmetatable(ui.here()).which }, math.ceil(os.clock())
     jobs, held, splits, focused, detached, installed = {}, {}, {}, {}, {}, true
     ui.host.reset()
+    known_name = "desk"
+    ui.here().known_hostname = function() return known_name end
     at_local()
     reply = {
       list = function() return { { url = SITE, pinned = false } } end,
@@ -54,6 +56,7 @@ describe("Browser", function()
   local function name_of(argv)
     local text = table.concat(argv, " ")
     if argv[1] == "ps" then return "ps" end
+    if argv[1] == "id" then return "uid" end
     if text:find("build.py", 1, true) then return "build" end
     if argv[1] == "terminal-browser" then return argv[2] == "ls" and "tabs" or argv[2] end
     if argv[1] == "open" or argv[1] == "xdg-open" then return "external" end
@@ -71,6 +74,7 @@ describe("Browser", function()
     local value = make and make(job)
     if job.name == "build" then value = { text = ("a"):rep(64) .. " /dev/null\n" }
     elseif job.name == "ps" then value = { text = pane.argv .. "\n" }
+    elseif job.name == "uid" then value = { text = "1000\n" }
     elseif job.name == "config" then value = { text = "hostname " .. pane.host .. "\nuser me\nport 22\n" }
     elseif job.name == "check" then value = { code = 255, err = "No master" }
     elseif value == nil then value = { text = "" } end
@@ -118,8 +122,7 @@ describe("Browser", function()
     local facade = setmetatable({ reload_state = reload_state }, { __index = ui })
     function facade.plugin_dir() return root .. "/plugins/browser/" end
     function facade.here()
-      return { which = function() return installed and "/bin/terminal-browser" or nil end,
-        hostname = function() return "desk" end }
+      return { which = function() return installed and "/bin/terminal-browser" or nil end }
     end
     function facade.app(opts)
       opts.host = host
@@ -411,6 +414,28 @@ describe("Browser", function()
       end
       pass(app)
       assert.equal("http://localhost:4000", last("new-tab").argv[5])
+    end)
+
+    it("is offered without the name of this machine until that is known", function()
+      known_name, held.hostname = nil, true
+      reply.hostname = function() return { text = "studio.local\n" } end
+      at_container()
+      local app = launch(in_tab(work))
+      app:frame(110, 26)
+      assert.equal(0, count("hostname"))
+      local function offers(label)
+        for _, action in ipairs(app.actions()) do if action.label == label then return true end end
+        return false
+      end
+      pass(app)
+      assert.equal(1, count("hostname"))
+      assert.is_true(offers("Open on this machine"))
+      assert.is_true(offers("External browser · this machine"))
+      has(pass(app), SITE)
+      release("hostname")
+      pass(app)
+      assert.is_true(offers("Open on studio"))
+      assert.equal(1, count("hostname"))
     end)
 
     it("is refused behind another host", function()

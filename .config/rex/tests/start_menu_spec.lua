@@ -165,7 +165,7 @@ end)
 describe("start menu pane", function()
   local json = require("tests.support.json")
   local ui = dofile("lib/ui.lua")
-  local saved, clock, jobs, host, path
+  local saved, clock, jobs, host, path, known_name
 
   -- Each host has a cache and jobs of its own.
   local function rig()
@@ -173,8 +173,10 @@ describe("start menu pane", function()
     host = { json = json, session_id = "s", block_id = "viewer", block = { call = function() end },
       session = { list_blocks = function() return { blocks = {} } end }, call = function() return {} end, exec = {} }
     function host.exec.start(argv, options)
-      assert.equal("start_menu", argv[3])
-      local job = { name = argv[4], words = argv, input = options.stdin and json.decode(options.stdin) }
+      local asks_name = #argv == 1 and argv[1] == "hostname"
+      assert.is_true(asks_name or argv[3] == "start_menu")
+      local job = { name = asks_name and "hostname" or argv[4], words = argv,
+        input = options.stdin and json.decode(options.stdin) }
       function job:running() return not self.result and not self.killed end
       function job:kill() self.killed = true end
       function job:wait()
@@ -190,6 +192,9 @@ describe("start menu pane", function()
   before_each(function()
     saved, clock, path = { rex = _G.rex, ui = _G.ui }, math.ceil(os.clock()), os.tmpname()
     os.remove(path)
+    ui.host.reset()
+    known_name = "desk"
+    ui.here().known_hostname = function() return known_name end
     rig()
   end)
   after_each(function()
@@ -283,6 +288,61 @@ describe("start menu pane", function()
     fresh.repos[2].name = "website-two"
     has(reply(app, "scan", fresh), "website-two")
     assert.equal(1, app.focus.index)
+  end)
+
+  -- As on a Mac, where no file tells the name.
+  describe("without the name of this machine", function()
+    before_each(function() known_name = nil end)
+
+    local function title_row(text)
+      for line in (text .. "\n"):gmatch("(.-)\n") do if line:find("Start", 1, true) then return line end end
+      error("No title in\n" .. text)
+    end
+
+    it("paints first and changes nothing but the name when it comes", function()
+      local app = launch()
+      app:frame(90, 40)
+      assert.equal(0, #jobs)
+      pass(app)
+      assert.equal(1, count("hostname"))
+      local before = reply(app, "list", view())
+      has(before, "website")
+      jobs.hostname.result = { ok = true, stdout = "studio.local\n" }
+      local after = pass(app)
+      has(title_row(after), "Start  studio")
+      -- The cat moves by itself, so its columns are left out.
+      local function rest(text)
+        local rows = {}
+        for line in (text .. "\n"):gmatch("(.-)\n") do rows[#rows + 1] = line end
+        return table.concat(rows, "\n", 8, 36)
+      end
+      assert.equal(rest(before), rest(after))
+      assert.equal(1, count("hostname"))
+    end)
+
+    it("stays usable while the name is slow or can't be read", function()
+      local app = ready()
+      assert.is_true(jobs.hostname:running())
+      app:handle("text", "2")
+      pass(app)
+      assert.equal("pick", jobs[#jobs].name)
+      app = ready()
+      lacks(fail(app, "hostname", "gone"), "gone")
+      has(title_row(pass(app)), "Start")
+      has(pass(app), "website")
+      jobs.hostname = nil
+      for _ = 1, 20 do pass(app, 10) end
+      assert.is_true(count("hostname") > 1, "Asked again later")
+      reply(app, "hostname", "studio\n")
+      has(title_row(pass(app)), "Start  studio")
+    end)
+  end)
+
+  it("shows the name at once when a file tells it", function()
+    local app = launch()
+    pass(app)
+    has(reply(app, "list", view()), "Start  desk")
+    assert.equal(0, count("hostname"))
   end)
 
   it("keeps the rows when a scan fails, says so and recovers", function()

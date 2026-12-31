@@ -280,7 +280,7 @@ local banner = ui.component({ height = cat.height + 1, search_header = true, tra
       end
     end
     local beside = {
-      {}, { { data.title, "title" }, { "  " .. (ui.here():hostname() or ""), "muted" } },
+      {}, { { data.title, "title" }, { "  " .. (ui.host.machine_name() or ""), "muted" } },
       { { "Type to search" .. found, "muted" } },
       {},
     }

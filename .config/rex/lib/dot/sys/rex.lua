@@ -95,17 +95,22 @@ function M:sysname()
   return self.cache.sysname
 end
 
-function M:hostname()
-  if not self.cache.hostname then
+-- The host name if a file tells it, as on Linux. Otherwise nil, as on a Mac: it
+-- never runs a command, so a frame can ask.
+function M:known_hostname()
+  if self.cache.host_file == nil then
     local name = read("/proc/sys/kernel/hostname") or read("/etc/hostname")
-    name = name and name:match("^%s*(%S+)")
-    if not name then
-      local result = self:run({ "hostname" }, { timeout = 2 })
-      name = result.ok and result.stdout:match("^(%S+)") or nil
-    end
-    self.cache.hostname = name or false
+    self.cache.host_file = name and name:match("^%s*(%S+)") or false
   end
-  return self.cache.hostname or nil
+  return self.cache.host_file or self.cache.hostname or nil
+end
+
+function M:hostname()
+  if not self:known_hostname() and self.cache.hostname == nil then
+    local result = self:run({ "hostname" }, { timeout = 2 })
+    self.cache.hostname = result.ok and result.stdout:match("^(%S+)") or false
+  end
+  return self:known_hostname()
 end
 
 function M:uid()
