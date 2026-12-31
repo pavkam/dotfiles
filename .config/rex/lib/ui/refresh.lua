@@ -27,9 +27,28 @@ function ui.pane_hidden()
   return false
 end
 
+-- When the page last had input and whether its pane is on screen. Shared by
+-- auto_refresh and the page's queries.
+function ui.refresh_presence(app, clock)
+  local config, state = app.auto_refresh or {}, app.refresh_state
+  if not state then
+    state = { last = clock, input = clock, checked = -math.huge, mode = "active" }
+    app.refresh_state = state
+  end
+  -- Check often while hidden so returning to the pane refreshes promptly.
+  if clock - state.checked >= (state.hidden and 1 or option(config, "hidden_check")) then
+    state.checked = clock
+    local hidden = not not (config.hidden or ui.pane_hidden)(app)
+    if state.hidden and not hidden then state.resume = true end
+    state.hidden = hidden
+  end
+  return state
+end
+
 -- The interval in force now, and why: "active", "idle" or "hidden".
-function ui.refresh_interval(app, clock)
-  local config, state = app.auto_refresh, app.refresh_state
+function ui.refresh_interval(app, clock, config)
+  local state = app.refresh_state
+  config = config or app.auto_refresh
   local every = option(config, "every")
   if state.hidden then return option(config, "hidden_every"), "hidden" end
   if clock - state.input >= option(config, "idle_after") then
@@ -51,18 +70,7 @@ end
 function ui.auto_refresh(app, clock)
   local config = app.auto_refresh
   if not config then return false end
-  local state = app.refresh_state
-  if not state then
-    state = { last = clock, input = clock, checked = -math.huge, mode = "active" }
-    app.refresh_state = state
-  end
-  -- Check often while hidden so returning to the pane refreshes promptly.
-  if clock - state.checked >= (state.hidden and 1 or option(config, "hidden_check")) then
-    state.checked = clock
-    local hidden = not not (config.hidden or ui.pane_hidden)(app)
-    if state.hidden and not hidden then state.resume = true end
-    state.hidden = hidden
-  end
+  local state = ui.refresh_presence(app, clock)
   local interval, mode = ui.refresh_interval(app, clock)
   if mode == "hidden" then state.resume = nil end
   state.mode = mode

@@ -169,7 +169,7 @@ local function draw_body(self, frame, w, h, top, header_width)
   -- Overlays repaint a widget's own lines between layouts; the segments rebuild
   -- just the rows they touch.
   self.overlays, self.segments, self.composed = {}, {}, {}
-  local found = false
+  local found, first_load = false, self.loading or ui.first_load(self)
   for _, box in ipairs(boxes) do
     local node = box.node
     if node.focusable and not node.disabled then
@@ -191,7 +191,7 @@ local function draw_body(self, frame, w, h, top, header_width)
       lines = { ui.line(available or box.w, { { source.provider.title, "title" } }) }
     else
       -- A collection with no rows shows "Loading…" while its page's first read runs.
-      if node.rows then node.page_loading = self.loading and true or nil end
+      if node.rows then node.page_loading = first_load and true or nil end
       lines, row, col = node:draw(box.w, box.h, focused, available)
     end
     if focused and row and col then
@@ -232,7 +232,7 @@ end
 
 -- A nested page owns its actions and focus until dismissed.
 function app:push(page)
-  page.is_page = true
+  page.is_page, page.parent_page = true, self
   if page.navigation_hints == nil then page.navigation_hints = self.navigation_hints end
   if page.compact_max == nil then page.compact_max = self.compact_max end
   self.pages[#self.pages + 1] = page
@@ -256,21 +256,104 @@ function app:pulse()
   if self.repaint then self:repaint() end
 end
 
+-- The page the user sees: the last one opened, down every level.
+local function top_page(page)
+  while page.pages and #page.pages > 0 do page = page.pages[#page.pages] end
+  return page
+end
+
+local function root_page(page)
+  while page.parent_page do page = page.parent_page end
+  return page
+end
+
+local function each_page(page, visit)
+  visit(page)
+  for _, child in ipairs(page.pages or {}) do each_page(child, visit) end
+end
+
+-- A read that only waits for news is not work. A quiet one is work once it
+-- has run for a moment, or a fast poll would keep the divider moving.
+local function reading(read, shown, now)
+  if not read or read.waiting or read.revision_wait then return false end
+  if not shown then return read.job.running ~= nil and read.job:running() end
+  return not read.quiet or not read.started or now - read.started >= ui.query_defaults.grace
+end
+
+-- Everything under way on this page and on the pages and dialogs above and
+-- below it: { kind, key } for each. The divider moves while there is any.
+function app:work(now)
+  now = now or os.clock()
+  local root, items, seen = root_page(self), {}, {}
+  local visible = top_page(root)
+  local function add(kind, key) items[#items + 1] = { kind = kind, key = key } end
+  each_page(root, function(page)
+    local shown = page == visible
+    if page.loading then add("read", "loading")
+    elseif reading(page.pending_read, shown, now) then add("read", "read") end
+    if shown and page.refreshing then add("effect", "refresh") end
+    for _, owner in ipairs({ page, page.source }) do
+      for key, task in pairs(owner.readers or {}) do
+        if shown or (task.job and task.job:running()) then add("effect", key) end
+      end
+    end
+    if page.source and page.source.pending_read then add("search", "search") end
+    if page.operation and page.operation.thread then add("operation", "operation") end
+    if ui.resolve(page.busy, page) then add("busy", "busy") end
+    local host = page.host or rex or ui
+    if not seen[host] then
+      seen[host] = true
+      ui.query_work(page, now, items)
+    end
+  end)
+  return items
+end
+
+function app:working(now) return #self:work(now) > 0 end
+
 local divider_spinner = ui.spinner("braille")
-local function sweep(self, frame, now)
-  local busy = self.refreshing or self.loading or self.readers or (self.source and (self.source.pending_read or self.source.readers)) or ui.resolve(self.busy, self)
+-- Start, continue or end the sweep of the visible page.
+local function advance_sweep(self, now)
+  local busy = self:working(now)
   if not self.pulse_start then
-    if not busy then return false, false end
+    if not busy then return false end
     self.pulse_start = now
   end
   local phase = (now - self.pulse_start) / sweep_seconds
   if phase >= 1 and not busy then self.pulse_start = nil end
+  return busy, phase
+end
+
+-- A dialog without a divider of its own shows its work on the page behind it,
+-- where that divider is still in view.
+local function sweep_backdrop(self, frame, now)
+  local backdrop = self.backdrop
+  if not backdrop then return false end
+  local busy, phase = advance_sweep(self, now)
+  local line = backdrop.idle
+  if busy or self.pulse_start then
+    line = ui.divider(backdrop.width, self.pulse_start and ui.motion_enabled() and phase % 1 or nil,
+      busy and divider_spinner:frame(now) or nil)
+  end
+  if frame[backdrop.row] == line then return false end
+  frame[backdrop.row] = line
+  return true
+end
+
+local function sweep(self, frame, now)
+  local busy, phase = advance_sweep(self, now)
+  if not phase then return false, false end
   local row = self.divider_row
   if not row then return false, false end
   -- Reduced motion keeps a still spinner as the only sign of a read.
   local sweeping = self.pulse_start and ui.motion_enabled()
+  local spinner = busy and divider_spinner:frame(now) or nil
   local line = self.notice_line
-    or ui.divider(self.width, sweeping and phase % 1 or nil, busy and divider_spinner:frame(now) or nil)
+  if not line then line = ui.divider(self.width, sweeping and phase % 1 or nil, spinner)
+  elseif spinner and not (self.notice and self.notice.kind == "progress") then
+    -- A message keeps its place. Work still shows at the end of the row.
+    line = ui.mark_line(line, self.width, spinner)
+  end
   local active = self.pulse_start ~= nil and ui.motion_enabled()
   if frame[row] == line then return false, active end
   frame[row] = line
@@ -346,8 +429,19 @@ function app:animating()
   return self.operation ~= nil or self.motion_active == true
 end
 
+-- Data shared through queries and mutations: see query.lua.
+function app:observe(name, def, on_change) return ui.observe(self, name, def, on_change) end
+function app:unobserve(name) return ui.unobserve(self, name) end
+function app:observed(name) return ui.observed(self, name) end
+function app:mutation(def) return ui.mutation(self, def) end
+
 function app:refresh(reason)
-  if not self.on_refresh then return false end
+  -- A periodic refresh leaves queries to their own schedule.
+  local observing = (reason == nil or reason == "manual") and ui.refetch(self)
+  if not self.on_refresh then
+    if observing then self:pulse() end
+    return observing
+  end
   self:pulse()
   return self:effect("refresh", function(exec)
     return self:on_refresh(reason or "manual", exec)
@@ -386,7 +480,8 @@ function reader:read_async(argv, options, done, foreground)
   if type(exec) ~= "table" or not exec.start then return complete(exec(argv, options)) end
   local job, err = exec.start(argv, options)
   if not job then return complete(nil, err) end
-  self.pending_read, self.loading = { job = job, done = complete }, foreground or nil
+  self.pending_read = { job = job, done = complete, quiet = not foreground, started = os.clock() }
+  self.loading = foreground or nil
   return not not foreground
 end
 
@@ -476,7 +571,8 @@ local function has_palette(self, hints, toggles)
   if self.is_card or self.palette_enabled == false then return false end
   if self.send_with_ctrl_p then return f1_actions end
   if self.keys and self.keys["\16"] and self.keys["\16"] ~= "palette" then return false end
-  if self.source or self.actions or self.shortcuts or self.on_details or self.on_refresh or self.selection_value or (toggles and #toggles > 0) then return true end
+  if self.source or self.actions or self.shortcuts or self.on_details or self.on_refresh
+    or self.observers or self.selection_value or (toggles and #toggles > 0) then return true end
   for _, hint in ipairs(hints or {}) do
     local action = hint_action(self, hint)
     if action and not skip_command[action] and action ~= "open" and hint ~= ui.source_hint then return true end
@@ -518,6 +614,7 @@ function app:frame(w, h)
   self.size = ui.size(w, h, self.compact_max)
   -- Compact is a property of the pane, not of a column inside it (ui.compact()).
   ui.pane_width, ui.pane_compact_max = w, self.compact_max
+  local drawing = ui.begin_queries(self)
   if self.before_frame then self:before_frame(w, h) end
   local counter = self.counter == true and self.body:counter(w) or self.counter and ui.text(ui.resolve(self.counter, self)) or ""
   local notice = not self.edit_notice and ui.notice_message(self)
@@ -564,7 +661,7 @@ function app:frame(w, h)
   local palette = has_palette(self, hints, toggles)
   if palette or (hints and #hints > 0) then
     local close = not self.is_page and self.close_hint ~= false
-    local refresh = palette and (source or self.on_refresh) and self:binding("\18") == "refresh"
+    local refresh = palette and (source or self.on_refresh or self.observers) and self:binding("\18") == "refresh"
     hints = ui.with_core_hints(hints or {}, close, refresh, self.on_details)
   end
   if self.footer_order and (self.selection_value or source) then
@@ -587,7 +684,8 @@ function app:frame(w, h)
       local where = self.where
       local text = ui.readable_error(styled and message.text or message,
         where and where.kind ~= "local" and ui.host and ui.host.label(where) or nil)
-      local retry = self.on_refresh and self:binding("\18") == "refresh" and (text:find("^Can't ") or (styled and message.style == "danger"))
+      local retry = (self.on_refresh or self.observers) and self:binding("\18") == "refresh"
+        and (text:find("^Can't ") or (styled and message.style == "danger"))
         and not text:find("⌃R", 1, true) and " · ⌃R Retry" or ""
       -- Shorten the message itself so the retry key always stays in view.
       local room = math.max(8, w - 6 - ui.width(retry))
@@ -634,6 +732,7 @@ function app:frame(w, h)
   self.divider_row = divider and h - #footer or nil
   self.notice_line = divider and notice and ui.notice_divider(w, notice) or nil
   if self.notice_line then frame[self.divider_row] = self.notice_line end
+  ui.end_queries(self, drawing)
   self:animate(frame, os.clock())
   return frame, row, col
 end
@@ -918,7 +1017,63 @@ function app:shutdown(current)
   for _, page in ipairs(self.pages) do page:shutdown() end
   self:end_source()
   self:cancel_read()
+  ui.release_queries(self)
   if self.on_exit then self:on_exit() end
+  if not self.is_page then ui.close_queries(self) end
+end
+
+-- One pass of everything in progress, for the page and all pages above it.
+-- The run loop calls it. A test calls it with its own clock.
+function app:poll_work(now)
+  now = now or os.clock()
+  local dirty, pages, all = false, {}, {}
+  each_page(self, function(page) all[#all + 1] = page end)
+  -- A write must advance even while another page covers its dialog.
+  for _, page in ipairs(all) do
+    if page.operation and page.operation:poll(now, page ~= top_page(self)) then dirty = true end
+  end
+  local page = top_page(self)
+  if page.source and page:poll_source(now) then dirty = true end
+  if page.pending_read and page:poll_read() then dirty = true end
+  if page.readers and page:poll_named(now) then dirty = true end
+  page = top_page(self)
+  each_page(self, function(open) pages[open] = true end)
+  local polled = {}
+  for open in pairs(pages) do
+    local host = open.host or rex or ui
+    if not polled[host] then
+      polled[host] = true
+      local changed, failures = ui.poll_queries(open, now, page, pages)
+      if changed then dirty = true end
+      -- The page that asked may be gone. Tell the one on screen.
+      for _, failure in ipairs(failures or {}) do
+        if self.closing then self.close_failed = true end
+        if not failure.handled or self.closing then
+          top_page(self):notify(failure.text, "error")
+          dirty = true
+        end
+      end
+    end
+  end
+  return dirty
+end
+
+-- A closed viewer stays on screen until its writes are done, and stays open
+-- when one fails, so nothing typed is lost.
+function app:holds_close()
+  if ui.saving(self) then
+    if not self.closing then
+      self.closing, self.close_failed = true, nil
+      self:notify("Saving… Closes when done", "progress")
+      self.needs_frame = true
+    end
+    return true
+  end
+  if not self.closing then return false end
+  local failed = self.close_failed
+  self.closing, self.close_failed = nil, nil
+  if failed then self.closed = nil end
+  return failed == true
 end
 
 -- Each replacement brings its own input bindings, renderers and event loop.
@@ -944,6 +1099,9 @@ function app:run_loop(current, options, watch)
     local function render(now)
       ui.render(motion:paint(frame, now), drawn, h, row, col, w)
     end
+    local function finished()
+      return current().closed and not current():holds_close()
+    end
     local function repaint(page)
       if not frame or page ~= visible_page() then return end
       local clock = os.clock()
@@ -952,7 +1110,7 @@ function app:run_loop(current, options, watch)
         if page.motion_active then
           frame, row, col = current():frame(w, h)
           render(clock)
-        elseif motion:due(clock) then render(clock) end
+        elseif sweep_backdrop(page, frame, clock) or motion:due(clock) then render(clock) end
       elseif page:animate(frame, clock) or motion:due(clock) then
         render(clock)
       end
@@ -964,7 +1122,7 @@ function app:run_loop(current, options, watch)
       render(clock)
       if page.on_paint then page:on_paint() end
     end
-    while not current().closed do
+    while not finished() do
       local page = visible_page()
       local clock, now = os.clock(), os.time()
       -- The size call is cheap. Idle passes come every ui.idle_tenths, so check on each one;
@@ -990,19 +1148,18 @@ function app:run_loop(current, options, watch)
       end
       if page.auto_refresh and ui.auto_refresh(page, clock) then dirty = true end
       if page.expire_notice and page:expire_notice(clock) then dirty = true end
-      if page.source and page:poll_source(clock) then dirty = true end
-      if page.operation and page.operation:poll(clock) then dirty = true end
-      if page.pending_read and page:poll_read() then dirty = true end
-      if page.readers and page:poll_named(clock) then dirty = true end
-      if current().closed then break end
+      if current():poll_work(clock) then dirty = true end
+      if finished() then break end
+      local working = page:working(clock)
       if page.needs_frame then page.needs_frame, dirty = nil, true end
       if dirty then
         paint()
-      elseif motion.active or page.pulse_start or page.busy or page.loading or page.motion_active or page.notice_moving then
+      elseif motion.active or page.pulse_start or working or page.motion_active or page.notice_moving then
         repaint(page)
       end
       page.repaint = repaint
-      local animating = frame ~= nil and (motion.active ~= nil or page.readers ~= nil or page:animating() or page.notice_moving == true)
+      local animating = frame ~= nil
+        and (motion.active ~= nil or working or page:animating() or page.notice_moving == true)
       if animating ~= (deadline ~= nil) then
         -- One tty change per transition: poll input while frames run, block on it when idle.
         ui.input_wait(animating and 0 or ui.idle_tenths)
@@ -1013,16 +1170,18 @@ function app:run_loop(current, options, watch)
         -- Frame mode: sleep to the next frame deadline, then drain queued input.
         deadline = math.max(deadline + ui.frame_seconds, os.clock())
         -- Stepped motion only (a change glow): wake at its next step, not every frame.
-        if not motion.active and page.motion_next and not page.motion_full and not page.notice_moving and not page.readers then
+        if not motion.active and page.motion_next and not page.motion_full
+          and not page.notice_moving and not working then
           deadline = math.max(deadline, math.min(page.motion_next, os.clock() + ui.size_interval))
         end
         local wait = deadline - os.clock()
         if wait > 0 and rex.sleep then rex.sleep(wait) end
-        dirty = current():handle("idle") or false
+        dirty = not current().closing and current():handle("idle") or false
         for _ = 1, 64 do
-          if current().closed or visible_page() ~= page then break end
+          if current().closed and not current().closing or visible_page() ~= page then break end
           local key, y, x = read()
           if key == "idle" then break end
+          if current().closing then key = nil end
           if key then ui.refresh_input(page, os.clock()) end
           if current():handle(key, y, x) then dirty = true end
         end
@@ -1034,11 +1193,11 @@ function app:run_loop(current, options, watch)
         hangups = key == "idle" and os.clock() - started < 0.005 and hangups + 1 or 0
         if hangups >= 200 then break end
         if key and key ~= "idle" then ui.refresh_input(page, os.clock()) end
-        dirty = current():handle(key, y, x)
+        dirty = not current().closing and current():handle(key, y, x) or false
       end
       -- Show the result of input now, before the next pass runs ticks, polls
       -- or a plugin's refresh.
-      if dirty and not current().closed then
+      if dirty and not finished() then
         paint()
         dirty = false
       end
@@ -1222,6 +1381,22 @@ local function as_card(owner, dialog, layout, opts, default_width, default_heigh
     local frame
     frame, card = card_frame(under, w, h, content, rows, cw, border, self, extra_rows)
     self.card_layer = card
+    self.backdrop = nil
+    local behind = owner
+    while behind.is_card and behind.parent_page do behind = behind.parent_page end
+    local row_at = not self.divider_row and behind.footer_divider ~= false and behind.divider_row
+    if row_at then
+      local covered, layer = false, self
+      while layer and layer.is_card do
+        local area = layer.card_layer
+        if area and row_at >= area.y and row_at <= area.y + area.rows + 1 then covered = true end
+        layer = layer.parent_page
+      end
+      if not covered then
+        self.backdrop = { row = row_at, width = w, idle = frame[row_at] }
+        sweep_backdrop(self, frame, os.clock())
+      end
+    end
     if row and col then return frame, card.y + row, card.x + col end
     return frame
   end
@@ -1313,7 +1488,7 @@ function ui.palette_items(app)
     add { label = ui.details_hint[2], key = ui.details_hint[1], action = "details", section = "Current view",
       icon = app.icons ~= false and "" or nil }
   end
-  if app.on_refresh and not app.source then
+  if (app.on_refresh or app.observers) and not app.source then
     local key = app:binding("\18") == "refresh" and "Ctrl+R" or nil
     add { label = "Refresh", key = key, action = "refresh", section = "Current view" }
   end
@@ -1473,7 +1648,7 @@ function app:prompt(opts)
     end
     return rows
   end, { hidden = true })
-  local work = opts.run and ui.operation{ on_invalid = invalid }
+  local work = opts.run and ui.operation{ on_invalid = invalid, invalidates = opts.invalidates }
   local function submit()
     if field.disabled then return end
     problem = nil

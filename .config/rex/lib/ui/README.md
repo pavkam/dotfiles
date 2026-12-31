@@ -66,9 +66,92 @@ screen:run()
 - For a slow read, use `self:read_async(argv, options, done, foreground)` with `foreground = true` to animate the divider. Navigation stays live. A new read supersedes the previous one on this page. Closing the page cancels it. The application calls `done(result, err)` on completion. Return true to redraw. Use this only for replaceable reads, since cancelling a process cannot undo a write.
 - Use `self:effect(key, function(exec) ... end)` for a chain of related reads and `self:read_named(key, argv, options, done)` for one command. A new request replaces only that key. Use `self:cancel_named(key)` when the result is no longer relevant. Keep edits, saves and transfers on their ordered operation paths.
 - Keep existing content visible when refreshing the same tab. A first read can leave the content area blank. Plugins that manage concurrent requests can set `busy = function() return pending end` on the app to drive the same divider for active work.
-- For quiet polling, omit `foreground` and skip a scheduled poll while `self.pending_read` is set. Returning true from `done` pulses the divider. A synchronous change detector can call `self:pulse()` when it sees new data.
+- For quiet polling, omit `foreground` and skip a scheduled poll while `self.pending_read` is set. The divider moves once the read has taken 0.15 s. Returning true from `done` pulses it. A synchronous change detector can call `self:pulse()` when it sees new data.
+
+### Queries
+
+Data that a component binds to comes from a query: a keyed value with one fetch, one cached answer and any number of readers. The code is in [query.lua](query.lua). Draw what you know at once and let the answer update it.
+
+```lua
+local function agent_line(host, id, name)
+  local q = ui.query{
+    key = { "agents", host }, stale = 60, every = 60,
+    select = function(all) return all[id] or false end,
+    fetch = function(exec)
+      local result, err = exec({ "mesh", "inspect", host }, { timeout = 8 })
+      if not result or not result.ok then return nil, err or result.stderr end
+      return parse(result.stdout)
+    end,
+  }
+  return q.data and q.data.icon .. " " .. name or name
+end
+```
+
+- Call `ui.query(def)` anywhere inside a frame: `draw`, a cell or row renderer, a label's `text` function, `before_frame`. It never runs a command. The fetch starts after the paint, and the page redraws when the data changes.
+- The page observes the query for as long as each frame asks for it. When nothing asks any more, a running fetch is cancelled and the answer stays cached. A renderer that keeps its own lines must still ask on every draw. Outside a frame the call returns what is cached and observes nothing.
+- A page model uses `page:observe(name, def, on_change)`. It lasts until the page closes, `page:unobserve(name)` or a new def under that name. `on_change(data, result)` runs when the data or the error changed. `page:observed(name)` returns the current result. An empty list shows its loading line until the first answer.
+
+| Result | Meaning |
+|---|---|
+| `data` | The last good value, kept through refreshes and errors. `false` is a value, `nil` means none yet |
+| `error` | The last failure as text, cleared by the next success |
+| `status` | `"loading"` (no data, no error), `"ready"` or `"failed"` (there may still be data) |
+| `fetching`, `stale` | A fetch is scheduled or running; the data is outdated, by age, a change or a failed refresh. A component that reads one is redrawn when a fetch starts or ends |
+| `updated` | `os.time()` of the last success |
+| `placeholder`, `previous` | The data is a stand-in |
+
+| Definition | Meaning |
+|---|---|
+| `key` | A string, or a list of strings, numbers, booleans and lists. Include everything that changes the answer, such as the host |
+| `fetch(exec, context)` | Returns the data, or nil and an error. `exec` suspends as in an effect. A thrown error or a bare nil is a failure. `context` has `key`, `host` and the present `data` |
+| `stale` | Seconds an answer counts as fresh (0). A stale one is shown and read again when a component mounts |
+| `every` | Refresh interval, with `idle_every`, `hidden_every` and `idle_after` as in [Auto-refresh](#auto-refresh). Failures double it, up to five minutes |
+| `keep` | Seconds an answer nobody observes stays cached (300) |
+| `retry` | Extra attempts before a failure shows, after 1 s, 2 s, 4 s … (0) |
+| `enabled = false` | Show the cache, never fetch |
+| `select(data)` | The part this reader needs. Prefer one batched key for many rows |
+| `placeholder` | Shown until the first answer, never cached |
+| `previous = true` | `observe` only: keep the old key's data until the new key answers |
+
+Readers of one key share one fetch, and at most six fetches run together. A replaced or cancelled fetch never publishes. Only the visible page refreshes on its interval. A covered page or another tab catches up when it is shown. **Ctrl+R** reads everything the page observes again, together with `on_refresh`.
+
+`ui.queries(page.host)` is the cache. `:get(key)` reads it, `:set(key, value)` stores a value known to be right, such as the reply to a save, and takes a function of the old value too. `:invalidate({ "tasks" })` marks `{ "tasks", 12 }` and every other key that starts so as outdated. Open pages read those again at once, also when an older read is still running. The cache belongs to one viewer process. Other Rex panes have their own.
+
+### Mutations
+
+A write that needs no progress dialog is a mutation. For a dialog with progress, see [Keep work in the dialog](#keep-work-in-the-dialog).
+
+```lua
+local save = page:mutation{
+  scope = "tasks",
+  run = function(exec, input) return write_task(exec, input) end, -- an answer, or nil and an error
+  invalidates = { { "tasks" } },                                 -- or function(data, input)
+  on_success = function(data, input) page:notify("Saved", "success") end,
+}
+save:run{ id = 12, title = "New title" }
+```
+
+- `run` has to answer. `false` counts, a bare nil is a failure, as for a fetch.
+- Writes with the same `scope` run one at a time in the order they were requested. Without a scope, each mutation has its own order.
+- A write is never repeated and never cancelled by navigation, a refresh or a closed page. `save.pending`, `save.error` and `save.data` describe the latest state.
+- `invalidates` applies after a failure as well, since part of the write may have happened.
+- Without `on_error` the visible page shows the error as a notice, even when the page that asked is gone.
+- There are no optimistic values. Show `save.pending`, and `:set` the reply in `on_success` when a new read would take long.
+- A command without a `timeout` gets 60 s, in a query too, so a hung write can't hold a closing viewer.
+- A viewer that is closed during a write keeps drawing "Saving…" and closes when the write ends. If it fails, the viewer stays open with the error.
+
+### Work and the divider
+
+`page:work()` lists everything under way on the page and on the pages and dialogs above and below it: queries, mutations, reads, effects, operations, source searches and `busy`. The divider moves while there is any. When a dialog has no divider, the one on the page behind it moves. Next to a notice, only the spinner at the right end shows.
+
+- First loads, refreshes and writes show at once. A scheduled poll or a quiet `read_async` shows after 0.15 s, and pulses the divider when it brings a change.
+- A long poll or a subscription that only waits for news is not work. Set `page.pending_read.waiting = true` after `read_async`.
+- For a sampler of your own, set `busy = function() return sampler.readers end`.
+- In tests, `page:poll_work(now)` runs one pass with your clock, and a fake `host` has a cache of its own. See [ui_query.lua](../../tests/ui_query.lua).
 
 ### Component effects
+
+Use a query for data. An effect suits a read that belongs to one widget and is worth no cache.
 
 Keep rendering local. Supply a widget with data, an optional dependency and a read that publishes the next value. The toolkit schedules the first read after drawing and cancels pending work when the dependency changes, the component is hidden or disabled, or its page closes. A repaint with the same dependency keeps the current read. This also applies inside cards.
 
@@ -123,7 +206,7 @@ The Motion tab in [demo.lua](demo.lua) shows each easing, the spinners, a spring
 - `ui.loader{ label = "Loading…" }` is the body for a first read: one still, muted line. Nothing in the content area moves; the divider spinner already says work is under way. Swap it for the real view when the data arrives.
 - To show loading only in the footer, use `ui.loader{ label = "" }` or set `loading_label = ""` on a list or table. Tables keep their column headings.
 - A list, table or tree with no rows draws the same line under its real headings while its page's foreground read runs (`read_async(..., true)` sets `app.loading`), or while `view.loading` is true. Content replaces it in place.
-- While a page is busy (`busy`, `loading`, `refreshing` or a pending source read), the divider shows a spinner at its right end; the sweep crosses the whole divider with an eased six-cell head.
+- While there is [work](#work-and-the-divider), the divider shows a spinner at its right end; the sweep crosses the whole divider with an eased six-cell head.
 - Reduced motion holds the spinner on a fixed glyph. `ui.loading_line(w, label)` draws the placeholder line for custom views.
 
 ### Navigation motion
@@ -170,7 +253,8 @@ Every plugin view should get these from the toolkit rather than its own code:
 
 - **First load:** `ui.loader{}` or an empty view while the page's foreground read runs. "Loading…" shows only on a view's first read; refreshes keep what was on screen.
 - **Live lists and tables:** `highlight_changes = true` or a signature of the fields the row displays, so new and changed rows glow once. Key rows by string IDs (`id_of`).
-- **Polling:** `auto_refresh = { every = … }` instead of counting seconds in `on_tick`. Return true from `run` only when data changed, and let a `read_async` `done` do the redraw. Use `on_tick` only for clock-driven text such as "5m ago".
+- **Data:** `ui.query` or `page:observe` for what a view shows, `page:mutation` for writes.
+- **Polling:** `every` on a query, or `auto_refresh = { every = … }` instead of counting seconds in `on_tick`. Return true from `run` only when data changed, and let a `read_async` `done` do the redraw. Use `on_tick` only for clock-driven text such as "5m ago".
 - **Background reads:** `read_async`, never a blocking `rex.exec` in a key handler or tick. The divider spins while one runs.
 - **Counts and meters:** `ui.progress`, `ui.meter`, `ui.gauge` and `ui.rolling` for numbers that move. Show "Scanning…" or "Loading…" instead of a zero before the first result.
 - **Actions:** every key that does something answers with `app:notify` (success, error with the recovery key, or progress).
@@ -432,6 +516,12 @@ operation to the body before the buttons, reserve `work:rows()` rows and
 route keys through `work:handle(key)` while visible. Start with
 `work:start(owner, page, cancel, primary, input, run)`. Pass nil for a
 read-only review without an editor.
+
+Set `invalidates` on a prompt, `ui.item_prompt`, `ui.transfer_dialog` or
+`ui.operation` to the query keys the work changes, or to a function that
+returns them. They are read again after success, failure and cancellation.
+An operation keeps going while another page covers its dialog, and closes the
+dialog only once it is on top again.
 
 The operation and Tasks share `ui.activity_feed{ heading = fn, render = fn }`.
 Supply `heading(self, width)` and `render(event, width)` returning styled

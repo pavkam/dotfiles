@@ -174,6 +174,12 @@ function ui.spinner(kind, interval)
   }
 end
 
+-- Show a spinner where ui.divider has it, on a row that carries a message.
+function ui.mark_line(line, columns, glyph)
+  if columns < 9 then return line end
+  return ui.splice(line, columns - 2, columns - 1, " " .. ui.paint(ui.theme.accent, glyph))
+end
+
 -- Replace the cells first..last of a styled line with text, keeping the styles
 -- on either side. For overlays that draw over part of a rendered row.
 function ui.splice(line, first, last, text)

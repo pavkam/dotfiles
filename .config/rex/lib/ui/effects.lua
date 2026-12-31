@@ -29,7 +29,11 @@ local function resume(owner, key, task, ...)
   if key == "refresh" then owner.refreshing = true end
   local ok, job = coroutine.resume(task.thread, ...)
   owner.effect_exec, owner.refreshing = outer, refreshing
-  if not ok then error(job, 0) end
+  if not ok then
+    if not task.on_error then error(job, 0) end
+    task.on_error(job)
+    return false
+  end
   if coroutine.status(task.thread) == "dead" then return job ~= false end
   task.job = assert(job, "An effect must yield a job")
   owner.readers = owner.readers or {}
@@ -47,7 +51,7 @@ function effects:effect(key, run, opts)
     if not job then return nil, err end
     return coroutine.yield(job)
   end
-  local task = { run = function() return run(execute) end, execute = execute }
+  local task = { run = function() return run(execute) end, execute = execute, on_error = opts and opts.on_error }
   -- Rex cancels a coroutine's context on return. Create nested effects from
   -- the main loop, so their continuations can outlive the triggering read.
   local thread, main = coroutine.running()
@@ -104,6 +108,23 @@ function effects:poll_named(now)
     end
   end
   return changed
+end
+
+-- Run one effect to its end, waiting for each of its commands.
+function effects:finish_named(key)
+  while self.readers and self.readers[key] do
+    local task = self.readers[key]
+    self.readers[key] = nil
+    if not next(self.readers) then self.readers = nil end
+    if task.due then
+      task.due = nil
+      resume(self, key, task)
+    else
+      local job = task.job
+      task.job = nil
+      resume(self, key, task, job:wait())
+    end
+  end
 end
 
 -- Widgets declare an effect and an optional dependency. Run after paint,

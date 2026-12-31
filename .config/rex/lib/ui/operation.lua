@@ -136,8 +136,10 @@ function ui.operation(opts)
     coroutine.yield()
     return job:wait()
   end
-  function work:poll(now)
+  -- covered: another page is on top, so finish but leave closing for later.
+  function work:poll(now, covered)
     if self.until_time then
+      if covered then return false end
       if now >= self.until_time then self.owner:pop() end
       return true
     end
@@ -152,6 +154,10 @@ function ui.operation(opts)
     local page, cancel, old = self.page, self.cancel_button, self.original
     page.operation = nil
     self.thread = nil
+    -- Also after a failure or a cancellation, which can leave part of the work done.
+    for _, prefix in ipairs(ui.resolve_invalidates(opts.invalidates, summary, errors)) do
+      ui.queries(self.owner.host):invalidate(prefix)
+    end
     cancel.disabled, cancel.on_press, cancel.label, cancel.width = false, old.press, old.label, old.width
     if not ok then errors, summary = { tostring(summary) }, "Operation failed" end
     if not summary then
@@ -170,7 +176,7 @@ function ui.operation(opts)
       self.errors.focusable = false
     else
       self.owner:notify(summary, self.cancelled and "info" or "success")
-      if self.async then
+      if self.async or covered then
         self.until_time, page.operation = now + ui.motion.slow + 0.15, self
       else self.owner:pop() end
     end
@@ -193,7 +199,7 @@ end
 -- The same items stay in view from selection through completion. The source
 -- list follows the running item while the field's matches give way to progress.
 function ui.item_prompt(owner, opts)
-  local work = ui.operation{ track_items = true }
+  local work = ui.operation{ track_items = true, invalidates = opts.invalidates }
   local count = #opts.items
   local page, form, primary
   local cancel = ui.button{ label = "&Cancel", width = 10, style = "muted", on_press = function() owner:pop() end }
@@ -343,7 +349,7 @@ function ui.transfer_dialog(owner, opts)
     source_detail = opts.source_detail, label = "Destination", detail = opts.detail,
     value = opts.value, read_only = opts.read_only, placeholder = "Path or ssh://host/path",
     inspect = opts.inspect and function(list, item) opts.inspect(list, item.data, item.id) end,
-    complete = opts.complete, run = opts.run,
+    complete = opts.complete, run = opts.run, invalidates = opts.invalidates,
     min_width = opts.min_width or 50, min_height = opts.min_height or 30,
     max_width = opts.max_width or 100, max_height = opts.max_height or 70,
   })

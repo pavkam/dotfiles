@@ -44,6 +44,7 @@ local function ready(page)
   local focus = page.focus
   if page.closed or #page.pages > 0 or page.source or page.filter_prompt or page.operation
     or page.grab or page.search_drag then return false end
+  if ui.saving(page) then return false end
   if focus and (focus.cell_editor or (type(focus.selection) == "function" and focus:selection())) then return false end
   if focus and focus.marked and next(focus.marked) then return false end
   if page.can_reload then return page:can_reload() end
