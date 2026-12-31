@@ -168,7 +168,7 @@ local function git_argv(exec, path, ...)
   return ssh_host and assert(fs.command(location(path), argv, nil, exec)) or argv
 end
 
--- One Git read as a function(exec), for page:read_async.
+-- One Git read as a function(exec), for a query or a search.
 local function git_read(timeout, path, ...)
   local args, count = { ... }, select("#", ...)
   return function(exec)
@@ -294,11 +294,6 @@ local function notice(text, kind)
   local page = manager and active == "files" and manager or app
   if page and page.notify then page:notify(text, kind or "error") else early = { text, kind or "error" } end
 end
-local function read(exec, ...)
-  local result, err = run_git(exec, repo.root, ...)
-  if not result then notice(err or "Cannot read Git data") end
-  return result
-end
 
 -- What Git says about a folder: its repository, the files that changed and the
 -- provider of its remote. Each is a query, so moving, refreshing and drawing never
@@ -396,6 +391,20 @@ local function provider_query(root, head)
     end }
 end
 
+-- The same for a pane that does not know the branch yet.
+local function head_provider_query(root)
+  return { key = { "files", "provider of HEAD", ssh_host or false, root }, stale = 300, retry = 0, pulse = false,
+    fetch = function(exec)
+      local head, err, code = ask_git(exec, root, "symbolic-ref", "--quiet", "--short", "HEAD")
+      -- Only exit code 1 says that HEAD is no branch.
+      if head == nil or not head and code ~= 1 then return nil, err or "Git cannot read HEAD" end
+      head = head and head:gsub("\n$", "") or ""
+      local project, problem = new_host():detect(root, head, exec)
+      if project == nil then return nil, problem end
+      return { project = project, head = head }
+    end }
+end
+
 local switch, update_tabs, tabs_index, refs_moved
 local opening -- a pane that starts on the Git Log waits for its repository
 local function facts_pages() return manager and { manager, app } or { app } end
@@ -405,11 +414,13 @@ local function show_status(marks, result)
   if result.error then notice(result.error) end
 end
 
+local function same_project(a, c)
+  return a == c or a and c and a.host == c.host and a.path == c.path and a.remote == c.remote
+end
+
 local function show_provider(project)
   if project == nil or not repo then return end
-  local old = hosted and hosted.project or false
-  if hosted and (project == old or project and old and project.host == old.host
-      and project.path == old.path and project.remote == old.remote) then
+  if hosted and same_project(project, hosted.project or false) then
     hosted.head = repo.head
     return
   end
@@ -1149,8 +1160,20 @@ end
 if rex.args.log_ref then
   repo = { root = assert(rex.args.path) }
   local view = new_log_view(rex.args.log_ref, rex.args.log_label)
+  local lookup -- why nobody knows yet whose repository this is
+  local function show_provider_of_log(answer, result)
+    lookup = not answer and result.error or nil
+    if result.error then notice("Provider unavailable · " .. result.error, "warning") end
+    if not answer then return end
+    hosted.head = answer.head
+    if same_project(answer.project, hosted.project or false) then return end
+    hosted:cancel()
+    hosted.project = answer.project or nil
+    hosted:activity()
+  end
   local heading = ui.status{ icons = icons, segments = function()
-    return { { text = "Git Log", icon = "" }, { text = refs_label(view), tail = true } }
+    return { { text = "Git Log", icon = "" }, { text = refs_label(view), tail = true },
+      lookup and { text = "Provider unavailable" } or nil }
   end }
   app = ui.app{
     compact_max = compact_max, navigation_hints = false,
@@ -1159,7 +1182,7 @@ if rex.args.log_ref then
     search = view, counter = false,
     on_layout = function(self, w, h) layout_summary(self, "log", view, w, h - 1) end,
     on_details = function(_, item) if not item.more then view:on_open(item) end end,
-    on_tick = expire_notice,
+    on_tick = expire_notice, on_refresh = function() if hosted then hosted:retry() end end,
     hints = function()
       local item = view:current()
       local list = { { "↵", item and item.more and "100 older" or "Open", "success", action = "open" }, ui.move_hint,
@@ -1178,6 +1201,7 @@ if rex.args.log_ref then
     on_key = function(_, key)
       if key == "more" then more(view)
       elseif key == "web" and hosted and hosted.project then open_related(activity_for("log", view:current()))
+      elseif key == "web" and lookup then notice("Provider unavailable · " .. lookup, "warning")
       elseif key == "yank" then
         local item = view:current()
         if item and not item.more then copy(item.id) end
@@ -1186,13 +1210,7 @@ if rex.args.log_ref then
     end,
   }
   hosted = new_host()
-  if hosted then
-    app:effect("provider", function(exec)
-      local head = run_git(exec, repo.root, "symbolic-ref", "--quiet", "--short", "HEAD") or ""
-      hosted:detect(repo.root, head:gsub("\n$", ""), exec)
-      hosted:activity()
-    end, { quiet = true })
-  end
+  if hosted then app:observe("files.provider", head_provider_query(repo.root), show_provider_of_log) end
   observe_refs(view)
   return app:run{ id = "git-log-view", app = "rex-git-log" }
 end
