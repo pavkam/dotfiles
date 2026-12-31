@@ -112,7 +112,7 @@ end
 
 local kinds = { file = "File", directory = "Directory", link = "Symbolic link", other = "Special file" }
 
-local function properties(ui, loc, address, entry, icons, worktree_fields)
+local function properties(ui, loc, address, entry, icons, worktree_fields, files, files_style)
   local function icon(nerd, fallback) return icons == false and fallback or nerd end
   local function identity(glyph, label, name, kind, id)
     local number = kind .. " " .. id
@@ -133,10 +133,8 @@ local function properties(ui, loc, address, entry, icons, worktree_fields)
   if entry.target then
     location[#location + 1] = { icon = icon("", "↗"), label = "Target", value = entry.target, style = "accent" }
   end
-  local files
-  if entry.kind == "directory" then
-    files = { icon = icon("", "▤"), label = "Files", value = "Counting…", style = "muted" }
-    location[#location + 1] = files
+  if files then
+    location[#location + 1] = { icon = icon("", "▤"), label = "Files", value = files, style = files_style }
   end
   for _, field in ipairs(worktree_fields or {}) do location[#location + 1] = field end
   local dates = {}
@@ -160,85 +158,76 @@ local function properties(ui, loc, address, entry, icons, worktree_fields)
         identity(icon("", "≡"), "Group", entry.group, "GID", entry.gid),
       } },
     },
-  }, files
+  }
 end
 
+-- The number of files of a folder, as a field: what the count says now, and
+-- after a new one has begun or failed, what the last one found.
+local function counted(count)
+  local found = count and count.data
+  local total = found and found.complete and tostring(found.total)
+  if not count or count.fetching or not found and not count.error then
+    return "Counting…" .. (total and " · " .. total .. " before" or ""), "muted"
+  end
+  if count.error then
+    return (total and total .. " · Not up to date" or "Unavailable") .. " · " .. count.error, "warning"
+  end
+  if total then return total, "text" end
+  return "Incomplete" .. (found.total > 0 and " · " .. found.total .. " found" or ""), "warning"
+end
+
+-- Properties, or the start of the content. Both are read again only when asked
+-- for: a file is read over SSH perhaps, and a count can walk a large tree. No
+-- answer outlives the page that shows it.
 function M.detail(ui, fs, args)
   local loc = args.location or assert(fs.parse(args.address))
   local info, address = args.file_detail == "info", fs.format(loc)
   local reader = ui.rich_text{ word_wrap = true, paragraphs = { "Loading…" } }
   -- Says why the text below is old, after a read that failed.
   local stale = ui.status{ hidden = true }
-  local function outdated(err)
-    stale.hidden, stale.left = not err, { { "⚠ Not up to date · " .. (err or ""), "warning" } }
-  end
   local body = ui.column{ stale, reader }
   if not info then
     table.insert(body, 1, ui.status{ segments = { { text = "Preview" }, { text = address, tail = true } } })
   end
-  local current, known, shown
-  local function refresh_info(page)
-    page:cancel_read()
-    if current and current.warning and current.warning == page.notice then page:notify(nil) end
-    local request = {}
-    current = request
-    return fs.info(loc, page, function(entry, err)
-      if page.closed or current ~= request then return false end
-      if entry then
-        request.rows, request.files = properties(ui, loc, address, entry, args.icons, args.worktree_fields)
-        if known and known.count and request.files then
-          request.files.value = "Counting… · " .. known.count .. " before"
-        end
-        known = request
-        outdated()
-      elseif known then
-        -- The refresh stopped a count that was still running.
-        if known.files and not known.counted then
-          known.started, known.files.value, known.files.style = true, "Not counted", "muted"
-        end
-        current = known
-        outdated(err or "File unavailable")
-      else
-        request.rows = ui.detail_document{
-          title = "Cannot read properties", byline = address, fields = args.worktree_fields, sections = {
-            { paragraphs = { { { err or "File unavailable", "warning" } } } },
-          },
-        }
-      end
-      reader:set_content(current.rows, true)
-      return true
-    end)
+  local function query(name, fetch)
+    return { key = { "files", name, loc.host or "", loc.path }, stale = math.huge, keep = 0, fetch = fetch,
+      recover = function() end }
   end
-  local function show_count(page)
-    -- Let a drag or a text selection finish before changing buffer offsets.
-    if not current or not current.ready or page.grab or reader:selection() then return false end
-    current.ready = nil
-    reader:set_content(current.rows, true)
-    return true
+  local file_query = info and query("properties", function(exec) return fs.info(loc, exec) end)
+    or query("preview", function(exec) return preview(ui, fs, loc, exec) end)
+  local count_query = query("count", function(exec) return fs.count_files(loc, exec) end)
+
+  local function content(file, files, style)
+    if file.data == nil then
+      local problem = { file.error or "File unavailable", "warning" }
+      if not info then return { { problem } } end
+      return ui.detail_document{ title = "Cannot read properties", byline = address, fields = args.worktree_fields,
+        sections = { { paragraphs = { { problem } } } } }
+    end
+    if info then return properties(ui, loc, address, file.data, args.icons, args.worktree_fields, files, style) end
+    local rows = {}
+    for line in (file.data .. "\n"):gmatch("(.-)\n") do
+      rows[#rows + 1] = ui.display(line:gsub("\r$", ""):gsub("\t", "    "))
+    end
+    return rows
   end
-  local function start_count(page)
-    -- Paint the metadata and placeholder before starting the recursive read.
-    local request = current
-    if not request or not request.files or request.started or page.closed then return end
-    request.started = true
-    fs.count_files(loc, page, function(result, err)
-      if page.closed or current ~= request then return false end
-      local field = request.files
-      if not result then
-        field.value, field.style = "Unavailable", "warning"
-        if err then request.warning = page:notify(err, "warning") end
-      elseif not result.complete then
-        field.value, field.style = "Incomplete", "warning"
-        if result.total > 0 then field.value = field.value .. " · " .. result.total .. " found" end
-      else
-        field.value, field.style = tostring(result.total), "text"
-        request.count = result.total
-      end
-      request.ready, request.counted = true, true
-      if show_count(page) then page.needs_frame = true end
-      return true
-    end)
+
+  -- What the reader has now. A new count waits for the end of a drag or a text
+  -- selection, since it moves the text below it.
+  local shown = {}
+  local function show(page)
+    local file = page:observed("file")
+    stale.hidden = file.data == nil or not file.error
+    stale.left = { { "⚠ Not up to date · " .. (file.error or ""), "warning" } }
+    if file.data == nil and not file.error or page.grab then return end
+    local problem, files, style = file.data == nil and file.error or nil, nil, nil
+    if info and file.data and file.data.kind == "directory" then files, style = counted(page:observed("count")) end
+    local same_file = shown.data == file.data and shown.problem == problem
+    if same_file and (shown.files == files and shown.style == style or reader:selection()) then return end
+    shown = { data = file.data, problem = problem, files = files, style = style }
+    reader:set_content(content(file, files, style), true)
   end
+
   local app = ui.app{
     compact_max = 50, navigation_hints = false, icons = args.icons,
     body = body, focus = reader, copy_label = "Copy path",
@@ -246,25 +235,17 @@ function M.detail(ui, fs, args)
     counter = function(self) return reader:counter(self.width) end,
     shortcuts = ui.reader_shortcuts{ title = info and "File properties" or "File preview",
       { "Ctrl+R", info and "Refresh properties" or "Read the file again" } },
-    on_paint = info and start_count, on_tick = info and show_count,
-    on_refresh = function(self, _, exec)
-      if info then return refresh_info(self) end
-      local value, err = preview(ui, fs, loc, exec)
-      outdated(not value and shown and (err or "Cannot read file") or nil)
-      if not value and shown then return true end
-      shown = value ~= nil
-      local rows = {}
-      if value then
-        for line in (value .. "\n"):gmatch("(.-)\n") do
-          rows[#rows + 1] = ui.display(line:gsub("\r$", ""):gsub("\t", "    "))
-        end
-      else
-        rows[1] = { { err or "Cannot read file", "warning" } }
-      end
-      reader:set_content(rows, true)
-    end,
+    before_frame = show,
+    -- The metadata is on screen before the walk through the folder begins.
+    on_paint = info and function(self)
+      local file = self:observed("file")
+      if file.data and file.data.kind == "directory" then self:observe("count", count_query)
+      else self:unobserve("count") end
+    end or nil,
+    -- A walk that began before the refresh may have missed what is new.
+    on_refresh = info and function(self) ui.queries(self.host):invalidate(count_query.key) end or nil,
   }
-  app:refresh("initial")
+  app:observe("file", file_query)
   return app:run{ id = "file-detail", app = "rex-file-detail" }
 end
 

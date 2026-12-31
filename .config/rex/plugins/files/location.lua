@@ -348,23 +348,16 @@ function fs.identify(locs, exec)
   return found
 end
 
-function fs.info(loc, page, done)
-  local args = { "info", loc.path, "--details" }
-  local opts = { timeout = loc.host and 8 or 30 }
-  local function read(exec) return decode_info(fs.backend_run(loc, args, opts, exec)) end
-  if not page then return read() end
-  return page:read_async(read, nil, done, true)
+function fs.info(loc, exec)
+  return decode_info(fs.backend_run(loc, { "info", loc.path, "--details" }, { timeout = loc.host and 8 or 30 }, exec))
 end
 
-function fs.count_files(loc, page, done)
-  return page:read_async(function(exec)
-    return fs.backend_run(loc, { "count", loc.path }, { timeout = 3600 }, exec)
-  end, nil, function(raw, problem)
-    if not raw then return done(nil, problem) end
-    local total, status = raw:match("^(%d+) (%a+)\n$")
-    if status ~= "complete" and status ~= "incomplete" then return done(nil, "Invalid file count") end
-    return done({ total = tonumber(total), complete = status == "complete" })
-  end, true)
+function fs.count_files(loc, exec)
+  local raw, problem = fs.backend_run(loc, { "count", loc.path }, { timeout = 3600 }, exec)
+  if not raw then return nil, problem end
+  local total, status = raw:match("^(%d+) (%a+)\n$")
+  if status ~= "complete" and status ~= "incomplete" then return nil, "Invalid file count" end
+  return { total = tonumber(total), complete = status == "complete" }
 end
 
 return fs

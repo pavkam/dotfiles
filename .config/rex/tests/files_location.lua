@@ -80,13 +80,13 @@ local function check_async(loc)
   end }
   local app = ui.app{ body = view, search = view }
   local count
-  fs.count_files(loc, app, function(result, err)
-    count = assert(result, err)
-    return true
-  end)
+  app:effect("count", function(exec) count = assert(fs.count_files(loc, exec)) end)
   eq(count, nil)
-  assert(app.pending_read.job:wait(30))
-  assert(app:poll_read())
+  for _ = 1, 600 do
+    app:poll_work()
+    if count then break end
+    rex.exec({ "sleep", "0.05" })
+  end
   eq(count.total, 1031) -- Includes both hidden trees, skips links, loops and the FIFO.
   eq(count.complete, true)
   app:handle("text", "/")
