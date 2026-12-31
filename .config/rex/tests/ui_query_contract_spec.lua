@@ -752,4 +752,51 @@ describe("Shared data", function()
     reply(jobs[1], "row")
     assert.is_nil(mark())
   end)
+
+  describe("a key", function()
+    local function taken(key) return (pcall(function() return ui.queries(host):entry(key) end)) end
+
+    it("has no gaps, names or other values, at any depth", function()
+      -- Lua gives the first one a length of 3, and it has three values.
+      local gap, late = { "tasks", nil, "ssh", scope = "bad" }, { "tasks" }
+      late[3] = "ssh"
+      for _, bad in ipairs({ gap, late, { "tasks", scope = "bad" }, { [0] = "tasks", "ssh" }, { [1.5] = "tasks" },
+        { "tasks", print }, {} }) do
+        assert.is_false(taken(bad))
+        if next(bad) then assert.is_false(taken({ "outer", { "inner", bad } })) end
+      end
+      for _, good in ipairs({ "tasks", 1, false, { false }, { "tasks", false, { "ssh", { true, 1.5 } }, {} } }) do
+        assert.is_true(taken(good))
+      end
+    end)
+
+    it("never outdates or replaces another answer when it is malformed", function()
+      local cache, bad = ui.queries(host), { "tasks", nil, "ssh", scope = "bad" }
+      cache:set({ "tasks" }, "kept")
+      cache:set({ "tasks", 1 }, "too")
+      assert.is_false((pcall(cache.invalidate, cache, bad)))
+      assert.is_false((pcall(cache.set, cache, bad, "wrong")))
+      assert.is_false((pcall(cache.get, cache, bad)))
+      assert.equal("kept", cache:get({ "tasks" }))
+      assert.is_nil(cache:entry({ "tasks" }).invalid)
+      assert.is_nil(cache:entry({ "tasks", 1 }).invalid)
+    end)
+
+    it("tells numbers apart as Lua does", function()
+      local cache = ui.queries(host)
+      local large = 9007199254740992
+      for i = 0, 3 do cache:set({ "id", large + i }, i) end
+      for i = 0, 3 do
+        -- Without integers, two of these are the same number.
+        local expected = i
+        for j = i + 1, 3 do if large + j == large + i then expected = j end end
+        assert.equal(expected, cache:get({ "id", large + i }))
+      end
+      cache:set({ "id", 2 ^ 60 }, "power")
+      assert.equal("power", cache:get({ "id", 1152921504606846976 }))
+      cache:set({ "id", 1 }, "one")
+      assert.equal("one", cache:get({ "id", 1.0 }))
+      assert.is_nil(cache:get({ "id", "1" }))
+    end)
+  end)
 end)

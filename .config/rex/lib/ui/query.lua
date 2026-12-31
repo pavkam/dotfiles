@@ -17,27 +17,38 @@ local defaults = ui.query_defaults
 -- Keys ------------------------------------------------------------------------
 
 -- Tag and measure every part, so { "a", 1 } never meets { "a", "1" } or { "a1" }.
+local encode_list
 local function encode(value, depth)
   local kind = type(value)
   if kind == "string" then return "s" .. #value .. ":" .. value end
-  if kind == "number" then return ("n%.17g;"):format(value) end
+  if kind == "number" then
+    -- Where Lua has integers, a large one has more digits than a float.
+    local to_integer = rawget(math, "tointeger")
+    local whole = to_integer and to_integer(value)
+    return whole and ("n%d;"):format(whole) or ("n%.17g;"):format(value)
+  end
   if kind == "boolean" then return value and "t" or "f" end
   assert(kind == "table" and depth < 8, "A query key holds strings, numbers, booleans and lists")
+  return "{" .. table.concat(encode_list(value, depth + 1)) .. "}"
+end
+
+-- With as many keys as there are, 1 to count leaves no room for a gap or a name.
+-- The length operator may count across a gap.
+function encode_list(list, depth)
   local parts, count = {}, 0
-  for _ in pairs(value) do count = count + 1 end
-  assert(count == #value, "A query key list has no gaps or names")
-  for i, part in ipairs(value) do parts[i] = encode(part, depth + 1) end
-  return "{" .. table.concat(parts) .. "}"
+  for _ in pairs(list) do count = count + 1 end
+  for i = 1, count do
+    assert(list[i] ~= nil, "A query key list has no gaps or names")
+    parts[i] = encode(list[i], depth)
+  end
+  return parts
 end
 
 local function key_parts(key)
   assert(key ~= nil, "A query needs a key")
   if type(key) ~= "table" then key = { key } end
-  local parts, count = {}, 0
-  for _ in pairs(key) do count = count + 1 end
-  assert(count == #key and count > 0, "A query key list has no gaps or names")
-  for i, part in ipairs(key) do parts[i] = encode(part, 1) end
-  return parts
+  assert(next(key) ~= nil, "A query needs a key")
+  return encode_list(key, 1)
 end
 
 local function matches(entry, prefix)
