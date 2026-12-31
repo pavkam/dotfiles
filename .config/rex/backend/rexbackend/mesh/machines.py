@@ -129,6 +129,17 @@ class Machines:
     async def get(self, host):
         return self.current(host) or await asyncio.shield(self.tasks[host])
 
+    def display(self, host):
+        """Keep the selected row while a fresh sample is in flight. Only the pane may use an expired sample."""
+        row = self.current(host, fetch=host == self.directory.host)
+        if row is not None:
+            return row
+        if host in self.cache:
+            return self.cache[host][1]
+        if host in self.directory.traffic.earlier:
+            return {"error": "Update Mesh on this host.", "spawn": False}
+        return {"error": "Checking capacity…"}
+
     async def listing(self, project=None):
         net = self.directory.network
         targets = self.targets()

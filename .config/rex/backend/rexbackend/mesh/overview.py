@@ -70,7 +70,7 @@ class Traffic:
         # Share the latest local sample with the viewer over its existing request.
         machine = self.directory.machines.current(self.directory.host)
         return {"node": store.node(), "rows": rows, "more": len(rows) == PAGE,
-                **({"machine": machine} if machine is not None else {})}
+                "machine": machine}
 
     def refresh(self):
         for rows in self.rows.values():
@@ -85,7 +85,10 @@ class Traffic:
             for _ in range(PAGES):
                 node, after = self.seen.get(host, ("", 0))
                 reply = await self.directory.network.call(host, {"op": "traffic", "node": node, "after": after})
-                if "machine" in reply:
+                if "machine" not in reply:
+                    self.directory.machines.cache[host] = (time.monotonic(),
+                                                           {"error": "Update Mesh on this host.", "spawn": False})
+                elif reply["machine"] is not None:
                     with contextlib.suppress(MeshError, KeyError, TypeError, ValueError, OverflowError):
                         self.directory.machines.remember(host, reply["machine"])
                 if reply["node"] != node:
@@ -209,9 +212,7 @@ def overview(directory):
     nodes += [{"host": peer, "path": [], "error": network.errors.get(peer, ""), "agents": []}
               for peer in network.diallers if network.learned.get(peer, peer) not in network.table]
     for node in nodes:
-        machine = directory.machines.current(node["host"], fetch=node["host"] == directory.host)
-        if machine is not None:
-            node["machine"] = machine
+        node["machine"] = directory.machines.display(node["host"])
         node["messages"] = by_host.get(node["host"], 0)
         # It runs a release that keeps its messages to itself.
         node["earlier"] = node["host"] in directory.traffic.earlier

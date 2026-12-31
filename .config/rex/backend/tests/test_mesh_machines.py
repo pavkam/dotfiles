@@ -62,6 +62,16 @@ class Machine(unittest.TestCase):
 
 
 class Inventory(Case):
+    async def test_pane_keeps_its_selection_during_a_capacity_refresh(self):
+        machines_here = self.directory.machines
+        with mock.patch.object(machines, "probe_local", return_value=SAMPLE):
+            first = await machines_here.get("here")
+            machines_here.cache["here"] = (time.monotonic() - machines.CACHE_SECONDS - 1, first)
+            pane = await self.directory.command({"op": "overview"})
+            self.assertEqual(pane["nodes"][0]["machine"], first)
+            self.assertIn("here", machines_here.tasks)
+            await machines_here.get("here")
+
     async def test_pane_reuses_the_traffic_request_and_drops_bad_machine_data(self):
         network = self.directory.network
         network.table["peer"] = (("here", "peer"), [])
