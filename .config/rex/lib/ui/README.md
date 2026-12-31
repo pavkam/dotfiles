@@ -96,7 +96,7 @@ end
 | `data` | The last good value, kept through refreshes and errors. `false` is a value, `nil` means none yet |
 | `error` | The last failure as text, cleared by the next success |
 | `status` | `"loading"` (no data, no error), `"ready"` or `"failed"` (there may still be data) |
-| `fetching`, `stale` | A fetch is scheduled or running; the data is outdated, by age, a change or a failed refresh. A component that reads one is redrawn when a fetch starts or ends |
+| `fetching`, `stale` | A fetch is scheduled or running; the data is outdated, by age, a change or a failed refresh. A component that reads one is redrawn when a fetch starts or ends, and one that reads `stale` also when the answer passes its age |
 | `updated` | `os.time()` of the last success |
 | `placeholder`, `previous` | The data is a stand-in |
 

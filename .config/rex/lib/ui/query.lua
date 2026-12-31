@@ -103,8 +103,8 @@ function client:entry(key)
 end
 
 local function age(entry, now) return entry.at and now - entry.at or math.huge end
-local function is_stale(entry, def, now)
-  return not entry.has or entry.invalid or entry.error ~= nil or age(entry, now) >= (def.stale or defaults.stale)
+local function is_stale(entry, seconds, now)
+  return not entry.has or entry.invalid or entry.error ~= nil or age(entry, now) >= seconds
 end
 
 -- The observer that lends its fetch, or nil when nobody wants one.
@@ -117,14 +117,21 @@ local function reader_of(entry)
 end
 
 -- fetching and stale change without new data. Reading one of them asks for a
--- redraw when a fetch starts or ends. Other pages stay still.
+-- redraw when a fetch starts or ends. Reading a fresh answer's stale also asks
+-- for one when the shortest age read has passed. Other pages stay still.
 local function snapshot(entry, def, now, observer)
-  local flags = { fetching = entry.fetch ~= nil or entry.due ~= nil, stale = is_stale(entry, def, now) }
+  local limit = def.stale or defaults.stale
+  local flags = { fetching = entry.fetch ~= nil or entry.due ~= nil, stale = is_stale(entry, limit, now) or false }
   local result = setmetatable({
     status = entry.error and "failed" or entry.has and "ready" or "loading",
     error = entry.error, updated = entry.updated,
   }, { __index = function(_, name)
-    if flags[name] ~= nil and observer then observer.tracks = true end
+    if flags[name] ~= nil and observer then
+      observer.tracks = true
+      if name == "stale" and not flags.stale then
+        observer.fresh_for = math.min(observer.fresh_for or math.huge, limit)
+      end
+    end
     return flags[name]
   end })
   local previous = observer and observer.previous
@@ -297,7 +304,7 @@ function ui.query(def)
   elseif observer.pass ~= page.query_pass then
     -- The first caller of each frame sets the terms. Later ones can only ask for more.
     local enabled = def.enabled ~= false
-    observer.def, observer.every, observer.pass = def, def.every, page.query_pass
+    observer.def, observer.every, observer.pass, observer.fresh_for = def, def.every, page.query_pass, nil
     if enabled ~= observer.enabled then
       observer.enabled = enabled
       if enabled then cache:want(observer, 0, cache:now()) end
@@ -316,11 +323,14 @@ function ui.begin_queries(page)
   local previous = ui.drawing
   page.query_pass = (page.query_pass or 0) + 1
   ui.drawing = page
+  for _, observer in pairs(page.observers or {}) do observer.fresh_for = nil end
   return previous ~= page and previous or nil
 end
 
-function ui.end_queries(page, previous)
+-- A failed frame did not hear every reader, so it drops none.
+function ui.end_queries(page, previous, failed)
   ui.drawing = previous
+  if failed then return end
   for hash, observer in pairs(page.drawn_queries or {}) do
     if observer.pass ~= page.query_pass then
       page.drawn_queries[hash] = nil
@@ -491,8 +501,12 @@ function client:schedule(now, page)
   local returned = self.visible ~= page
   self.visible = page
   each_observer(page, function(observer)
-    if observer.client ~= self or not observer.enabled then return end
+    if observer.client ~= self then return end
     local entry = observer.entry
+    if observer.fresh_for and is_stale(entry, observer.fresh_for, now) then
+      observer.fresh_for, page.needs_frame = nil, true
+    end
+    if not observer.enabled then return end
     if returned then self:want(observer, defaults.rest, now) end
     if not observer.every or entry.fetch or entry.due then return end
     local state = ui.refresh_presence(page, now)

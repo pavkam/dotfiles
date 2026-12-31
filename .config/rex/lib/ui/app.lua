@@ -592,18 +592,7 @@ local function selection_hints(app)
   }
 end
 
-function app:frame(w, h)
-  local page = self.pages[#self.pages]
-  if page then return page:frame(w, h) end
-  local frame = {}
-  self.footer_hits, self.footer_offset = {}, nil
-  self.divider_row, self.search_x = nil, nil
-  if w < 1 or h < 1 then return frame end
-  self.width, self.height = w, h
-  self.size = ui.size(w, h, self.compact_max)
-  -- Compact is a property of the pane, not of a column inside it (ui.compact()).
-  ui.pane_width, ui.pane_compact_max = w, self.compact_max
-  local drawing = ui.begin_queries(self)
+local function draw_page(self, frame, w, h)
   if self.before_frame then self:before_frame(w, h) end
   local counter = self.counter == true and self.body:counter(w) or self.counter and ui.text(ui.resolve(self.counter, self)) or ""
   local notice = not self.edit_notice and ui.notice_message(self)
@@ -721,7 +710,24 @@ function app:frame(w, h)
   self.divider_row = divider and h - #footer or nil
   self.notice_line = divider and notice and ui.notice_divider(w, notice) or nil
   if self.notice_line then frame[self.divider_row] = self.notice_line end
-  ui.end_queries(self, drawing)
+  return row, col
+end
+
+function app:frame(w, h)
+  local page = self.pages[#self.pages]
+  if page then return page:frame(w, h) end
+  local frame = {}
+  self.footer_hits, self.footer_offset = {}, nil
+  self.divider_row, self.search_x = nil, nil
+  if w < 1 or h < 1 then return frame end
+  self.width, self.height = w, h
+  self.size = ui.size(w, h, self.compact_max)
+  -- Compact is a property of the pane, not of a column inside it (ui.compact()).
+  ui.pane_width, ui.pane_compact_max = w, self.compact_max
+  local outer = ui.begin_queries(self)
+  local ok, row, col = pcall(draw_page, self, frame, w, h)
+  ui.end_queries(self, outer, not ok)
+  if not ok then error(row, 0) end
   self:animate(frame, os.clock())
   return frame, row, col
 end

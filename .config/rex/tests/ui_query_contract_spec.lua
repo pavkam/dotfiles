@@ -398,6 +398,159 @@ describe("Shared data", function()
     assert.is_false(busy())
   end)
 
+  it("draws once more when a shown answer passes its age", function()
+    local fresh = new_page({ body = ui.label{ text = function()
+      return ui.query(read("rows", { stale = 2 })).stale and "Old" or "Fresh"
+    end } })
+    page = fresh
+    draw()
+    pass()
+    reply(jobs[1], "rows")
+    assert.matches("Fresh", draw())
+    page.needs_frame = nil
+    pass(1)
+    assert.is_nil(page.needs_frame)
+    pass(1.5)
+    assert.is_true(page.needs_frame)
+    page.needs_frame = nil
+    pass(1)
+    assert.is_nil(page.needs_frame)
+    assert.matches("Old", draw())
+    -- Once is enough, and age alone starts no read.
+    page.needs_frame = nil
+    for _ = 1, 5 do pass(1) end
+    assert.is_nil(page.needs_frame)
+    assert.are.equal(1, #jobs)
+  end)
+
+  it("ignores the age when only fetching is shown", function()
+    page = new_page({ body = ui.label{ text = function()
+      return ui.query(read("rows", { stale = 2 })).fetching and "Reading" or "Idle"
+    end } })
+    draw()
+    pass()
+    reply(jobs[1], "rows")
+    assert.matches("Idle", draw())
+    page.needs_frame = nil
+    for _ = 1, 5 do pass(1) end
+    assert.is_nil(page.needs_frame)
+    assert.are.same({}, page:work(now))
+    assert.are.equal(1, #jobs)
+  end)
+
+  it("follows each age when readers of one key differ", function()
+    local function state(seconds)
+      return ui.query(read("rows", { stale = seconds })).stale and "old" or "fresh"
+    end
+    -- The longest age comes first, so it sets the terms of the shared read.
+    page = new_page({ body = ui.label{ text = function() return state(6) .. " " .. state(2) .. " " .. state(4) end } })
+    local other = new_page({ body = ui.label{ text = function() return state(3) end } })
+    draw()
+    pass()
+    reply(jobs[1], "rows")
+    draw(other)
+    other.needs_frame = nil
+    local seen = {}
+    for _ = 1, 8 do
+      if page.needs_frame then
+        page.needs_frame = nil
+        seen[#seen + 1] = draw():match("%a+ %a+ %a+")
+      end
+      pass(1)
+    end
+    assert.are.same({ "fresh fresh fresh", "fresh old fresh", "fresh old old", "old old old" }, seen)
+    assert.is_nil(other.needs_frame)
+    -- The covered page catches up when it is on screen again.
+    page = other
+    pass()
+    assert.is_true(other.needs_frame)
+    assert.matches("old", draw())
+    other.needs_frame = nil
+    pass(5)
+    assert.is_nil(other.needs_frame)
+  end)
+
+  it("counts the age anew after another read, also for a page model", function()
+    page:observe("rows", read("rows", { stale = 2 }))
+    page.body.text = function() return page:observed("rows").stale and "Old" or "Fresh" end
+    pass()
+    reply(jobs[1], "rows")
+    assert.matches("Fresh", draw())
+    pass(1.5)
+    ui.queries(host):set("rows", "rows")
+    page.needs_frame = nil
+    pass(1.5)
+    assert.is_nil(page.needs_frame)
+    pass(1)
+    assert.is_true(page.needs_frame)
+    assert.matches("Old", draw())
+    -- A page that no longer shows the age is left alone.
+    ui.queries(host):set("rows", "rows")
+    draw()
+    page.body.text = "Page"
+    draw()
+    page.needs_frame = nil
+    pass(3)
+    assert.is_nil(page.needs_frame)
+  end)
+
+  it("leaves no page behind when a frame fails", function()
+    local broken = new_page({ body = ui.label{ text = function() error("Broken view") end } })
+    assert.is_false(pcall(broken.frame, broken, 60, 12))
+    assert.is_nil(ui.drawing)
+    draw()
+    assert.is_nil(ui.drawing)
+    ui.query(read("outside"))
+    assert.is_nil(broken.drawn_queries)
+  end)
+
+  it("passes the error of a frame on as it was, nil too", function()
+    local reason = {}
+    for _, case in ipairs({ { reason }, { nil }, { false }, { "No position" } }) do
+      local broken = new_page({ body = ui.label{ text = function() error(case[1], 0) end } })
+      local ok, err = pcall(broken.frame, broken, 60, 12)
+      assert.is_false(ok)
+      assert.are.equal(case[1], err)
+      assert.is_nil(ui.drawing)
+    end
+    local broken = new_page({ body = ui.label{ text = function() error("Broken view") end } })
+    local _, err = pcall(broken.frame, broken, 60, 12)
+    assert.matches("ui_query_contract_spec.lua:%d+: Broken view$", err)
+  end)
+
+  it("gives a frame back to the page around it when an inner one fails", function()
+    local inner = new_page({ body = ui.label{ text = function() error("Broken view") end } })
+    local around
+    page = new_page({ body = ui.label{ text = function()
+      assert.is_false(pcall(inner.frame, inner, 20, 4))
+      around = ui.drawing
+      return ui.query(read("rows")).data or "Waiting"
+    end } })
+    assert.matches("Waiting", draw())
+    assert.are.equal(page, around)
+    assert.is_nil(ui.drawing)
+    pass()
+    reply(jobs[1], "Ready")
+    assert.matches("Ready", draw())
+  end)
+
+  it("keeps a running read when one frame fails before its reader", function()
+    local fails = false
+    page = new_page({ body = ui.label{ text = function()
+      if fails then error("Broken view") end
+      return ui.query(read("rows")).data or "Waiting"
+    end } })
+    draw()
+    pass()
+    fails = true
+    assert.is_false(pcall(page.frame, page, 60, 12))
+    assert.is_nil(jobs[1].killed)
+    fails = false
+    reply(jobs[1], "Ready")
+    assert.matches("Ready", draw())
+    assert.are.equal(1, #jobs)
+  end)
+
   it("ends the work of a read that finished under a dialog", function()
     local rows
     for _, foreground in ipairs({ false, true }) do
