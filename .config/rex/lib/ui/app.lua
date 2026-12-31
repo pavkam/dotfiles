@@ -188,7 +188,7 @@ local function draw_body(self, frame, w, h, top, header_width)
       lines = source.results:draw(box.w, math.max(0, box.h - inset), focused)
       if inset == 1 then table.insert(lines, 1, node:draw_header(available or box.w)) end
     elseif source and node == source.provider.input then
-      lines = { ui.line(available or box.w, { { source.provider.title, "title" } }) }
+      lines = ui.label{ text = source.provider.title, style = "title" }:draw(box.w, 1, false, available)
     else
       -- A collection with no rows shows "Loading…" while its page's first read runs.
       if node.rows then node.page_loading = first_load and true or nil end
@@ -334,8 +334,8 @@ local function sweep_backdrop(self, frame, now)
   local busy, phase = advance_sweep(self, now)
   local line = backdrop.idle
   if busy or self.pulse_start then
-    line = ui.divider(backdrop.width, self.pulse_start and ui.motion_enabled() and phase % 1 or nil,
-      busy and divider_spinner:frame(now) or nil)
+    line = ui.compose(ui.divider_row(self.pulse_start and ui.motion_enabled() and phase % 1 or nil,
+      busy and divider_spinner:frame(now) or nil), backdrop.width, 1)[1]
   end
   if frame[backdrop.row] == line then return false end
   frame[backdrop.row] = line
@@ -351,7 +351,7 @@ local function sweep(self, frame, now)
   local sweeping = self.pulse_start and ui.motion_enabled()
   local spinner = busy and divider_spinner:frame(now) or nil
   local line = self.notice_line
-  if not line then line = ui.divider(self.width, sweeping and phase % 1 or nil, spinner)
+  if not line then line = ui.compose(ui.divider_row(sweeping and phase % 1 or nil, spinner), self.width, 1)[1]
   elseif spinner and not (self.notice and self.notice.kind == "progress") then
     -- A message keeps its place. Work still shows at the end of the row.
     line = ui.mark_line(line, self.width, spinner)
@@ -496,22 +496,9 @@ function reader:poll_read()
   return read.done(read.job:wait()) or visible
 end
 
--- The placeholder for a first read: one still, muted line. The divider's
--- spinner already says work is under way, so nothing here moves.
-function ui.loading_line(w, label)
-  return ui.line(w, { { (w >= 4 and "  " or "") .. (label or "Loading…"), "muted" } })
-end
-
 -- A content area for a page's first read. opts.label replaces "Loading…".
 function ui.loader(opts)
-  opts = opts or {}
-  return ui.widget(opts, {
-    draw = function(self, w, h)
-      local lines = {}
-      for i = 1, h do lines[i] = i == 1 and ui.loading_line(w, self.label) or string.rep(" ", w) end
-      return lines
-    end,
-  })
+  return ui.component(opts, { build = function(self) return ui.column{ ui.loading_label(self.label) } end })
 end
 
 function app:end_source()
@@ -1247,94 +1234,55 @@ function ui.app(opts)
   return ui.widget(opts, app)
 end
 
--- Cut a plain line to cells [first, first + count), padding split wide characters.
--- Glyphs, icons included, keep their cells so the background never shifts under a card.
-local function slice_cells(text, first, count)
-  local out, col = {}, 1
-  for char in text:gmatch(ui.utf8_char) do
-    local size = ui.width(char)
-    if col >= first + count then break end
-    if col >= first and col + size <= first + count then out[#out + 1] = char
-    elseif col + size > first and col < first + count then
-      out[#out + 1] = string.rep(" ", math.min(col + size, first + count) - math.max(col, first))
-    end
-    col = col + size
-  end
-  local s = table.concat(out)
-  return s .. string.rep(" ", math.max(0, count - ui.width(s)))
+-- The top border of a dialog. Measure the count first. Keep both corners and a
+-- visible rule between it and the title, including for wide Unicode characters.
+local function card_top(cw, dialog, edge)
+  local icon, title = dialog.card_icon, dialog.card_title
+  if not title or cw < 12 then return ui.card_edge("╭", "╮", edge) end
+  local mark = icon and ui.width(icon[1]) or 0
+  local room, detail = cw - 6 - mark, ui.text(dialog.card_detail)
+  if ui.width(detail) + 3 > room then detail = "" end
+  detail = detail ~= "" and " " .. detail .. " " or ""
+  local label = ui.fit_head(ui.text(title), room - ui.width(detail))
+  return ui.row{ height = 1, ui.label{ text = "╭─ ", style = edge, width = 3 },
+    ui.label{ text = icon or "", width = mark },
+    ui.label{ text = label, style = "help_section", width = ui.width(label) }, ui.spacer{ width = 1 },
+    ui.fill{ style = edge }, ui.label{ text = detail, style = "muted", width = ui.width(detail) },
+    ui.label{ text = "╮", style = edge, width = 1 } }
 end
 
 -- Draw content (iw cells wide) as a card centred over the faint view underneath.
 -- Returns the frame and the card's content origin for mouse translation.
 local function card_frame(under, w, h, content, rows, cw, border, dialog, extra_rows)
   local inset = border and 2 or 0
-  local iw = cw - inset * 2
   -- A minimum height may leave undrawn rows between fixed-size controls.
   local ch = rows + (border and 2 or 0)
   -- Grow suggestions downwards so the editor stays under the pointer.
   local y0 = math.max(0, math.min(h - ch, math.floor((h - ch + (extra_rows or 0)) / 2)))
   local x0 = math.max(0, math.floor((w - cw) / 2))
-  local card = { y = y0 + (border and 1 or 0), x = x0 + inset, rows = rows, w = iw }
-  local raised = ui.theme.raised
-  -- Keep the card fill under every cell: re-add it after each code that does not set a background.
-  local function surface(text)
-    if raised == "" then return text end
-    local body = text:gsub("\27%[([%d;]*)m", function(codes)
-      for token in (codes .. ";"):gmatch("(%d*);") do
-        local n = tonumber(token)
-        if n and ((n >= 40 and n <= 49) or (n >= 100 and n <= 107)) then return nil end
-      end
-      return "\27[" .. (codes == "" and "0" or codes) .. ";" .. raised .. "m"
-    end)
-    return "\27[" .. raised .. "m" .. body .. "\27[0m"
+  local card = { y = y0 + (border and 1 or 0), x = x0 + inset, rows = rows, w = cw - inset * 2, content = content }
+  local edge = "border_focus"
+  -- The rows of the page between the borders of the card.
+  local function middle(page, height)
+    local side = { glyph = "│", style = edge, width = border and 1 or 0 }
+    return ui.row{ width = cw, height = height, ui.fill(side),
+      ui.sheet{ page = page, margin = border and 1 or 0 }, ui.fill(side) }
   end
-  -- Keep the card's local rows separate from the dimmed backdrop. A fade
-  -- replaces only the inner cells of the row that owns the changed widget.
-  local left, right = {}, {}
-  card.content = content
+  -- The page underneath stays in view around the card.
+  local function around(node, y, height)
+    return ui.row{ height = height, ui.backdrop{ page = under, x = 0, y = y, width = x0 }, node,
+      ui.backdrop{ page = under, x = x0 + cw, y = y } }
+  end
+  -- A fade replaces only the inner cells of the row that owns the changed widget.
   function card.render(index, line)
-    local used = ui.width((line:gsub("\27%[[%d;]*m", "")))
-    if used < iw then line = line .. string.rep(" ", iw - used) end
-    if border then line = " " .. line .. " " end
-    return left[index] .. surface(line) .. right[index]
+    return ui.compose(around(middle({ line }), card.y + index - 1, 1), w, 1)[1]
   end
-  local edge = ui.theme.border_focus
-  local side = border and ui.paint(edge, "│") or ""
-  local title = dialog.card_title
-  local frame = {}
-  for r = 1, h do
-    local plain = ((under[r] or ""):gsub("\27%[[%d;]*m", ""))
-    local row = r - y0
-    if row < 1 or row > ch then
-      frame[r] = ui.paint(ui.theme.faint, slice_cells(plain, 1, w))
-    else
-      local prefix = x0 > 0 and ui.paint(ui.theme.faint, slice_cells(plain, 1, x0)) or ""
-      local gap = w - x0 - cw
-      local suffix = gap > 0 and ui.paint(ui.theme.faint, slice_cells(plain, x0 + cw + 1, gap)) or ""
-      local middle
-      local index = row - (border and 1 or 0)
-      if border and row == 1 and title and cw >= 12 then
-        -- Measure the count first. Keep both corners and a visible rule
-        -- between it and the title, including for wide Unicode characters.
-        local detail = ui.text(dialog.card_detail)
-        local icon = dialog.card_icon
-        local room = cw - 6 - (icon and ui.width(icon[1]) or 0)
-        if ui.width(detail) + 3 > room then detail = "" end
-        local tail = detail ~= "" and ui.width(detail) + 2 or 0
-        local label = ui.fit_head(ui.text(title), room - tail)
-        middle = ui.paint(edge, "╭─ ") .. (icon and ui.paint(ui.style(icon[2]), icon[1]) or "")
-          .. ui.paint(ui.theme.help_section, label)
-          .. ui.paint(edge, " " .. string.rep("─", room + 1 - tail - ui.width(label)))
-          .. (tail > 0 and ui.paint(ui.theme.muted, " " .. detail .. " ") or "") .. ui.paint(edge, "╮")
-      elseif border and (row == 1 or row == ch) then
-        middle = ui.paint(edge, (row == 1 and "╭" or "╰") .. string.rep("─", cw - 2) .. (row == 1 and "╮" or "╯"))
-      else
-        left[index], right[index] = prefix .. side, side .. suffix
-        frame[r] = card.render(index, content[index] or "")
-      end
-      if middle then frame[r] = prefix .. middle .. suffix end
-    end
+  local panel = middle(content, rows)
+  if border then
+    panel = ui.column{ width = cw, card_top(cw, dialog, edge), panel, ui.card_edge("╰", "╯", edge) }
   end
+  local frame = ui.compose(ui.column{ ui.backdrop{ page = under, x = 0, y = 0, height = y0 },
+    around(panel, y0, ch), ui.backdrop{ page = under, x = 0, y = y0 + ch } }, w, h)
   return frame, card
 end
 
@@ -1573,7 +1521,7 @@ function app:palette(opts)
   local description = ui.text_view{ focusable = false, render = function(text, w)
     local lines = ui.wrap_words(text, w)
     if #lines > 2 then lines = { lines[1], ui.fit_head(table.concat(lines, " ", 2), w) } end
-    for i, line in ipairs(lines) do lines[i] = ui.paint("3", line) end
+    for i, line in ipairs(lines) do lines[i] = { { line, ui.style{ italic = true } } } end
     return lines
   end }
   local group_hint = { "Tab", "Group", action = "tab", reminder = true, navigation = true }
@@ -1726,10 +1674,10 @@ function app:confirm(question, accepted, opts)
       accepted()
     end,
   }
-  local copy = ui.widget({ height = 1, rows = {} }, {
-    draw = function(self, w)
-      local out = {}
-      for i = 1, self.height do out[i] = ui.line(w, self.rows[i + (self.offset or 0)] or {}) end
+  local copy = ui.component({ height = 1, rows = {} }, {
+    build = function(view)
+      local out = ui.column{}
+      for i = 1, view.height do out[i] = ui.label{ spans = view.rows[i + (view.offset or 0)] or {} } end
       return out
     end,
   })

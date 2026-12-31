@@ -401,7 +401,7 @@ do
   local list_box, help_box = menu.boxes[1], menu.boxes[2]
   eq(help_box.y - list_box.y - list_box.h, 1, "Wrapped help has a blank row above it")
   eq(#explanation.lines, 2)
-  assert(explanation.lines[2]:find("…", 1, true))
+  assert(explanation.lines[2][1][1]:find("…", 1, true))
   page:handle("insert", "externally")
   page:frame(42, 18)
   eq(menu.focus:current().label, "Edit")
@@ -2023,7 +2023,7 @@ do
   eq(panel.refreshing, nil)
   for _, width in ipairs({ 1, 2, 3, 8, 14, 20, 100 }) do
     for _, phase in ipairs({ 0, 0.15, 0.5, 0.95, 1 }) do
-      eq(ui.width(plain(ui.divider(width, phase))), width)
+      eq(ui.width(plain(ui.compose(ui.divider_row(phase), width, 1)[1])), width)
     end
   end
 end
@@ -3706,6 +3706,28 @@ do
     if style:find(ui.theme.selection, 1, true) then filled = filled + ui.width(text) end
   end
   eq(filled, 9, "The background covers cells, gaps and the rest")
+end
+do
+  -- A kept row is drawn once per width and theme.
+  local draws = 0
+  local kept = ui.label{ cache = true, spans = function() draws = draws + 1 return { "kept" } end }
+  local first = kept:draw(8, 1)[1]
+  eq(kept:draw(8, 1)[1], first)
+  eq(draws, 1)
+  kept:draw(9, 1)
+  eq(draws, 2, "Another width draws again")
+  ui.set_theme()
+  kept:draw(9, 1)
+  eq(draws, 3, "Another theme draws again")
+
+  -- The backdrop keeps every cell in place when a card cuts a wide character.
+  local page = { "\27[31ma界b\27[0m", "second" }
+  eq(plain(row_text(ui.backdrop{ page = page, x = 0, y = 0 }, 2)), "a ")
+  eq(plain(row_text(ui.backdrop{ page = page, x = 2, y = 0 }, 4)), " b  ")
+  eq(plain(row_text(ui.backdrop{ page = page, x = 3, y = 1 }, 5)), "ond  ")
+  local sheet = ui.compose(ui.sheet{ page = page, margin = 1 }, 8, 3)
+  eq(plain(sheet[1]), " a界b   ")
+  eq(plain(sheet[3]), "        ", "A sheet fills the rows its page leaves out")
 end
 do
   -- A footer is a list of rows that know their cells; the counter shares the last.

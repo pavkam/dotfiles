@@ -17,9 +17,12 @@ end
 -- One row of text. Set text to a value or one {text, style} span, or spans to
 -- a list of them. Either can be a function of the label and its width. tail
 -- keeps the end of a long text, caret is the cell of the terminal cursor and
--- glow the seconds since the row changed.
+-- glow the seconds since the row changed. A parent that keeps the node of an
+-- unchanged row sets cache to draw it once per width and theme.
 ui.label = leaf(function(self, w, h, _, header_width)
   w = header_width or w
+  local drawn = self.cache and self.drawn
+  if drawn and drawn.w == w and drawn.theme == ui.theme then return drawn end
   local spans = ui.resolve(self.spans, self, w)
   if not spans then
     local text = ui.resolve(self.text, self, w)
@@ -29,6 +32,10 @@ ui.label = leaf(function(self, w, h, _, header_width)
   local line = ui.line(w, spans, self)
   if self.glow then line = ui.glow_line(line, self.glow) or line end
   local lines = { line }
+  if self.cache then
+    lines.w, lines.theme = w, ui.theme
+    self.drawn = lines
+  end
   if self.background then fill_rows(lines, w, h, self) end
   return lines, self.caret and 1, self.caret
 end, 1)
@@ -83,6 +90,57 @@ end, 1)
 
 -- Rows that were composed earlier, such as a cached frame.
 ui.rendered = leaf(function(self) return self.lines end)
+
+-- Cut a plain line to cells [first, first + count), padding split wide characters.
+-- Glyphs, icons included, keep their cells so the background never shifts under a card.
+local function slice_cells(text, first, count)
+  local out, col = {}, 1
+  for char in text:gmatch(ui.utf8_char) do
+    local size = ui.width(char)
+    if col >= first + count then break end
+    if col >= first and col + size <= first + count then out[#out + 1] = char
+    elseif col + size > first and col < first + count then
+      out[#out + 1] = string.rep(" ", math.min(col + size, first + count) - math.max(col, first))
+    end
+    col = col + size
+  end
+  local s = table.concat(out)
+  return s .. string.rep(" ", math.max(0, count - ui.width(s)))
+end
+
+local function plain(line) return (line:gsub("\27%[[%d;]*m", "")) end
+
+-- The part of a covered page that starts after cell x and row y, all in faint ink.
+ui.backdrop = leaf(function(self, w, h)
+  local lines = {}
+  for i = 1, h do
+    lines[i] = ui.paint(ui.theme.faint, slice_cells(plain(self.page[self.y + i] or ""), self.x + 1, w))
+  end
+  return lines
+end)
+
+-- The frame of another page on the raised fill of a card. margin leaves blank
+-- cells at both sides.
+ui.sheet = leaf(function(self, w, h)
+  local lines, margin, raised = {}, self.margin or 0, ui.theme.raised
+  for i = 1, h do
+    local line = self.page[i] or ""
+    line = line .. string.rep(" ", w - margin * 2 - ui.width(plain(line)))
+    line = string.rep(" ", margin) .. line .. string.rep(" ", margin)
+    if raised ~= "" then
+      -- Keep the fill under every cell: add it again after each code that sets no background.
+      line = "\27[" .. raised .. "m" .. line:gsub("\27%[([%d;]*)m", function(codes)
+        for token in (codes .. ";"):gmatch("(%d*);") do
+          local n = tonumber(token)
+          if n and ((n >= 40 and n <= 49) or (n >= 100 and n <= 107)) then return nil end
+        end
+        return "\27[" .. (codes == "" and "0" or codes) .. ";" .. raised .. "m"
+      end) .. "\27[0m"
+    end
+    lines[i] = line
+  end
+  return lines
+end)
 
 -- The placeholder for a first read: one still, muted line. The divider's
 -- spinner already says work is under way, so nothing here moves.

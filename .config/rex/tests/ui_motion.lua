@@ -319,7 +319,7 @@ end
 
 do
   -- Loading states: one still "Loading…" line, a full-width sweep and a spinner.
-  local line = ui.loading_line(40)
+  local line = ui.loading_label():draw(40, 1)[1]
   eq(ui.width(plain(line)), 40, "The loading line fills its width")
   eq(plain(line):match("^  Loading…%s*$") ~= nil, true)
   local loader = ui.loader{}
@@ -348,12 +348,13 @@ do
   eq(plain(lines[2]):find("Loading…", 1, true), nil, "Content replaces Loading… in place")
   eq(grid.overlay, false, "and the view leaves the animation layer")
 
-  local wide = plain(ui.divider(90, 0.7))
+  local function divider(w, phase, spinner) return ui.compose(ui.divider_row(phase, spinner), w, 1)[1] end
+  local wide = plain(divider(90, 0.7))
   local head = wide:find("━", 1, true)
   eq(head ~= nil and ui.width(wide:sub(1, head)) > 40, true, "The sweep crosses the whole divider")
-  eq(ui.width(plain(ui.divider(90, 0.5, "⠋"))), 90)
-  eq(plain(ui.divider(90, nil, "⠋")):sub(-#"─ ⠋ "), "─ ⠋ ", "A running read shows a spinner at the right end")
-  eq(plain(ui.divider(4, nil, "⠋")):find("⠋", 1, true), nil, "Narrow dividers skip the spinner")
+  eq(ui.width(plain(divider(90, 0.5, "⠋"))), 90)
+  eq(plain(divider(90, nil, "⠋")):sub(-#"─ ⠋ "), "─ ⠋ ", "A running read shows a spinner at the right end")
+  eq(plain(divider(4, nil, "⠋")):find("⠋", 1, true), nil, "Narrow dividers skip the spinner")
   local busy = ui.app{ body = ui.label{ text = "x" }, hints = { ui.close_hint }, busy = true }
   local f = busy:frame(40, 8)
   eq(plain(f[busy.divider_row]):find("[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]") ~= nil, true, "Busy pages spin")

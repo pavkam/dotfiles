@@ -104,6 +104,7 @@ function ui.style(spec)
     local codes = {}
     if spec.bold then codes[#codes + 1] = "1" end
     if spec.dim then codes[#codes + 1] = "2" end
+    if spec.italic then codes[#codes + 1] = "3" end
     if spec.underline then codes[#codes + 1] = "4" end
     if spec.reverse then codes[#codes + 1] = "7" end
     local fg, bg = tier(spec, "fg"), tier(spec, "bg")

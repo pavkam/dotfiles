@@ -360,14 +360,10 @@ function ui.divider_row(phase, spinner)
   end })
 end
 
-function ui.divider(columns, phase, spinner)
-  return ui.compose(ui.divider_row(phase, spinner), columns, 1)[1]
-end
-
 -- Put the planned footer under the body, its counter at the right edge.
 function ui.place_footer(frame, rows, columns, footer, counter, divider)
   local divider_row = rows - #footer
-  if divider then frame[divider_row] = ui.divider(columns) end
+  if divider then frame[divider_row] = ui.compose(ui.divider_row(), columns, 1)[1] end
   for index, row in ipairs(footer) do
     row.width = math.min(columns, row.cells)
     local line, cells = row, row.cells

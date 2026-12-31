@@ -238,7 +238,8 @@ local function field_row(self, w, _, focus)
   return row, row
 end
 
-function editor:draw_row(i, w, caret)
+-- The node of one wrapped row, and whether the caret is on it.
+function editor:row_node(i, w, caret)
   local row = self.rows[i]
   local style = self.title_line and row.line == 1 and "focus" or self.style
   local parts = {}
@@ -278,20 +279,19 @@ function editor:draw_row(i, w, caret)
     if room > 0 then parts[#parts + 1] = { " " .. string.rep("─", room), "divider" } end
   end
   local col = caret and not self:selection() and math.min(w, column(self, row) + 1) or nil
-  return ui.line(w, parts, { style = style, background = background }), col
+  return ui.label{ spans = parts, style = style, background = background, caret = col }, col ~= nil
 end
 
-function editor:draw(w, h, focus)
+function editor:build(w, h, focus)
   self:prepare(w)
   local current = locate(self)
-  local lines, hits = {}, {}
-  local cursor_row, cursor_col
+  local rows, hits, focused = ui.column{}, {}, nil
   self.hits = hits
-  local function draw_row(i)
-    local line, col = self:draw_row(i, w, focus and i == current)
-    lines[#lines + 1] = line
-    hits[#lines] = i
-    if col then cursor_row, cursor_col = #lines, col end
+  local function add_row(i)
+    local node, caret = self:row_node(i, w, focus and i == current)
+    rows[#rows + 1] = node
+    hits[#rows] = i
+    if caret then focused = node end
   end
 
   -- Keep the title above the scrolling body whenever it fits.
@@ -299,20 +299,20 @@ function editor:draw(w, h, focus)
   if self.title_line and h >= 3 then
     while self.rows[pinned + 1] and self.rows[pinned + 1].line == 1 do pinned = pinned + 1 end
     if pinned <= h - 2 then
-      for i = 1, pinned do draw_row(i) end
-      lines[#lines + 1] = ui.line(w, { string.rep("─", w) }, { style = "divider" })
+      for i = 1, pinned do add_row(i) end
+      rows[#rows + 1] = ui.fill{ height = 1, style = "divider" }
       if pinned == #self.rows and self.body_hint then
-        lines[#lines + 1] = ui.line(w, { { self.body_hint, "muted" } })
-        return lines, cursor_row, cursor_col
+        rows[#rows + 1] = ui.label{ text = self.body_hint, style = "muted" }
+        return rows, focused
       end
     else
       pinned = 0
     end
   end
-  self.page = h - #lines
+  self.page = h - #rows
   self.top = pinned + ui.viewport(self.top - pinned, current - pinned, #self.rows - pinned, self.page, not self.free_scroll)
-  for i = self.top, math.min(#self.rows, self.top + self.page - 1) do draw_row(i) end
-  return lines, cursor_row, cursor_col
+  for i = self.top, math.min(#self.rows, self.top + self.page - 1) do add_row(i) end
+  return rows, focused
 end
 
 -- Only write to the clipboard on explicit copy/cut. Send the text on stdin.
@@ -502,15 +502,15 @@ function editor:handle(key, data, x)
 end
 
 function ui.field(opts)
-  local widget = ui.widget(opts or {}, editor)
+  local widget = ui.component(opts, editor)
   widget.single_line, widget.height = true, widget.height or 1
-  widget.build, widget.draw, widget.one_row = field_row, ui.component_draw, true
+  widget.build, widget.one_row = field_row, true
   widget:set(widget.value)
   return widget
 end
 
 function ui.editor(opts)
-  local widget = ui.widget(opts or {}, editor)
+  local widget = ui.component(opts, editor)
   widget.editable = true
   widget:set(widget.value, widget.cursor)
   return widget
@@ -935,17 +935,17 @@ local function reader_layout(self, w)
   return width
 end
 
--- A highlighted preview can have hundreds of color runs on screen. Reuse
--- those lines while the cursor moves in the adjacent list. Selection and
--- caret overlays always go through the normal renderer.
-function rich:draw_row(i, w, caret)
-  if not self.cache_rows or caret or self.anchor or self.rows[i].item then return editor.draw_row(self, i, w, caret) end
+-- A highlighted preview can have hundreds of color runs on screen. Keep the
+-- drawn rows while the cursor moves in the adjacent list. Rows with a
+-- selection or the caret are always new.
+function rich:row_node(i, w, caret)
+  if not self.cache_rows or caret or self.anchor or self.rows[i].item then return editor.row_node(self, i, w, caret) end
   local row = self.rows[i]
-  if row.runs ~= self.style_runs or row.theme ~= ui.theme or row.columns ~= w then
-    row.rendered = editor.draw_row(self, i, w, false)
-    row.runs, row.theme, row.columns = self.style_runs, ui.theme, w
+  if row.runs ~= self.style_runs or row.columns ~= w then
+    row.node = editor.row_node(self, i, w, false)
+    row.node.cache, row.runs, row.columns = true, self.style_runs, w
   end
-  return row.rendered
+  return row.node, false
 end
 
 -- Ask every live part, so each keeps its query, and rebuild when one changed.
@@ -956,7 +956,7 @@ local function refresh_live(self)
   if changed and not self:selection() then self:set_content(self.content, true) end
 end
 
-function rich:draw(w, h, focus)
+function rich:build(w, h, focus)
   self.viewport_width = w
   refresh_live(self)
   local width = reader_layout(self, w)
@@ -976,27 +976,27 @@ function rich:draw(w, h, focus)
     local current = locate(self)
     self.page = h
     self.top = ui.viewport(self.top, self.positions[current], #self.sheet, h, not self.free_scroll)
-    local lines, cy, cx = {}, nil, nil
+    local lines, focused = ui.column{}, nil
     for y = self.top, math.min(self.top + h - 1, #self.sheet) do
-      local pair = {}
+      local pair = ui.row{ height = 1 }
       for col = 1, 2 do
         local row = self.sheet[y][col]
-        if row then
-          local line, caret = self:draw_row(row, width, focus and self.show_caret and row == current)
-          pair[col] = line
-          if caret then cy, cx = #lines + 1, (col - 1) * (width + column_gap) + caret end
-        else pair[col] = string.rep(" ", width) end
+        local node, caret = ui.spacer{}, false
+        if row then node, caret = self:row_node(row, width, focus and self.show_caret and row == current) end
+        node.width = width
+        if caret then focused = node end
+        pair[#pair + 1], pair[#pair + 2] = node, ui.spacer{ width = col == 1 and column_gap or nil }
       end
-      lines[#lines + 1] = table.concat(pair, string.rep(" ", column_gap)) .. string.rep(" ", w - 2 * width - column_gap)
+      lines[#lines + 1] = pair
     end
-    return lines, cy, cx
+    return lines, focused
   end
-  local lines, row, col = editor.draw(self, width, h, focus and self.show_caret)
+  local rows, focused = editor.build(self, width, h, focus and self.show_caret)
   if width < w then
-    local margin = string.rep(" ", w - width)
-    for i, line in ipairs(lines) do lines[i] = line .. margin end
+    rows.width = width
+    rows = ui.row{ rows, ui.spacer{} }
   end
-  return lines, row, col
+  return rows, focused
 end
 
 function rich:counter(w)
@@ -1137,7 +1137,7 @@ function rich:handle(key, data, x, click)
 end
 
 function ui.rich_text(opts)
-  local view = ui.widget(opts or {}, rich)
+  local view = ui.component(opts, rich)
   view.page = 1
   view:set_content(view.paragraphs or {})
   return view

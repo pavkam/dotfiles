@@ -90,8 +90,6 @@ function ui.component(opts, methods)
   if not methods.draw then methods.draw = draw end
   return ui.widget(opts, methods)
 end
--- For widgets that share one method table across all instances.
-ui.component_draw = draw
 
 local function title_spans(value, owner)
   value = ui.resolve(value, owner)
@@ -128,10 +126,13 @@ local function top_edge(self, w)
   return tree
 end
 
-local function bottom_edge(self)
-  return ui.row{ ui.label{ text = "╰", style = self.style, width = 1 }, ui.fill{ style = self.style },
-    ui.label{ text = "╯", style = self.style, width = 1 } }
+-- A border row: a rule between two corners.
+function ui.card_edge(left, right, style)
+  return ui.row{ height = 1, ui.label{ text = left, style = style, width = 1 }, ui.fill{ style = style },
+    ui.label{ text = right, style = style, width = 1 } }
 end
+
+local function bottom_edge(self) return ui.card_edge("╰", "╯", self.style) end
 
 local surface = { focusable = false, axis = "height" }
 

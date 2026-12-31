@@ -174,7 +174,7 @@ function ui.spinner(kind, interval)
   }
 end
 
--- Show a spinner where ui.divider has it, on a row that carries a message.
+-- Show a spinner where ui.divider_row has it, on a row that carries a message.
 function ui.mark_line(line, columns, glyph)
   if columns < 9 then return line end
   return ui.splice(line, columns - 2, columns - 1, " " .. ui.paint(ui.theme.accent, glyph))
