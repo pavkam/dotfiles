@@ -649,7 +649,8 @@ end
 
 -- A round is kept until the next one, so it may not hold what the table hides.
 -- The command lines of a wide pane come last, one process a line, cut after 200
--- characters. A login that was cut off has no @ to tell it by.
+-- characters. An address without a / at the end can be a login that was cut off,
+-- where an @ says nothing: a name or a password can hold one too.
 local arguments = "\n@@pargs\n"
 local function without_secrets(text)
   local at = text:find(arguments, 1, true)
@@ -658,7 +659,7 @@ local function without_secrets(text)
   for _, line in ipairs(ui.lines(text:sub(at + #arguments))) do
     local head, args = line:match("^(%s*%d+%s+%S+%s*)(.*)$")
     if head then
-      if #line >= 200 then args = args:gsub("(://)[^/%s@]*$", "%1…") end
+      if #line >= 200 then args = args:gsub("(://)[^/%s]*$", "%1…") end
       out[#out + 1] = head .. shared.hide_secrets(args)
     end
   end

@@ -485,13 +485,17 @@ describe("Activity", function()
     end)
 
     it("keep no secret from the command lines of a wide pane", function()
-      local cut = "builder https://me:canary-cut"
+      -- Addresses that the length limit cut off.
+      local function cut(pid, address)
+        return ("    %d alex     "):format(pid) .. ("x"):rep(200 - 17 - #address - 1) .. " " .. address
+      end
       local function round(port)
         return linux("Test CPU") .. table.concat({ "@@pargs",
           "    100 alex     /bin/builder --port " .. port .. " --token canary-token --later canary-later",
           "    101 alex     /bin/fetch https://me:canary-login@host/x",
           "canary-orphan", "@@canary", "canary-section",
-          "    102 alex     " .. ("x"):rep(200 - 17 - #cut - 1) .. " " .. cut, "" }, "\n")
+          cut(102, "https://me:canary-cut"), cut(103, "https://me@corp.test:canary-cut"),
+          cut(104, "https://me:p@canary-cut"), "" }, "\n")
       end
       local function clean(page, port)
         local shown = plain(page, 180, 40)
