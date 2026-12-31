@@ -93,6 +93,31 @@ local function bridges(source)
   return found
 end
 
+-- Where a file puts finished rows together itself: it joins a row of a frame, of
+-- a box or of ui.compose with other text. compose.lua alone does that, so
+-- widths, gaps and overlays have one owner.
+local function assembly(source)
+  local code, found = split(source), {}
+  local rows = { frame = true, shown = true }
+  for name in code:gmatch("%f[%w_]local%s+([%w_]+)[%w_,%s]*=%s*ui%s*%.%s*compose%s*%(") do rows[name] = true end
+  local row = "%f[%w_]([%w_]+)%s*(%b[])"
+  local at = 1
+  for line in (code .. "\n"):gmatch("(.-)\n") do
+    local joined
+    for name, rest in line:gmatch(row .. "%s*([^\n]*)") do
+      -- frame[1] = a .. b, but not frame[a .. b] = c.
+      local value = rest and line:match("%f[%w_]" .. name .. "%s*%b[]%s*=%s*([^=].*)$")
+      if rows[name] and value and value:find("..", 1, true) then joined = name end
+    end
+    for name in line:gmatch(row .. "[%s%)]*%.%.") do if rows[name] then joined = name end end
+    for name in line:gmatch("%.%.[%s%(]*[%w_.]-" .. row) do if rows[name] then joined = name end end
+    if line:find("ui%s*%.%s*compose%s*%b()[^%.]*%.%.") then joined = "ui.compose" end
+    if joined then found[#found + 1] = { line = at, what = "a finished row of " .. joined } end
+    at = at + 1
+  end
+  return found
+end
+
 local function sources()
   local files = {}
   local list = assert(io.popen("cd '" .. root:gsub("'", "'\\''") .. "' && find lib plugins -name '*.lua' | sort"))
@@ -127,6 +152,20 @@ describe("Toolkit layers", function()
     assert.are.equal(1, #bridges("function ui.row_content(value) end"))
   end)
 
+  it("sees finished rows that are joined by hand", function()
+    local function joined(source) return #assembly(source) end
+    assert.are.equal(1, joined("frame[row] = (frame[row] or '') .. pad .. line"))
+    assert.are.equal(1, joined("frame [ 1 ] = left .. right"))
+    assert.are.equal(1, joined("parts[i] = segment.pad .. (box.shown[segment.index] or blank)"))
+    assert.are.equal(1, joined("local lines, _, _, col = ui.compose(field, w, 1)\nlocal row = left .. lines[1]"))
+    assert.are.equal(1, joined("local top = ui.compose(node, w, 1)\nout = (top[1]) .. rest"))
+    assert.are.equal(1, joined("local row = ui.compose(node, w, 1)[1] .. rest"))
+    assert.are.equal(0, joined("frame[row] = line frame[2] = ui.compose(node, w, 1)[1]"))
+    assert.are.equal(0, joined("local lines = {}\nlines[1] = 'Daily ' .. unit"))
+    assert.are.equal(0, joined("local key = 'a' .. name .. frame_id"))
+    assert.are.equal(0, joined("-- frame[1] = a .. b"))
+  end)
+
   it("names the line of each finding", function()
     local source = "--[[ a\nb ]]\nlocal s = 'x\\\ny'\nlocal t = [[\n]]\nui.paint(s)\nlocal c = '\\27[1m'"
     local found = painting(source)
@@ -145,6 +184,17 @@ describe("Toolkit layers", function()
         if defined and not (name == "surface" and path == "lib/ui/compose.lua") then
           wrong[#wrong + 1] = "ui." .. name .. " is a composite, but sits in " .. path
         end
+      end
+    end
+    assert.are.equal("", table.concat(wrong, "\n"))
+  end)
+
+  it("puts finished rows together only in the compositor", function()
+    local wrong = {}
+    for _, path in ipairs(sources()) do
+      if not leaves[path] then
+        local found = assembly(read(path))
+        if #found > 0 then wrong[#wrong + 1] = report(path, found, "Let compose.lua place it.") end
       end
     end
     assert.are.equal("", table.concat(wrong, "\n"))
