@@ -63,6 +63,39 @@ describe("a grouped list", function()
     end)
   end
 
+  for name, extra in pairs({ plain = {}, continuous = { continuous = true },
+    ["side by side"] = { group_columns = 40 } }) do
+    it("shows the rows it has while another group loads, " .. name, function()
+      local loading = { a = true, b = true }
+      local groups = {}
+      for i, id in ipairs({ "a", "b" }) do
+        groups[i] = { id = id, title = "Group " .. id, empty = "Nothing here",
+          loading = function() return loading[id] end }
+      end
+      local list = ui.grouped_list{ groups = groups, hide_empty_groups = true, continuous = extra.continuous,
+        group_columns = extra.group_columns, empty = "Nothing here", format = function(row) return row.name end,
+        group_of = function(row) return row.group end, id_of = function(row) return row.name end }
+      local app = ui.app{ body = list, focus = list, host = host }
+      list:set_items({})
+      shows(pass(app), "Loading…")
+      loading.b = false
+      list:set_items({ { name = "one", group = "b" } })
+      local text = pass(app)
+      shows(text, "Loading…")
+      assert.truthy(text:find("Group a", 1, true) and text:find("one", 1, true))
+      list:filter("zzz")
+      shows(pass(app), "Loading…")
+      list:filter("")
+      loading.a = false
+      list:set_items({ { name = "one", group = "b" } })
+      text = pass(app)
+      shows(text, nil)
+      assert.falsy(text:find("Group a", 1, true))
+      list:set_items({})
+      shows(pass(app), "Nothing here")
+    end)
+  end
+
   it("stops saying so when the first read fails", function()
     local app = launch()
     shows(pass(app), "Loading…")

@@ -254,6 +254,10 @@ function view:select(index)
   if self.index ~= old and self.on_change then self:on_change(self:current(), self.index) end
 end
 
+-- A list can be filled from several reads. group.loading, a value or a
+-- function, says that the rows of this group are still on their way.
+local function group_loading(group) return ui.resolve(group.loading, group) and true or false end
+
 -- Partition after filtering, before restoring selection by ID. Headings never
 -- enter the row model, so navigation and counters only see actual items.
 local function group_rows(self)
@@ -268,13 +272,16 @@ local function group_rows(self)
   if self.continuous then self.lines, self.line_of, self.line_top, self.base_lines = {}, {}, 1, nil end
   for _, group in ipairs(self.groups) do
     local bucket = buckets[group.id]
-    if #bucket > 0 or (self.query == "" and not self.hide_empty_groups and not group.optional) then
+    if #bucket > 0 or (self.query == "" and (group_loading(group)
+        or not self.hide_empty_groups and not group.optional)) then
       self.sections[#self.sections + 1] = { group = group, start = #self.rows, count = #bucket }
       if self.continuous then
         if self.group_gap and #self.lines > 0 then self.lines[#self.lines + 1] = false end
         self.lines[#self.lines + 1] = group
         self.lines[#self.lines + 1] = false
-        if #bucket == 0 and group.empty then self.lines[#self.lines + 1] = { empty_group = group } end
+        if #bucket == 0 and (group.empty or group_loading(group)) then
+          self.lines[#self.lines + 1] = { empty_group = group }
+        end
       end
       for _, row in ipairs(bucket) do
         self.rows[#self.rows + 1] = row
@@ -588,7 +595,9 @@ end
 
 -- Only a first read shows "Loading…"; a refresh keeps what the view already showed.
 function view:first_load()
-  return #self.rows == 0 and not self.received and (self.loading or self.page_loading) and true or false
+  if #self.rows > 0 then return false end
+  for _, group in ipairs(self.groups or {}) do if group_loading(group) then return true end end
+  return not self.received and (self.loading or self.page_loading) and true or false
 end
 
 function view:empty_rows(w, h, indent)
@@ -894,6 +903,7 @@ local function group_layout(sections, index, h)
 end
 
 local function group_empty(self, group, w)
+  if group_loading(group) then return ui.loading_label(self.loading_label) end
   local state = ui.empty_state(group.empty, "", self)
   local row = { "  ", { state.title, "muted" } }
   local spans = ui.empty_actions(state.actions, w - 5 - ui.width(state.title))
