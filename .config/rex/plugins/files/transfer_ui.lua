@@ -26,7 +26,27 @@ local function host_style(loc) return loc.host and "special" or "accent" end
 
 function M.new(ui, fs, icons)
   local transfer = {}
-  local picked_ids = setmetatable({}, { __mode = "k" })
+  -- The caption of the pane that was picked last, and the viewer it was picked in.
+  local captions, picked_in
+  local function picked_ids(app) return picked_in == app and captions or nil end
+
+  -- What a page shows is read when it opens and when somebody asks. No answer
+  -- outlives its page.
+  local function query(name, loc, fetch)
+    return { key = { "files", name, loc.host or "", loc.path or "" }, stale = math.huge, keep = 0, fetch = fetch,
+      recover = function() end }
+  end
+  -- Says why the rows below are old, after a read that failed.
+  local function stale_notice(failure)
+    return ui.status{ hidden = true, left = function()
+      return { { "⚠ Not up to date · " .. ui.readable_error(failure() or ""), "warning" } }
+    end }
+  end
+  -- In place of rows that were never read.
+  local function no_rows(state)
+    if state.fetching or not state.error then return "Loading…" end
+    return { title = ui.readable_error(state.error), key = "Ctrl+R", hint = "Retry" }
+  end
 
   -- Only shorten the exact native label produced by directory_panes.publish.
   local function pane_name(pane)
@@ -58,12 +78,14 @@ function M.new(ui, fs, icons)
     return pane.session_name or "Other session", 3
   end
 
-  -- load(exec) returns the panes, or nil and a reason, and the pane asking. The
-  -- picker is there at once. on_pick(pane, exec, close) looks at the choice again
-  -- and closes the picker, which until then takes the keys.
+  -- load(exec) returns { panes =, own = the pane asking }, or nil and a reason. The
+  -- picker is there at once. on_pick(pane, exec, close, own) looks at the choice
+  -- again and closes the picker, which until then takes the keys. on_new(panes)
+  -- gets those that are known by then.
   function transfer.pick(app, title, load, on_pick, on_new, path_label)
-    local ids, here, picker = {}, nil, nil
-    picked_ids[app] = nil
+    local ids, here, picker, known = {}, nil, nil, nil
+    local answered, failure = false, nil
+    captions, picked_in = nil, nil
     local columns = {
       { title = "Directory", min = 6, tail = true, style = "title", value = function(pane) return path_text(pane.loc) end },
       { title = "Host", min = 5, fit = 22, value = function(pane)
@@ -80,23 +102,28 @@ function M.new(ui, fs, icons)
         style = function(pane) return select(2, where(pane, here)) == 1 and "success" or "muted" end },
     }
     local panes = ui.table{
-      items = {}, columns = columns, center_empty = true, open_on_click = true, empty = "Reading…",
+      items = {}, columns = columns, center_empty = true, open_on_click = true,
       search_text = function(pane)
         return table.concat({ pane.id, ids[pane.id], pane.label, host_name(pane.loc),
           pane.loc.path, fs.format(pane.loc), (where(pane, here)) }, " ")
       end,
       on_open = function(_, pane)
-        picked_ids[app] = { [pane.id] = ids[pane.id] }
-        picker:effect("choice", function(exec) on_pick(pane, exec, function() app:pop() end) end)
+        captions, picked_in = { [pane.id] = ids[pane.id] }, app
+        picker:effect("choice", function(exec) on_pick(pane, exec, function() app:pop() end, here) end)
       end,
     }
     local heading = ui.status{ segments = { { text = title } }, icons = icons }
+    local stale = stale_notice(function() return failure end)
+    local function open_new()
+      app:pop()
+      return on_new(known and known.panes or {})
+    end
     local new_pane = ui.button{ label = path_label or "Open &new Files pane", width = path_label and 14 or 23,
-      on_press = function() app:pop() on_new() end }
+      on_press = open_new }
     picker = ui.app{
       host = app.host,
       body = ui.column{
-        heading, ui.rule(), panes,
+        heading, ui.rule(), stale, panes,
         ui.row{ height = 1, new_pane },
       },
       search = panes, icons = icons, focus = panes,
@@ -114,23 +141,24 @@ function M.new(ui, fs, icons)
       on_layout = function(page, w, h)
         columns[2].fit, columns[4].fit = math.min(22, math.floor(w / 4)), math.min(30, math.floor(w / 4))
         heading.hidden, page.body[2].hidden = h < 4, h < 6
+        stale.hidden = not (known and failure) or h < 3
+        if not known then panes.empty = no_rows(page:observed("panes")) end
       end,
       hints = { { "↵", "Choose", "success", action = "open" },
         { "Esc", "Back", "muted", action = "quit" } },
     }
     app:push(picker)
-    picker:effect("panes", function(exec)
-      local targets, err, asking = load(exec)
-      if not targets then
-        panes.empty = ui.readable_error(err or "Could not list Files panes")
-        return
-      elseif #targets == 0 then
-        app:pop()
-        return on_new()
-      end
-      here, ids, panes.empty = asking, pane_ids(targets), nil
+    picker:observe("panes", query("panes", {}, load), function(answer, result)
+      local first = not answered
+      answered, failure = true, result.error
+      if not answer or failure then return end
+      known = answer
+      -- Only the first answer goes on by itself, and only from the page that asked.
+      if first and #answer.panes == 0 and panes.query == ""
+        and app.pages[#app.pages] == picker and #picker.pages == 0 then return open_new() end
+      here, ids, panes.empty = answer.own, pane_ids(answer.panes), "No other Files panes"
       local ordered = {}
-      for i, pane in ipairs(targets) do ordered[i] = pane end
+      for i, pane in ipairs(answer.panes) do ordered[i] = pane end
       table.sort(ordered, function(a, b)
         local _, ra = where(a, here)
         local _, rb = where(b, here)
@@ -209,7 +237,7 @@ function M.new(ui, fs, icons)
     if spec.destination then
       local ids = pane_ids({ spec.source, spec.destination })
       local dest = spec.destination
-      local caption = picked_ids[app] and picked_ids[app][dest.id]
+      local caption = picked_ids(app) and picked_ids(app)[dest.id]
       from = { { ids[spec.source.id], "info" } }
       to = { { icons ~= false and host_icon(dest.loc) .. " " or "", host_style(dest.loc) },
         { caption and #caption > #ids[dest.id] and caption or ids[dest.id], "info" } }
@@ -247,15 +275,17 @@ function M.new(ui, fs, icons)
             loc = { host = target.host, path = parent } }
         end
       end
-      peers, layout_peers = endpoints(spec.source, destination, themed_icons, picked_ids[app])
+      peers, layout_peers = endpoints(spec.source, destination, themed_icons, picked_ids(app))
     end
     -- Inspect one folder at a time. Include dotfiles and never follow symlinks.
     -- These rows are read-only and cannot change the pending set of roots.
     local function inspect(loc, directory)
-      local view
+      local view, failure, known
+      local address = ui.label{ text = fs.format(loc), style = "muted", hidden = not directory }
+      local stale = stale_notice(function() return failure end)
       if directory then
         view = ui.list{
-          items = {}, empty = "Reading…",
+          items = {}, id_of = function(e) return e.path end,
           format = function(e) return ui.display(e.name) .. (e.kind == "directory" and "/" or "") end,
           on_open = function(_, e) inspect({ host = loc.host, path = e.path }, e.kind == "directory") end,
         }
@@ -264,8 +294,14 @@ function M.new(ui, fs, icons)
       end
       local page = ui.app{
         host = app.host, body = ui.column{ ui.section{ title = directory and "Folder contents" or "Delete path" },
-          ui.label{ text = fs.format(loc), style = "muted", hidden = not directory }, view },
-        focus = view, selection_value = function()
+          address, stale, view },
+        focus = view,
+        on_layout = directory and function(self, _, h)
+          stale.hidden = not (known and failure) or h < 3
+          address.hidden = not stale.hidden and h < 5
+          view.empty = known and "Empty folder" or no_rows(self:observed("contents"))
+        end or nil,
+        selection_value = function()
           local entry = directory and view:current()
           return fs.format(entry and { host = loc.host, path = entry.path } or loc)
         end,
@@ -273,11 +309,13 @@ function M.new(ui, fs, icons)
       }
       app:push(page)
       if directory then
-        page:effect("contents", function(exec)
-          local entries, err = fs.list(loc, exec)
-          view.empty = err and ui.readable_error(err) or "Empty folder"
-          view:set_items(entries or {})
-        end)
+        page:observe("contents", query("contents", loc, function(exec) return fs.list(loc, exec) end),
+          function(entries, result)
+            failure = result.error
+            if not entries or failure then return end
+            known = true
+            view:set_items(entries)
+          end)
       end
     end
     local function exact_paths(_, item)
@@ -337,16 +375,31 @@ function M.new(ui, fs, icons)
     }
 
     local function show_members()
-      local reader = ui.rich_text{ paragraphs = { "Reading…" } }
-      local page = ui.app{ host = app.host, body = ui.column{ ui.section{ title = "Archive members" }, reader },
-        focus = reader, hints = { ui.close_hint }, shortcuts = ui.reader_shortcuts{ title = "Archive members" } }
+      local loc, failure, shown = jobs[1].from, nil, nil
+      local reader = ui.rich_text{ paragraphs = { "Loading…" } }
+      local stale = stale_notice(function() return failure end)
+      -- The text on screen stays until there is another one.
+      local function show(page, _, h)
+        local state = page:observed("members")
+        failure = state.error
+        stale.hidden = not (state.data and failure) or h < 3
+        local lines = state.data or (state.fetching or not failure) and "Loading…" or failure
+        if lines == shown then return end
+        shown = lines
+        if lines == failure then lines = { { { ui.readable_error(failure), "warning" } } } end
+        reader:set_content(type(lines) == "table" and lines or { lines }, true)
+      end
+      local page = ui.app{ host = app.host, body = ui.column{ ui.section{ title = "Archive members" }, stale, reader },
+        focus = reader, on_layout = show, hints = { ui.close_hint },
+        shortcuts = ui.reader_shortcuts{ title = "Archive members" } }
       app:push(page)
-      page:effect("members", function(exec)
-        local text, err = spec.members(jobs[1].from, exec)
+      page:observe("members", query("members", loc, function(exec)
+        local text, err = spec.members(loc, exec)
+        if not text then return nil, err end
         local lines = {}
-        for line in (text or ""):gmatch("[^\r\n]+") do lines[#lines + 1] = ui.display(line) end
-        reader:set_content(#lines > 0 and lines or { err and ui.readable_error(err) or "Empty archive" })
-      end)
+        for line in text:gmatch("[^\r\n]+") do lines[#lines + 1] = ui.display(line) end
+        return #lines > 0 and lines or { "Empty archive" }
+      end))
     end
     local work = ui.operation{ once = true }
     local page
@@ -398,7 +451,7 @@ function M.new(ui, fs, icons)
         heading.hidden, peers.hidden = h < (danger and 6 or 5), h < (danger and 5 or 4)
         manifest.hidden, items.hidden = running or h < 7, h < (danger and 3 or 2)
         -- One item stays in view beside the progress, or the reason of a failure.
-        work.height = running and math.max(1, math.min(work:rows(), h - 1)) or 0
+        work.height = running and math.max(1, math.min(work:rows(w), h - 1)) or 0
         if running then
           heading.hidden, peers.hidden = h < work.height + 4, h < work.height + 7
           items.hidden = h < work.height + 2

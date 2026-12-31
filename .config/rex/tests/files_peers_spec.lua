@@ -187,7 +187,7 @@ describe("Files and its other panes", function()
 
     it("is there at once and keeps the keys until the choice has been looked up", function()
       shows("Copy to Files pane")
-      shows("Reading…")
+      shows("Loading…")
       assert.equal("panes", waiting())
       answer("panes")
       assert.same({ "list with names" }, looks)

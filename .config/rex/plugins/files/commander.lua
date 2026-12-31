@@ -851,13 +851,12 @@ function M.new(ui, fs, ops, opts)
     local source = { id = panes.id, label = panes.label or "Files", loc = at(panel.loc, panel.loc.path) }
     -- Preserve the exact ID and location the user saw, including when the
     -- registry updates its own target records in place while a dialog is open.
-    local choices = {}
     local function load_panes(exec)
       local targets, err, own = panes.list(exec, true)
-      if not targets then return nil, err end
-      source.label = own and own.label or source.label
+      if not targets then return nil, err or "Could not list Files panes" end
+      local choices = {}
       for i, target in ipairs(targets) do choices[i] = snapshot_target(target) end
-      return choices, nil, own
+      return { panes = choices, own = own }
     end
     local function select_target(destination, exec, close, found)
       local target, why = current_target(source, destination, exec, found)
@@ -865,7 +864,10 @@ function M.new(ui, fs, ops, opts)
       if not target then return app:notify(why, "warning") end
       picked({ source = source, destination = snapshot_target(target) })
     end
-    transfer_ui.pick(app, title, load_panes, select_target, function()
+    transfer_ui.pick(app, title, load_panes, function(destination, exec, close, own)
+      source.label = own and own.label or source.label
+      return select_target(destination, exec, close)
+    end, function(choices)
       if enter_path then
         return enter_path({ source = source, destination = { custom = true, loc = source.loc } }, choices)
       end
