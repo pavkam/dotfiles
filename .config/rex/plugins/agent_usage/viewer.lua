@@ -29,11 +29,8 @@ local function allowance_style(remaining)
 end
 
 local scan = assert(loadfile(ui.plugin_dir() .. "scan.lua"))(rex, agents, ui.local_time)
-local where
-if not ui.remote then where = ui.host.here(rex) end
 local function host_badge(available)
-  if not where then return {} end
-  return ui.host.badge(where, math.max(available + 4, ui.host.badge_min), nil, "This machine")
+  return ui.host.badge(ui.host.here(), math.max(available + 4, ui.host.badge_min), nil, "This machine")
 end
 local function updated_status()
   return ui.status{ left = function()
@@ -43,12 +40,6 @@ local function updated_status()
   end }
 end
 local header = ui.rule{ badge = host_badge }
-if ui.remote then
-  header.effect = function(_, exec)
-    where = ui.host.here{ exec = exec }
-    return true
-  end
-end
 local updated = updated_status()
 
 local billing_types = {

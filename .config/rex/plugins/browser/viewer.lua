@@ -243,7 +243,7 @@ app = ui.app {
   end,
   body = ui.column{ field, ui.rule{ badge = function(w)
     -- The shared route badge: listeners and loopback addresses are read where it says.
-    local shown = app.where or ui.host.here(rex)
+    local shown = app.where or ui.host.here()
     local badge = ui.host.badge(shown, w, icons) or {}
     local item = list:current()
     if item and item.listening then

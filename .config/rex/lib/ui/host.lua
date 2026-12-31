@@ -222,21 +222,32 @@ local function cwd_from(rex_host, block, pid, kind)
   return nil, nil, pwd
 end
 
-local local_name
--- This machine's short host name, read once.
+-- This machine's short host name, once it is known. A failure is never kept in its place.
+local machine
+local function read_name(exec)
+  local result = exec and exec({ "hostname" }, { timeout = 2 })
+  machine = result and result.ok and result.stdout:match("^([^.%s]+)") or machine
+  if machine then return machine end
+  return nil, "This machine did not say its name"
+end
+-- The name for code that can wait, such as a script or a fetch. After a failure
+-- it is "Rex host" for half a minute, since a lookup of a pane asks every second.
+local retry_at = 0
 function host.local_name(rex_host)
-  if local_name == nil then
-    local result = rex_host and rex_host.exec and rex_host.exec({ "hostname" }, { timeout = 2 })
-    local_name = result and result.ok and result.stdout:match("^([^.%s]+)") or "Rex host"
+  if not machine and os.clock() >= retry_at and not read_name(rex_host and rex_host.exec) then
+    retry_at = os.clock() + 30
   end
-  return local_name
+  return machine or "Rex host"
 end
 
--- The same name for a badge. A frame never waits for it: "Rex host" until then.
-local function shown_name(rex_host)
-  if local_name or not ui.drawing then return host.local_name(rex_host or rex) end
-  return ui.query{ key = { "ui.host", "name" }, stale = math.huge,
-    fetch = function(exec) return host.local_name({ exec = exec }) end }.data or "Rex host"
+-- The same name for a badge, "Rex host" until it is known. A frame asks for it
+-- with a query, and nothing else that shows a place ever waits for it.
+local function shown_name()
+  if not machine and ui.drawing then
+    ui.query{ key = { "ui.host", "name" }, stale = math.huge, recover = 5, pulse = false, refresh = false,
+      fetch = read_name }
+  end
+  return machine or "Rex host"
 end
 
 local function local_place(rex_host, block, process, evidence)
@@ -921,9 +932,11 @@ local badge_icons = { ["local"] = "local", ssh = "host", container = "remote", r
 -- The place for data on the viewer's own machine: "Local", or the Rex host
 -- the viewer was bundled to. Plugins whose data does not follow a pane
 -- (a store, a browsed location) pass it to host.route and host.segment.
-function host.here(rex_host)
+-- It never runs a command. Ask for it in every frame, since a Rex host's name
+-- comes a moment later.
+function host.here()
   if ui.remote then
-    return { kind = "local", rex = true, id = "rex", label = shown_name(rex_host) }
+    return { kind = "local", rex = true, id = "rex", label = shown_name() }
   end
   return { kind = "local", id = "local", label = "Local" }
 end
@@ -1129,7 +1142,7 @@ end
 -- Returns nil and a reason when the pane moved, closed or cannot be read, and
 -- the action must not run. A page that follows no pane keeps its own place.
 function host.verify(exec, app, expected)
-  local source, where = app.where_source, app.where or host.here(rex)
+  local source, where = app.where_source, app.where or host.here()
   if source then
     where = host.where({ exec = exec, block = source.rex.block }, source.block, nil,
       { discover = source.discover, peek = source.peek, fresh = true })

@@ -239,7 +239,7 @@ local function board_route(width)
   elseif remote and host then
     place = ui.host.remote_place(host, "Mesh → ")
   elseif host then
-    place = ui.host.here(rex)
+    place = ui.host.here()
   else
     return
   end

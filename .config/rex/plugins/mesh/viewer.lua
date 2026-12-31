@@ -51,9 +51,8 @@ local function follow(page, show)
   end
 end
 
-local where = not ui.remote and ui.host.here(rex) or nil
 local function host_badge(available)
-  return where and ui.host.badge(where, math.max(available, ui.host.badge_min), nil, "This machine") or {}
+  return ui.host.badge(ui.host.here(), math.max(available, ui.host.badge_min), nil, "This machine")
 end
 
 if rex.args.detail_kind then

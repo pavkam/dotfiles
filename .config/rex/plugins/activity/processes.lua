@@ -714,7 +714,7 @@ local function signal_key(self, key, entry, root)
       message = "The host of the work pane is not known"
       return true
     end
-    local where = remote(self.where) or ui.host.here(rex)
+    local where = remote(self.where) or ui.host.here()
     local host = ui.host.label(where) or where.label or "Local"
     local target = { pid = entry.pid, identity = entry.identity, signal = key, host_id = where.id }
     -- Until the command starts, another selection takes the answer back.
@@ -827,7 +827,7 @@ end
 local scope_spans
 local function scope_badge(available)
   -- Lead with the shared route badge (Local, SSH → host, Rex → host), then the scope.
-  local where = app and (remote(app.where) or ui.host.here(rex))
+  local where = app and (remote(app.where) or ui.host.here())
   if not where then return scope_spans(available) end
   local host = ui.host.badge(where, math.max(0, available - 12), icons) or {}
   -- The badge hides itself in narrow panes; then show the scope alone.

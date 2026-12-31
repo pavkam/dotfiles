@@ -1648,7 +1648,7 @@ local header = ui.status{
       { text = files:display_path(repo.root), icon = folder_icon, tail = true } }
     if ui.compact() then list[3] = nil end
     -- Lead with the shared route badge (Local, SSH → host, Rex → host) when it fits.
-    local place = ui.host and (ssh_host and ui.host.remote_place(ssh_host) or ui.host.here(rex))
+    local place = ui.host and (ssh_host and ui.host.remote_place(ssh_host) or ui.host.here())
     local badge = place and ui.host.segment(place, w, icons)
     if badge then table.insert(list, 1, badge) end
     return list

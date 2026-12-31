@@ -641,7 +641,7 @@ local function submit(app)
   }
   -- The change keeps the row it was asked for, wherever the selection goes.
   pending = { row = row.id, listener_id = row.listener_id, old = old, remove = form.remove, target = target,
-    port = port, host_id = (app.where or ui.host.here(rex)).id }
+    port = port, host_id = (app.where or ui.host.here()).id }
   finish()
   changes:run(pending)
 end
@@ -675,7 +675,7 @@ if tabs and options.tab_options then
       { { tostring(total), "accent" } },
     }
     -- Lead with the shared route badge (Local, SSH → host, Rex → host).
-    local where = app and (remote(app.where) or ui.host.here(rex))
+    local where = app and (remote(app.where) or ui.host.here())
     local host = where and ui.host.badge(where, math.max(0, available - 8), icons) or {}
     if ui.measure(host) == 0 then host = {} end
     local room = available - (#host > 0 and ui.measure(host) + 3 or 0)

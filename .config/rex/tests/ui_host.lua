@@ -408,7 +408,7 @@ do -- badge and follow
   end
   ui.remote = true
   eq(host.mode(here), "rex", "a bundled viewer works beside its data")
-  eq(host.here({ exec = function() return { ok = true, stdout = "devbox.lan\n" } end }).label, host.local_name())
+  eq(host.here().label, host.local_name())
   ui.remote = nil
 end
 
@@ -561,7 +561,7 @@ do -- A bundled viewer's host name never holds up a frame
       kill = function() end }
     return job
   end }, { __call = function() waited = waited + 1 return { ok = true, stdout = "devbox.lan\n" } end }) }
-  local page = own.app{ host = rex_host, body = own.label{ text = function() return own.host.here(rex_host).label end },
+  local page = own.app{ host = rex_host, body = own.label{ text = function() return own.host.here().label end },
     hints = { own.close_hint } }
   local function shown() return plainline(table.concat(page:frame(60, 8), "\n")) end
   eq(shown():find("Rex host", 1, true) ~= nil, true, "a stand-in until the name is known")
@@ -570,7 +570,7 @@ do -- A bundled viewer's host name never holds up a frame
   job.result = { ok = true, stdout = "devbox.lan\n" }
   page:poll_work(2)
   eq(shown():find("devbox", 1, true) ~= nil, true) eq(waited, 0)
-  eq(own.host.here(rex_host).id, "rex", "a late name is no other host")
+  eq(own.host.here().id, "rex", "a late name is no other host")
 end
 
 do -- /proc argv reader on Linux

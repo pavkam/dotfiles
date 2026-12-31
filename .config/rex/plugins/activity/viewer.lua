@@ -844,7 +844,7 @@ local function machine_badge(available)
     return { { ui.host.label(where, available) or where.label or "Remote", "accent" } }
   end
   local name = rates and rates.host and rates.host ~= "" and rates.host or "This machine"
-  local badge = ui.host and ui.host.badge(ui.host.here(rex), available, rex.args.icons ~= false, name)
+  local badge = ui.host and ui.host.badge(ui.host.here(), available, rex.args.icons ~= false, name)
   if badge and ui.measure(badge) > 0 then return badge end
   if ui.measure({ { name } }) <= available then return { { name, "accent" } } end
 end
@@ -1459,7 +1459,7 @@ local function process_metrics(pid)
       return rates, p
     end,
     -- The machine of the process, or nil while it is being looked up.
-    place = function() return sampler.where_id and (sampler.where or ui.host.here(rex)) or nil end,
+    place = function() return sampler.where_id and (sampler.where or ui.host.here()) or nil end,
     host_changed = function() return sampler.host_changed end,
     connections = connections, size = size_text, count = count_text,
     follow = start_samples, refresh = refresh_sample, toggle = toggle_sampling,

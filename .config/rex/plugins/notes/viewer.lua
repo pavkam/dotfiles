@@ -320,7 +320,7 @@ local metadata, second_line = ui.status{ icons = icons }, ui.status{ icons = ico
 local editor_location = ui.status{ icons = icons }
 local editing = ui.column{ editor_location, editor, metadata, second_line }
 local function place(store)
-  return store.host and ui.host.remote_place(store.host) or ui.host.here(rex)
+  return store.host and ui.host.remote_place(store.host) or ui.host.here()
 end
 local function destination(store, git)
   if not store.directory then return "Home" end

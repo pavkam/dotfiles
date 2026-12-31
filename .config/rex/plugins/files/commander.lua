@@ -634,7 +634,7 @@ function M.new(ui, fs, ops, opts)
     -- The shared route badge says how Files works here: Local, SSH → host
     -- (commands sent from this machine) or Rex → host (a bundled viewer).
     local w = panel.header_width or 80
-    local place = ui.host and (panel.loc.host and ui.host.remote_place(panel.loc.host) or ui.host.here(rex))
+    local place = ui.host and (panel.loc.host and ui.host.remote_place(panel.loc.host) or ui.host.here())
     local badge = place and ui.host.segment(place, math.max(w, ui.host.badge_min), opts.icons)
       or { text = panel.loc.host or "Local",
         icon = ui.glyph(panel.loc.host and "host" or "local", opts.icons == false and "unicode" or nil) }
