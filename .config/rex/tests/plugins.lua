@@ -34,8 +34,11 @@ local function launch(name, host, filesystem, args, reload_state)
     end
     return ui.file_view(opts)
   end
+  -- A viewer is a process of its own, so a board never finds the answers of
+  -- another. The other views still share the host of their fixture.
+  local process = name == "tasks" and setmetatable({}, { __index = host, __newindex = host }) or host
   function facade.app(opts)
-    opts.host = host
+    opts.host = process
     app = ui.app(opts)
     function app:exec(...) return host.exec(...) end
     function app:run(status, active)
@@ -48,10 +51,15 @@ local function launch(name, host, filesystem, args, reload_state)
   host.args = args or { source_block = "fixture", path = name == "notes" and "notes" or nil, store = "store" }
   host.session_id, host.block_id = "test", "viewer"
   local compile = loadstring or load
-  assert(compile("local ui, rex, io = ...\n" .. source, "@" .. path))(facade, host, filesystem)
+  assert(compile("local ui, rex, io = ...\n" .. source, "@" .. path))(facade, process, filesystem)
   local expected = host.args.commit_id and "rex-commit" or host.args.log_ref and "rex-git-log" or "rex-" .. name:gsub("_", "-")
   check(app.status.app == expected, name)
   if app.on_tick then app:on_tick(os.time()) end
+  -- A board asks for its rows with the first turn of the loop.
+  -- It may open a dialog, which is an app too.
+  local viewer = app
+  if name == "tasks" and app.observers then for _ = 1, 2 do app:poll_work() end end
+  app = viewer
   check(not app:binding("\17") and not app:binding("[113;5u"), "Ctrl+Q must not dismiss " .. name)
   return app, current
 end
@@ -2919,7 +2927,8 @@ do
 end
 
 do
-  local request, paged
+  -- What was asked last. Waiting for news is not a question.
+  local request, received, paged
   local revision, watch_revision = 1, 0
   local feeds = { ready = {}, scopes = {}, artifacts = {} }
   local function item(id, kind, title, description, parent, total, status)
@@ -2946,33 +2955,37 @@ do
     { id = 1, item = 1, kind = "project", action = "created", changes = {},
       agent = "Planner", block_id = "block:plan", at = "2026-01-01T01:02:03.000Z" },
   }
-  local function reply()
-    if request.op == "search" then
-      check(request.tab == "tree" and request.query == "unloaded")
+  -- A real reply is decoded anew each time, so a change shows as one.
+  local function decoded(value)
+    if type(value) ~= "table" then return value end
+    local base, result = getmetatable(value), {}
+    for name, field in pairs(base and type(base.__index) == "table" and base.__index or {}) do
+      result[name] = decoded(field)
+    end
+    for name, field in pairs(value) do result[name] = decoded(field) end
+    return result
+  end
+  local function board_answer()
+    if received.op == "search" then
+      check(received.tab == "tree" and received.query == "unloaded")
       return { items = { item(500, "task", "A result from the board", "Source task description", lane.id, 0, "in review") } }
-    elseif request.op == "event" then
-      -- A real reply is decoded anew each time, so a change shows as one.
+    elseif received.op == "event" then
       for _, entry in ipairs(events) do
-        if entry.id == request.id then
-          local base, sent = getmetatable(entry), {}
-          for field, content in pairs(base and base.__index or {}) do sent[field] = content end
-          for field, content in pairs(entry) do sent[field] = content end
-          return sent
-        end
+        if entry.id == received.id then return entry end
       end
-    elseif request.op == "get" then return by_id[request.id]
-    elseif request.op == "set_limits" then return { id = request.id, version = request.version + 1 }
+    elseif received.op == "get" then return by_id[received.id]
+    elseif received.op == "set_limits" then return { id = received.id, version = received.version + 1 }
     end
     local data = { revision = revision, watch_revision = watch_revision, decision_count = #(feeds.decisions or {}) }
-    if request.since == revision and request.since_watch == watch_revision then return data end
-    data.item = by_id[request.id]
-    if request.tab == "details" then return data end
-    if feeds[request.tab] then
+    if received.since == revision and received.since_watch == watch_revision then return data end
+    data.item = by_id[received.id]
+    if received.tab == "details" then return data end
+    if feeds[received.tab] then
       local rows = {}
-      local cursor = request.cursor or 0
-      for _, entry in ipairs(feeds[request.tab]) do
+      local cursor = received.cursor or 0
+      for _, entry in ipairs(feeds[received.tab]) do
         if entry.id > cursor then
-          if #rows == request.limit then data.next_cursor = rows[#rows].id break end
+          if #rows == received.limit then data.next_cursor = rows[#rows].id break end
           rows[#rows + 1] = entry
         end
       end
@@ -2980,23 +2993,23 @@ do
       return data
     end
     local rows = { project, lane, task }
-    if request.folded == "1" then rows = { project } end
-    if request.folded == "3" then rows = { project, lane } end
-    if request.tab == "tree" and not request.id then
+    if received.folded == "1" then rows = { project } end
+    if received.folded == "3" then rows = { project, lane } end
+    if received.tab == "tree" and not received.id then
       rows[#rows + 1] = other
-    elseif request.tab == "history" then
+    elseif received.tab == "history" then
       rows = events
-    elseif request.tab == "tree" and request.id == other.id then
+    elseif received.tab == "tree" and received.id == other.id then
       rows = { other }
-    elseif request.id and request.tab ~= "tree" then
+    elseif received.id and received.tab ~= "tree" then
       rows = {}
-      if request.tab == "work" then
+      if received.tab == "work" then
         for _, child in ipairs(by_id) do
-          if child.parent == request.id then rows[#rows + 1] = child end
+          if child.parent == received.id then rows[#rows + 1] = child end
         end
       end
-    elseif paged and not request.folded then
-      if request.cursor == lane.id then
+    elseif paged and not received.folded then
+      if received.cursor == lane.id then
         data.context, data.items = { project, lane }, { task }
       else
         data.items, data.next_cursor = { project, lane }, lane.id
@@ -3005,6 +3018,11 @@ do
     end
     data.items = rows
     return data
+  end
+  local function reply()
+    local data = board_answer()
+    -- The rows of a board are shared, so the checks can change one in place.
+    return (received.op == "event" or received.tab == "details") and decoded(data) or data
   end
   local note = { id = 11, kind = "comment", item = comment.id, action = "created", agent = "Builder",
     block_id = "block:builder", pane_program = "claude",
@@ -3080,6 +3098,8 @@ do
         end
         local sent = {}
         for name, value in pairs(options.stdin) do sent[name] = value end
+        -- Waiting for news is not a read.
+        if sent.since then return { ok = true, stdout = { revision = 1 } } end
         requests[#requests + 1] = sent
         local empty = sent.repository == nil and not (located and located.reason == "agent")
         return { ok = true, stdout = { revision = 1, items = empty and {} or rows, located = sent.locate and located or nil } }
@@ -3110,8 +3130,8 @@ do
     has(footer(mine, 90, 20), "F3 Boards")
 
     local empty = open_board({ repository = "/work", reason = "folder", empty = true, others = 1 })
-    check(#empty.pages == 1 and listed[5] == "/work" and listed[6] == "fixture")
     local card = screen(empty, 90, 24)
+    check(#empty.pages == 1 and listed[5] == "/work" and listed[6] == "fixture")
     for _, text in ipairs({ "No projects in work", "● work", "1/2", "2 projects", "2m ago", "~/tools", "None" }) do has(card, text) end
     has(screen(empty, 46, 20), "2 projects")
     check(empty.pages[1].focus:current().name == "tools", "Start on a board that has projects")
@@ -3192,6 +3212,7 @@ do
     ui.double_click_seconds = 10
     for _ = 1, 2 do direct:handle("click", 5, 15) direct:handle("release", 5, 15) end
     ui.double_click_seconds = window
+    screen(direct, 90, 24)
     check(#direct.pages == 0 and #requests > before and requests[#requests].repository == "/work", "A double-click opens a folder")
     local record = launch("tasks", boards_host, nil, { board = "local", source_block = "fixture", record_id = 5, record_kind = "project" })
     key(record, "boards")
@@ -3223,7 +3244,8 @@ do
         return { ok = true, stdout = "board" }
       end,
       json = { encode = function(args)
-        request = args
+        received = args
+        if not args.since then request = args end
         if args.op == "update" or args.op == "block" or args.op == "cancel" then written = args end
         return args.op
       end, decode = reply },
@@ -3336,7 +3358,7 @@ do
     check(args.collection == "decisions" and args.project == project.id and args.board == "shared")
     local pane = start(args)
     check(request.id == project.id and request.tab == "decisions")
-    check(pane.auto_refresh.idle_every == 1 and root.auto_refresh.idle_every == 10)
+    check(pane.observers.news.def.idle_every == 1 and root.observers.news.def.idle_every == 10)
     local queue = screen(pane, 90, 22)
     has(queue, "Ship the import feature now?")
     check(not queue:find("Decisions", 1, true), "The native pane already names the Decisions list")
@@ -3457,8 +3479,7 @@ do
     check(writes == 2)
     job.result = { ok = false, stderr = "Version changed" }
     has(screen(form), "Version changed")
-    pane.refresh_state = { mode = "idle" }
-    pane:on_tick(os.time())
+    follow_pane(pane)
     check(not form.closed and pane:selection_value() == pending.decision_request)
     pending.version = 20
     pending.coordinator, pending.destination = nil, "general queue"
@@ -3486,7 +3507,8 @@ do
       { type = "text", prompt = "Where?" },
     }
     feeds.decisions, comment_layer = { pending }, nil
-    pane:on_tick(os.time())
+    revision = revision + 1
+    follow_pane(pane)
     local next_row = screen(pane)
     has(next_row, "3 questions")
     has(next_row, "1. Format?")
@@ -3521,7 +3543,8 @@ do
     screen(form)
     check(form.closed)
     feeds.decisions, comment_layer = {}, nil
-    pane:on_tick(os.time())
+    revision = revision + 1
+    follow_pane(pane)
     has(screen(pane), "No decisions waiting")
     split, comment_layer = nil, nil
   end
@@ -4186,6 +4209,7 @@ do
       check(tabs.items[offset].key ~= "timeline" and tabs.items[offset].key ~= "inbox")
       local i = offset % #tabs.items + 1
       board:handle("click", 3, tabs.hits[i][1])
+      screen(board, 100, 32)
       local frame = board:frame(100, 32)
       check(request.id == record.id and request.tab == tabs.items[i].key)
       check(frame[1] == header, "Switching tabs moved or changed the record heading")
@@ -4431,6 +4455,7 @@ do
   end
   local function tick()
     board:on_tick(os.time() + 3)
+    follow_pane(board)
     return screen(board)
   end
   paged = false
@@ -4524,6 +4549,7 @@ do
     check(not written and comment_layer.layout.block.options.command[4].comment_target.id == task.id)
     comment_layer = nil
     task.status = "blocked"
+    key(board, "refresh")
     for _, code in ipairs({ "\2", "[98;5u" }) do
       key(board, board:binding(code))
       check(not written and not comment_layer, "Ctrl+B cannot decide a blocked task")
@@ -4932,20 +4958,41 @@ do
   local function reply(app, data)
     data.route = { origin = "mac", host = "hub.cloud" }
     jobs[#jobs].result = { ok = true, stdout = data }
-    app:poll_read()
+    app:poll_work()
     return screen(app, 105, 22)
   end
   local board = launch("tasks", host, nil, { store = "store", board = "team", project = 1 })
   local function settle(view)
-    view:poll_named(os.clock() + 0.13)
+    for i = 1, 2 do view:poll_work(os.clock() + 0.13 * i) end
+  end
+  -- Rows are on their way. Waiting for news is not reading.
+  local function reading(view)
+    local read = view:observed("target") or view:observed("page")
+    return read ~= nil and read.fetching
+  end
+  local function news(view) return assert(view:observed("news"), "The board waits for news") end
+  -- After a failure the board asks by itself, beside a read the user asks for.
+  -- Answer both, and let the next wait begin.
+  local function recover(view, make)
+    for _, job in ipairs(jobs) do
+      if not job.result and not job.killed and not job.request.since then
+        local data = make()
+        data.route = { origin = "mac", host = "hub.cloud" }
+        job.result = { ok = true, stdout = data }
+      end
+    end
+    local frame = screen(view, 105, 22)
+    follow_pane(view)
+    check(jobs[#jobs].request.since and not reading(view))
+    return frame
   end
   local function waiting(view, frame, tab)
-    check(view.loading and view.pulse_start)
+    check(view.pulse_start)
     check(not frame:find("Loading", 1, true), "Keep loading feedback out of the tab content")
     local lines = view:frame(80, 18)
     has(lines[view.divider_row], "━")
     settle(view)
-    check(jobs[#jobs].request.tab == tab and view.pending_read)
+    check(jobs[#jobs].request.tab == tab and reading(view))
     check(not screen(view, 44, 12):find("Loading", 1, true))
   end
   local initial = screen(board)
@@ -4958,14 +5005,13 @@ do
     "History keeps its headings while the footer shows progress")
   has(screen(board, 44, 12), "Change")
   check(jobs[1].killed and tabs.index == 2 and #jobs == 1)
-  board:on_tick(os.time() + 5)
   key(board, "open")
   check(#jobs == 1 and not board:selection_value(), "No poll or action during the debounce")
   waiting(board, key(board, "tab"), "ready")
   check(#jobs == 2 and jobs[2].request.tab == "ready", "Only the final selection starts a read")
   jobs[1].result = { ok = true, stdout = { deleted = true } }
-  board:poll_read()
-  check(not board.closed and board.loading)
+  board:poll_work()
+  check(not board.closed and reading(board))
   has(reply(board, { revision = 8, items = {} }), "No tasks ready to claim")
   waiting(board, key(board, "backtab"), "history")
   local event = { id = 4, item = 1, kind = "task", agent = "Worker", block_id = "block:w@worker-2",
@@ -4974,25 +5020,24 @@ do
   for _, label in ipairs({ "mac", "Mesh → hub.cloud", "Host", "Worker", "worker-2" }) do
     has(log, label)
   end
-  check(not board.loading and not board.pending_read)
+  check(not reading(board))
   do
     local ready = key(board, "tab")
     has(ready, "No tasks ready to claim")
     check(not ready:find("Loading", 1, true), "An empty result is still a loaded table")
     local again = key(board, "backtab")
     has(again, "Worker")
-    check(board.loading and again:find("━", 1, true) and not again:find("Loading", 1, true),
+    check(again:find("━", 1, true) and not again:find("Loading", 1, true),
       "Returning to History keeps the rows and uses the footer during debounce")
     settle(board)
-    check(jobs[#jobs].request.tab == "history" and board.pending_read)
+    check(jobs[#jobs].request.tab == "history" and reading(board))
     has(screen(board, 105, 22), "Worker")
     has(reply(board, { revision = 3, items = { event } }), "Worker")
   end
-  board:on_tick(os.time() + 5)
   local poll = jobs[#jobs]
-  check(poll.request.since == 3 and not board.loading and not board:poll_read())
+  check(poll.request.since == 3 and not reading(board) and not news(board).fetching)
   has(screen(board), "Worker")
-  board:on_tick(os.time() + 10)
+  follow_pane(board)
   check(jobs[#jobs] == poll, "No duplicate poll while waiting for SSH")
   waiting(board, key(board, "backtab"), "tree")
   check(poll.killed and not jobs[#jobs].request.since)
@@ -5002,8 +5047,7 @@ do
   local project = { id = 1, kind = "project", title = "Cross-host", effective_status = "open", completed = 0,
     total = 1, agent = "Reviewer", block_id = "block:r@mac", coordinator = { agent = "Alex", block_id = "block:a@mac" } }
   local progress = reply(board, { revision = 4, stamp = "four", items = { project, task } })
-  board:on_tick(os.time() + 5)
-  check(jobs[#jobs].request.since == 4 and jobs[#jobs].request.stamp == "four" and not board.loading)
+  check(jobs[#jobs].request.since == 4 and jobs[#jobs].request.stamp == "four" and not reading(board))
   reply(board, { revision = 5, items = { project, task } })
   do
     local cached = board:reload_state()
@@ -5015,8 +5059,8 @@ do
     has(slow, "Publish a revision")
     has(slow, "Task board took too long")
     check(resumed:reload_state().route.read_only, "Cached read-only boards stay read-only across reloads")
-    resumed:on_tick(os.time() + 5)
-    check(resumed.pending_read and not jobs[#jobs].request.since and not jobs[#jobs].request.timeout,
+    follow_pane(resumed)
+    check(news(resumed).fetching and not jobs[#jobs].request.since and not jobs[#jobs].request.timeout,
       "Verify recovery immediately without waiting for another change")
     has(reply(resumed, { revision = 6, items = { project, task } }), "Publish a revision")
     check(not resumed:reload_state().route.read_only)
@@ -5027,13 +5071,13 @@ do
     -- an unchanged revision and a tab switch mark nothing.
     local list = board.focus
     check(#list:changed_rows() == 0, "An unchanged revision does not glow")
-    board:on_tick(os.time() + 5)
+    follow_pane(board)
     local changed = setmetatable({ effective_status = "in review" }, { __index = task })
     reply(board, { revision = 6, items = { project, changed } })
     local ids = list:changed_rows()
     check(#ids == 1 and ids[1] == task.id, "Only the changed task glows")
     check(list:current() == project, "A live update keeps the selection")
-    board:on_tick(os.time() + 5)
+    follow_pane(board)
     reply(board, { revision = 7, items = { project, task } })
   end
   for _, label in ipairs({ "Owner", "Builder", "Lead", "Alex", "local", "  hub.cloud", "  local" }) do
@@ -5048,14 +5092,14 @@ do
   do
     local held = setmetatable({ effective_status = "unmet prerequisites",
       blocker = { id = 9, kind = "task", title = "Approve release", count = 1 } }, { __index = task })
-    board:on_tick(os.time() + 3)
+    follow_pane(board)
     reply(board, { revision = 6, items = { project, held } })
     board.focus:select_id(held.id)
     local wide = screen(board, 80, 22)
     has(wide, "Claim held by " .. ui.identity("Builder", "claude"))
     has(wide, "Blocked by task #9")
     has(screen(board, 40, 22), "Publish a revision")
-    board:on_tick(os.time() + 3)
+    follow_pane(board)
     reply(board, { revision = 7, items = { project, held } })
     check(board.focus:current() == held, "A quiet refresh keeps the selected task")
   end
@@ -5065,46 +5109,48 @@ do
   has(key(board, "refresh"), "Publish a revision")
   check(jobs[#jobs].request.tab == "tree" and board.focus == visible and board.pulse_start)
   jobs[#jobs].result = { ok = false, stderr = "Offline" }
-  board:poll_read()
+  board:poll_work()
   has(screen(board), "Offline")
   has(screen(board), "⌃R to retry")
   has(screen(board), "Publish a revision")
   check(board.focus == visible, "A failed refresh keeps the current board available")
+  follow_pane(board)
+  local probe = jobs[#jobs]
+  check(news(board).fetching and not probe.request.since, "The board asks by itself whether it is back")
   key(board, "refresh")
-  check(board.loading)
-  has(reply(board, { revision = 4, items = { project, task } }), "Publish a revision")
-  board:on_tick(os.time() + 5)
+  check(reading(board) and jobs[#jobs] ~= probe)
+  has(recover(board, function() return { revision = 4, items = { project, task } } end), "Publish a revision")
   jobs[#jobs].result = { ok = false, stderr = "Disconnected\n" }
-  board:poll_read()
+  board:poll_work()
   has(screen(board), "Disconnected")
   has(screen(board), "Publish a revision")
   key(board, "refresh")
   key(board, "quit")
-  check(board.closed and jobs[#jobs].killed and not board.pending_read)
+  board:shutdown()
+  check(board.closed and jobs[#jobs].killed)
   do
     local queue = launch("tasks", host, nil, { board = "team", collection = "decisions" })
     local locked = { ok = false, stderr = "Could not acquire Tasks lock: /board/.lock" }
-    for _ = 1, 2 do
-      jobs[#jobs].result = locked
-      queue:poll_read()
-    end
+    jobs[#jobs].result = locked
+    queue:poll_work()
+    jobs[#jobs].result = locked
     has(screen(queue), "Board unavailable")
-    check(not queue.pending_read)
-    queue:on_tick(os.time() + 5)
-    check(queue.pending_read and jobs[#jobs].request.tab == "decisions" and not jobs[#jobs].request.since,
+    check(not reading(queue))
+    follow_pane(queue)
+    check(reading(queue) and jobs[#jobs].request.tab == "decisions" and not jobs[#jobs].request.since,
       "A busy first load recovers without Ctrl+R")
     jobs[#jobs].result = { ok = false, timed_out = true }
-    queue:poll_read()
-    queue:on_tick(os.time() + 6)
-    check(queue.pending_read and not queue.loading, "A timed-out first load retries in the background")
+    queue:poll_work()
+    follow_pane(queue)
+    check(reading(queue), "A timed-out first load retries in the background")
     has(reply(queue, { revision = 1, items = {} }), "No decisions waiting")
     key(queue, "quit")
 
     local missing = launch("tasks", host, nil, { board = "team" })
     jobs[#jobs].result = { ok = false, stderr = "Unknown board" }
-    missing:poll_read()
-    missing:on_tick(os.time() + 5)
-    check(not missing.pending_read, "Permanent failures wait for a manual refresh")
+    missing:poll_work()
+    follow_pane(missing)
+    check(not reading(missing), "Permanent failures wait for a manual refresh")
     key(missing, "quit")
   end
   do
@@ -5131,7 +5177,6 @@ do
     local count = #jobs
     has(screen(live, 48, 24), "First update")
     check(#jobs == count, "Following the selection uses the current tree snapshot")
-    live:on_tick(os.time() + 3)
     local arriving = snapshot(2, { a, b, c })
     has(arriving, "Second update")
     check(not arriving:find("Third update", 1, true), "Stage a burst from the bottom")
@@ -5154,7 +5199,7 @@ do
     check(not screen(live, 48, 10):find("Activity ·", 1, true))
     has(screen(live, 90, 22), "Third update")
     ui.set_motion(false)
-    live:on_tick(os.time() + 3)
+    follow_pane(live)
     local still = snapshot(3, { b, c, message(13, "Fourth update"), message(14, "Latest update") })
     has(still, "Latest update")
     ui.set_motion(true)
@@ -5165,14 +5210,13 @@ do
   waiting(record, screen(record), "details")
   waiting(record, key(record, "click", 3, record.body[2].hits[2][1]), "work")
   has(reply(record, { item = task, items = {}, revision = 4 }), "No comments")
-  check(not record.loading and record.focus ~= record.body[2])
+  check(not reading(record) and record.focus ~= record.body[2])
   do
     waiting(record, key(record, "backtab"), "details")
     task.description = "Check the release"
     reply(record, { revision = 4, item = task })
     local reader = record.focus
-    record:on_tick(os.time() + 5)
-    check(jobs[#jobs].request.since == 4 and not record.loading)
+    check(jobs[#jobs].request.since == 4 and not reading(record))
     record:handle("select_right")
     record:handle("select_right")
     local selected = reader:selected_text()
@@ -5193,37 +5237,37 @@ do
       return table.concat(rows, "\n", 1, tree.divider_row - 1)
     end
     local before = content()
-    tree:on_tick(os.time() + 5)
     jobs[#jobs].result = { ok = false, stderr = "Poll interrupted" }
-    tree:poll_read()
+    tree:poll_work()
     has(screen(tree), "Poll interrupted")
-    tree:handle("left")
+    key(tree, "left")
     local fold = jobs[#jobs]
     check(fold.request.folded == "1" and content() == before, "Keep the full tree visible during a fold")
-    tree:handle("right")
+    key(tree, "right")
     check(fold.killed and not jobs[#jobs].request.folded and content() == before, "Superseding a fold keeps the current page")
     reply(tree, open)
-    tree:handle("left")
+    key(tree, "left")
     local compact = reply(tree, closed)
     has(compact, "▸")
     check(not compact:find("Publish a revision", 1, true))
-    local folded_frame = content()
-    tree:handle("right")
-    check(content() == folded_frame, "Keep the folded tree visible during expansion")
+    key(tree, "right")
+    has(content(), "Publish a revision") -- An outline that was read before shows at once.
+    check(reading(tree) and not jobs[#jobs].request.folded, "It is read again all the same")
     jobs[#jobs].result = { ok = false, stderr = "Could not expand" }
-    tree:poll_read()
+    tree:poll_work()
     has(screen(tree), "Could not expand")
-    has(screen(tree), "▸")
-    tree:handle("right")
-    check(not jobs[#jobs].request.folded, "Retrying an unsuccessful expansion starts from the visible outline")
-    has(reply(tree, open), "Publish a revision")
+    has(screen(tree), "Publish a revision")
+    key(tree, "refresh")
+    check(not jobs[#jobs].request.folded)
+    has(recover(tree, function()
+      return { revision = 4, item = project, items = { project, task } }
+    end), "Publish a revision")
     local remote_badge = tree:frame(104, 23)[2]:gsub("\27%[[%d;]*m", "")
     has(remote_badge, "mac")
     check(remote_badge:match("mac .*Mesh → hub%.cloud.*Cross%-host"),
       "The tab divider identifies the project and its route: " .. remote_badge)
     local narrow_badge = tree:frame(13, 23)[2]:gsub("\27%[[%d;]*m", "")
     has(narrow_badge, "hub")
-    tree:on_tick(os.time() + 2)
     reply(tree, { revision = open.revision + 1, items = open.items,
       activity = { summary = "Claimed task", subject_id = 4, agent = "Builder" } })
     has(tree:frame(104, 23)[2], "Claimed task #4")
@@ -5248,13 +5292,12 @@ do
     end
     deliver(1)
     local outline = long.focus
-    check(#outline.items == 25 and not long.pending_read, "A small viewport only requests its first batch")
-    long:on_tick(os.time() + 3)
+    check(#outline.items == 25 and not reading(long), "A small viewport only requests its first batch")
     local first_page_poll = jobs[#jobs]
-    check(first_page_poll.request.since == 1 and not first_page_poll.request.cursor and not long.loading)
+    check(first_page_poll.request.since == 1 and not first_page_poll.request.cursor and not reading(long))
     outline:select_id(25)
     key(long, "down")
-    check(first_page_poll.killed and jobs[#jobs].request.cursor == 25 and outline:current().id == 25)
+    check(not first_page_poll.killed and jobs[#jobs].request.cursor == 25 and outline:current().id == 25)
     local count = #jobs
     screen(long)
     check(#jobs == count, "Repeated frames share the pending continuation")
@@ -5263,14 +5306,16 @@ do
     check(outline:current().id == 29 and #outline.items == 50, "Carry both Down and wheel motion through the read")
     key(long, "up")
     check(outline:current().id == 28)
-    -- The remote process may finish after cancellation and after the user moves again.
-    first_page_poll.result = { ok = true, stdout = { revision = 2, items = { project } } }
-    check(not long:poll_read(), "Ignore a late poll from the first page")
+    -- The open wait learns that nothing has changed.
+    first_page_poll.result = { ok = true, stdout = { revision = 1 } }
+    follow_pane(long)
     check(#outline.items == 50 and outline.items[50].id == 50 and outline:current().id == 28,
-      "The old reply cannot replace the appended page or move the selection")
+      "The wait of the first page cannot replace the appended rows or move the selection")
+    check(jobs[#jobs].request.since == 1 and jobs[#jobs].request.limit == 50)
     outline:select_id(1)
     screen(long, 110, 90)
-    check(jobs[#jobs].request.cursor == 50 and long.pending_read, "A taller pane loads more without input")
+    long:poll_work()
+    check(jobs[#jobs].request.cursor == 50 and reading(long), "A taller pane loads more without input")
     deliver(1)
     has(screen(long, 110, 90), "Record 51")
     local loaded = #outline.items
@@ -5285,35 +5330,36 @@ do
     outline:select_id(loaded)
     key(long, "down")
     jobs[#jobs].result = { ok = false, stderr = "Connection interrupted" }
-    long:poll_read()
+    long:poll_work()
     has(screen(long), "Connection interrupted")
-    check(not long.pending_read and #outline.items == loaded)
-    key(long, "down")
+    check(not reading(long) and #outline.items == loaded)
+    -- The board asks at once whether it can be read again. It has changed, so
+    -- this answer is the head of the new rows.
+    check(news(long).fetching and not jobs[#jobs].request.cursor)
     deliver(3)
-    check(not jobs[#jobs].request.cursor and outline:current().description == "Snapshot 2",
+    check(jobs[#jobs].request.cursor == 100 and outline:current().description == "Snapshot 2",
       "Reconcile from the head when the board changes during a continuation")
     key(long, "up")
     deliver(3)
-    deliver(3)
     check(outline:current().id == loaded - 1, "A newer navigation choice takes precedence while reading")
     for i, item in ipairs(outline.items) do check(item.id == i, "No gaps or duplicate ancestors") end
-    while long.pending_read do deliver(3) end
+    while reading(long) do deliver(3) end
     outline:select_id(#outline.items)
     key(long, "down")
-    if long.pending_read then deliver(3) end
+    if reading(long) then deliver(3) end
     outline:select_id(180)
     key(long, "down")
-    check(not long.pending_read and outline:current().id == 180, "Stop reading at the actual end")
+    check(not reading(long) and outline:current().id == 180, "Stop reading at the actual end")
     -- A new record ahead of the selection shifts the old last row into another batch.
     local prior = outline.items
-    long:handle("refresh")
+    key(long, "refresh")
     local head = { setmetatable({ id = 181, title = "New project" }, { __index = prior[1] }) }
     for i = 1, 99 do head[#head + 1] = prior[i] end
     reply(long, { items = head, revision = 4, next_cursor = 99 })
     local tail = {}
     for i = 100, 179 do tail[#tail + 1] = prior[i] end
     reply(long, { items = tail, revision = 4, next_cursor = 179 })
-    check(long.pending_read and jobs[#jobs].request.cursor == 179 and outline:current().id == 180)
+    check(reading(long) and jobs[#jobs].request.cursor == 179 and outline:current().id == 180)
     reply(long, { items = { prior[180] }, revision = 4 })
     check(#outline.items == 181 and outline.index == 181 and outline:current().id == 180,
       "Head insertions preserve the selected record across the old boundary")
@@ -5322,7 +5368,7 @@ do
     local local_view = launch("tasks", host, nil, { store = "store", board = expected_board })
     check(jobs[#jobs].timeout > 12, "A local board must outlast its lock wait")
     jobs[#jobs].result = { ok = true, stdout = { revision = 1, items = {}, route = { origin = "workstation" } } }
-    local_view:poll_read()
+    screen(local_view)
     local badge = local_view:frame(80, 16)[2]
     check(badge:gsub("\27%[[%d;]*m", ""):match("Local.*workstation[^%w]*$"), "A local board names this machine: " .. badge:gsub("\27%[[%d;]*m", ""))
     ui.set_motion(false) -- Compare the rule with the tab-strip slide settled.
@@ -5332,18 +5378,17 @@ do
     ui.set_motion(true)
     check(stable, "Tabs and foreground reads share one stable board badge")
     reply(local_view, { revision = 1, items = {} })
-    local_view:on_tick(os.time() + 2)
-    check(jobs[#jobs].request.since == 1 and jobs[#jobs].request.timeout > 0 and not local_view.loading)
+    check(jobs[#jobs].request.since == 1 and jobs[#jobs].request.timeout > 0 and not reading(local_view))
     check(jobs[#jobs].timeout > jobs[#jobs].request.timeout + 12)
     local activity = { summary = "Claimed task", subject_id = 12, subject_title = "Ship",
       agent = "Builder", pane_name = "Alpha" }
     local changed = reply(local_view, { revision = 2, items = {}, activity = activity })
     has(changed, "Claimed task #12 · Alpha · Builder")
     has(changed, "No history")
-    local_view:on_tick(os.time() + 2)
+    follow_pane(local_view)
     local emptied = reply(local_view, { revision = 3, items = {} })
     check(not emptied:find("Claimed task", 1, true), "Deleting a project clears the old activity notice")
-    local_view:on_tick(os.time() + 3)
+    follow_pane(local_view)
     has(reply(local_view, { revision = 4, items = {}, activity = activity }), "Claimed task #12")
     local_view:on_tick(os.time() + 12)
     check(not screen(local_view):find("Claimed task", 1, true), "The notice expires without a new event")
@@ -5386,7 +5431,7 @@ do
     local view = open_ssh()
     local discovery = jobs[#jobs]
     check(discovery.resolving)
-    check(view.loading and not screen(view, 44, 12):find("Loading", 1, true))
+    check(not screen(view, 44, 12):find("Loading", 1, true))
     key(view, "tab")
     settle(view)
     check(jobs[#jobs] == discovery and not discovery.killed)
@@ -5397,13 +5442,14 @@ do
     key(view, "tab")
     local target = { host = "box", path = "/project", command = { "ssh" } }
     jobs[#jobs].result = { ok = true, stdout = target }
-    check(not screen(view, 150, 26):find("Loading", 1, true) and view.loading)
+    check(not screen(view, 150, 26):find("Loading", 1, true))
     check(jobs[#jobs].resolving)
     settle(view)
     check(jobs[#jobs].request.tab == "ready" and jobs[#jobs].request.repository == target)
     view:handle("quit")
     local cancelled = open_ssh()
     cancelled:handle("quit")
+    cancelled:shutdown()
     check(jobs[#jobs].resolving and jobs[#jobs].killed)
   end
 end
