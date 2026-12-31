@@ -2540,9 +2540,9 @@ do
     check(name == "hosts.list")
     return { hosts = { { label = "Desk" } } }
   end
-  local argv = forward.request(there, route, "[::1]:5180", 0)
-  check(argv[1]:match("rex$") and table.concat(argv, " ", 2, 6) == "-S Desk api call client.action")
-  requested = rex.json.decode(argv[7])
+  local command = forward.request(there, route, "[::1]:5180", 0)
+  check(command[1]:match("rex$") and table.concat(command, " ", 2, 6) == "-S Desk api call client.action")
+  requested = rex.json.decode(command[7])
   check(requested.action == "activity_forward" and requested.args.server == "Studio")
   check(requested.args.session == there.session_id and requested.args.port == 0)
   check(requested.args.target == "[::1]:5180" and requested.args.client == client.client_id)
@@ -2590,11 +2590,11 @@ end
 
 -- All forward operations are simulated. No real listeners or tunnels are changed.
 do
-  local forwards, closed, started = {}, {}, {}
+  local forwards, closed, started, clients = {}, {}, {}, {}
   local listening, busy, delay, owners_fixture = true, false, false, ""
   local function mapping(id, port, target)
     return { block_id = id, state = "active", direction = "local", listen = "127.0.0.1:" .. port,
-      connect = target or "127.0.0.1:8000" }
+      connect = target or "127.0.0.1:8000", client = "client:" .. id }
   end
   local exec = setmetatable({}, { __call = function(_, argv)
     if argv[1] == "uname" then return { ok = true, stdout = "Linux" } end
@@ -2641,9 +2641,11 @@ do
     if not busy and not delay then
       forwards[#forwards + 1] = mapping("t" .. #started, port == 0 and 49152 or port)
     end
-    -- With -v Rex names the block of the forward.
-    if not busy then opts.stderr("block=" .. (delay and "replacement" or "t" .. #started) .. "\n") end
+    -- Rex knows which process is behind each client.
+    clients[#clients + 1] = { client_id = "client:" .. (delay and "replacement" or "t" .. #started),
+      principal = { transport = "unix", pid = #started } }
     return {
+      pid = #started,
       running = function() return not busy end, kill = function() end,
       wait = function() return { ok = false, stderr = "address already in use" } end,
     }
@@ -2652,6 +2654,7 @@ do
   prefs:set("sampling", false)
   local tree, current_tab = launch("activity", {
     preferences = prefs, exec = exec, json = { decode = function() return { forwards = forwards } end },
+    call = function(name) return name == "client.list" and { clients = clients } or {} end,
   }, nil, {})
   screen(tree)
   tree:handle("accelerator", "p")

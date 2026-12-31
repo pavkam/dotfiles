@@ -116,7 +116,7 @@ local function mapping_rows(text)
     rows[#rows + 1] = {
       id = forward.block_id, state = clean(forward.state), listen = listen, connect = connect, remote = remote,
       target = remote and listen or connect, port = port_of(remote and connect or listen),
-      connections = forward.connections or 0, client = clean(forward.client_label),
+      connections = forward.connections or 0, client = clean(forward.client_label), client_id = forward.client,
     }
   end
   return rows
@@ -369,42 +369,25 @@ local function refused(change, reason)
   return nil, reason
 end
 
--- A forward of this machine. With -v Rex names the block it creates, which
--- proves that a listed forward is this one.
-local function start_forward(change)
-  local output = ""
-  local function add(chunk) output = output .. chunk end
-  local job, reason = rex.exec.start({ "rex", "forward", "new", "-s", session, "-L",
-    "127.0.0.1:" .. change.port .. ":" .. change.target, "-v" }, { detach = true, stdout = add, stderr = add })
-  if not job then return nil, failure(nil, reason) end
-  local own = { job = job }
-  function own.find(forwards)
-    -- Rex hands over the output during a wait, one part each time.
-    local size
-    repeat
-      size = #output
-      if job:running() then job:wait(0) end
-    until #output == size
-    local id = output:match("block=(%S+)")
-    for _, current in ipairs(id and forwards or {}) do
-      if current.id == id and current.state == "active" then return current end
-    end
+-- The forward that a process of this machine opened. Rex knows the process
+-- behind each local client, so this needs no output of the forward: nobody
+-- reads that for as long as it lives, and a full pipe would stop it.
+local function forward_of(job, forwards)
+  local listed, clients = rex.call("client.list", {}), {}
+  for _, client in ipairs(listed and listed.clients or {}) do
+    local peer = client.principal
+    if peer and peer.transport == "unix" and peer.pid == job.pid then clients[client.client_id] = true end
   end
-  function own.failure()
-    local result, err = job:wait()
-    if output:find("address already in use", 1, true) then return "address already in use" end
-    if result and result.ok then return "Mapping ended" end
-    local last = clean(output:match("([^\n]+)%s*$")):gsub("^%d+/%d+/%d+ %S+ %u+%s+", "")
-    return last ~= "" and last or failure(result, err)
+  for _, current in ipairs(job.pid and forwards or {}) do
+    if clients[current.client_id] and current.state == "active" then return current end
   end
-  return own
 end
 
 -- Ask for a forward and wait until Rex lists it. Returns the mapping, the list
 -- and whether it is certainly the one asked for. false when the viewer closed
 -- first, or nil and a reason.
 local function open_mapping(exec, change, known)
-  local port, own, doubt = change.port, nil, nil
+  local port, job, doubt = change.port, nil, nil
   if ui.remote or route then
     local argv, reason = forward.request(rex, route, change.target, port)
     if not argv then return nil, reason end
@@ -419,27 +402,36 @@ local function open_mapping(exec, change, known)
     else doubt = "No port confirmed by the viewing Mac: " .. failure(result, err) end
   else
     local reason
-    own, reason = start_forward(change)
-    if not own then return nil, reason end
+    job, reason = rex.exec.start({ "rex", "forward", "new", "-s", session, "-L",
+      "127.0.0.1:" .. port .. ":" .. change.target }, { detach = true })
+    if not job then return nil, failure(nil, reason) end
   end
   -- About 8 s, as long as the viewing Mac waits for its own port.
+  local likely, listed
   for attempt = 1, 16 do
-    local ended = own and not own.job:running()
+    local ended = job and not job:running()
     local forwards = scan_mappings(exec)
     local found
-    if forwards and own then found = own.find(forwards)
+    if forwards and job then
+      found = forward_of(job, forwards)
+      likely, listed = find_new(forwards, change, known, port), forwards
     elseif forwards then found = find_new(forwards, change, known, port) end
     if found then
       unconfirmed[change.target] = nil
       return found, forwards, not doubt
     end
-    if ended then return refused(change, own.failure()) end
+    if ended then
+      local result, err = job:wait()
+      return refused(change, result and result.ok and "Mapping ended" or failure(result, err))
+    end
     -- The forward outlives the viewer. Only a replacement has more to do.
     if app.closed and not change.old then return false end
     if attempt < 16 then exec({ "sleep", "0.5" }, { timeout = 2 }) end
   end
+  -- It runs and a forward like it is listed, but Rex did not name its process.
+  if likely then return likely, listed, false end
   -- Nothing may open later that was reported as failed.
-  if own then own.job:kill() end
+  if job then job:kill() end
   return nil, doubt or "Forward missing from this session"
 end
 

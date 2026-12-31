@@ -4,7 +4,7 @@ local json = require("tests.support.json")
 local root = debug.getinfo(1, "S").source:gsub("^@", ""):match("^(.*)/tests/") or "."
 
 describe("Port mappings", function()
-  local ui, host, jobs, forwards, old_rex, clock, current, block, reply, before_new
+  local ui, host, jobs, forwards, old_rex, clock, current, block, reply, before_new, clients
   local route = { server = "Studio", client = "Desk", hostname = "laptop", id = "client:here" }
 
   local function open(id, port, client)
@@ -92,6 +92,7 @@ describe("Port mappings", function()
 
   before_each(function()
     old_rex, jobs, clock, forwards, reply, before_new = rawget(_G, "rex"), {}, 100, {}, {}, nil
+    clients = {}
     block = { foreground = { pid = 100, name = "zsh" } }
     package.loaded["dot.backend"] = nil
     require("dot.backend").locate = function() return root .. "/backend" end
@@ -100,27 +101,26 @@ describe("Port mappings", function()
     ui.host.read_argv = function() return { "ssh", "rigbox" } end
     host = { json = json, session_id = "session:test", block_id = "viewer" }
     host.session = { list_blocks = function() return { blocks = {} } end }
-    host.call = function() return { hosts = { { label = "Desk" } } } end
+    host.call = function(name)
+      if name == "client.list" then return { clients = clients } end
+      return { hosts = { { label = "Desk" } } }
+    end
     host.block = { call = function(_, method) return method == "process" and block or nil end }
     host.exec = setmetatable({ start = function(argv, options)
       local job = { argv = argv, options = options, name = name_of(argv) }
       function job:running() return not self.result and not self.killed end
-      function job:wait(limit)
-        -- Rex hands over the output of a running job during a wait.
-        if limit and self.says then
-          options.stderr("DEBUG created a tunnel block forward=\"-L\" block=" .. self.says .. "\n")
-          self.says = nil
-        end
-        return self.result
-      end
+      function job:wait() return self.result end
       function job:kill() self.killed = true end
       jobs[#jobs + 1] = job
       if job.name == "new" then
         job.stays = not reply.new
+        job.pid = 1000 + #jobs
         if job.stays then
-          job.says = "new" .. #jobs
           local port = argv[7]:match(":(%d+):")
-          open(job.says, port == "0" and 49152 or port)
+          open("new" .. #jobs, port == "0" and 49152 or port)
+          forwards[#forwards].client = "client:" .. job.pid
+          clients[#clients + 1] = { client_id = "client:" .. job.pid,
+            principal = { transport = "unix", pid = job.pid } }
           if before_new then before_new() end
         end
       end
@@ -250,15 +250,35 @@ describe("Port mappings", function()
     end)
   end)
 
-  it("keeps the old mapping when Rex does not name the new one", function()
+  it("keeps the old mapping when Rex does not name the process of the new one", function()
     open("old", 9000)
     local page = launch()
-    before_new = function() jobs[#jobs].says = nil end
+    before_new = function() clients[1].principal = { transport = "tailscale" } end
+    map(page, 9001)
+    turn(page, 50)
+    assert.equal(2, #forwards)
+    assert.is_nil(named("new")[1].killed, "It works, so it stays")
+    shows(page, "maybe by another pane. The old mapping stays open.")
+  end)
+
+  it("does not believe a process ID from another computer", function()
+    open("old", 9000)
+    local page = launch()
+    before_new = function()
+      clients[1].principal = { transport = "tailscale", pid = clients[1].principal.pid }
+    end
     map(page, 9001)
     turn(page, 50)
     assert.is_true(has("old"))
-    assert.is_true(named("new")[1].killed)
-    shows(page, "Forward missing from this session")
+  end)
+
+  it("starts a forward that writes nothing for each connection", function()
+    local page = launch()
+    map(page, 9001)
+    turn(page, 10)
+    local job = named("new")[1]
+    assert.same({ "rex", "forward", "new", "-s", "session:test", "-L", "127.0.0.1:9001:127.0.0.1:8000" }, job.argv)
+    assert.same({ detach = true }, job.options)
   end)
 
   it("shows what a lost request opened instead of asking again", function()
