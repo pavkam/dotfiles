@@ -2540,15 +2540,12 @@ do
     check(name == "hosts.list")
     return { hosts = { { label = "Desk" } } }
   end
-  function there.exec.start(argv, opts)
-    check(argv[1]:match("rex$") and table.concat(argv, " ", 2, 6) == "-S Desk api call client.action")
-    requested = rex.json.decode(argv[7])
-    check(requested.action == "activity_forward" and requested.args.server == "Studio")
-    check(requested.args.session == there.session_id and requested.args.port == 0)
-    check(requested.args.target == "[::1]:5180" and requested.args.client == client.client_id)
-    return { pid = 12 }
-  end
-  check(forward.request(there, route, "[::1]:5180", 0).pid == 12)
+  local argv = forward.request(there, route, "[::1]:5180", 0)
+  check(argv[1]:match("rex$") and table.concat(argv, " ", 2, 6) == "-S Desk api call client.action")
+  requested = rex.json.decode(argv[7])
+  check(requested.action == "activity_forward" and requested.args.server == "Studio")
+  check(requested.args.session == there.session_id and requested.args.port == 0)
+  check(requested.args.target == "[::1]:5180" and requested.args.client == client.client_id)
   function here.call(name)
     if name == "hosts.list" then return { hosts = { { label = "Studio" } } } end
     check(name == "client.list")
@@ -2644,8 +2641,10 @@ do
     if not busy and not delay then
       forwards[#forwards + 1] = mapping("t" .. #started, port == 0 and 49152 or port)
     end
+    -- With -v Rex names the block of the forward.
+    if not busy then opts.stderr("block=" .. (delay and "replacement" or "t" .. #started) .. "\n") end
     return {
-      running = function() return not busy end,
+      running = function() return not busy end, kill = function() end,
       wait = function() return { ok = false, stderr = "address already in use" } end,
     }
   end
@@ -2884,7 +2883,7 @@ do
   end
   local background, request, receipt = exec.start
   function exec.start(argv, opts)
-    if argv[1] == "python3" then return background(argv, opts) end
+    if argv[2] ~= "-S" then return background(argv, opts) end
     check(argv[2] == "-S" and argv[3] == "Desk", "Never start the listener on Studio")
     request = rex.json.decode(argv[7]).args
     return { running = function() return not receipt end, wait = function()
