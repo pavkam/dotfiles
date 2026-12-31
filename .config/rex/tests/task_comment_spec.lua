@@ -274,7 +274,7 @@ describe("The comment editor", function()
     board.mode = nil
     frame(24, 9)
     page:handle(page:binding("F2"))
-    assert.matches("#40 posted · F2", frame(24, 9))
+    assert.matches("Old text is #40", frame(24, 9)) -- so this one isn't posted yet
   end)
 
   it("does not take a board for an older one after a try without an answer", function()

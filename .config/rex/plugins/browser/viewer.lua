@@ -230,7 +230,8 @@ local function unsaved_visit()
       or unsaved.selected ~= selected_url()) then unsaved = nil end
   return unsaved
 end
-local function saves_it(why) return "Page opened, but not saved in the history. Enter saves it · " .. why end
+-- The key comes first, so a narrow pane cuts the reason and not what to do.
+local function saves_it(why) return "Enter saves it · Page opened, but not saved in the history · " .. why end
 
 app = ui.app {
   icons = icons,
@@ -399,7 +400,7 @@ local function page_title(url)
   local site = url:match("^https?://([^/?#]+)")
   return ui.pane_title(args.label or "🌐 Browser", site and site:gsub("^.*@", "") or "Web")
 end
-local no_answer = "No answer from the browser. The page may be open already. Enter opens it again"
+local no_answer = "No answer from the browser, the page may be open already"
 -- True, or nil with the reason and whether the page may be open all the same.
 local function launch(exec, visit, browser, address)
   local result, err
@@ -498,7 +499,11 @@ local opening = app:mutation{
   on_error = function(err, ended)
     visit = nil
     watch_forwards()
-    if not ended.opened then app.edit_notice = err return end
+    if not ended.opened then
+      -- Another key opens it in the desktop's browser.
+      app.edit_notice = (ended.external and "" or "Enter opens it again · ") .. err
+      return
+    end
     unsaved = ended
     if not unsaved_visit() then app.edit_notice = err
     elseif app.source then app.edit_notice = saves_it(ended.why) end
@@ -592,12 +597,19 @@ app.auto_refresh = { every = 1, idle_every = 5, run = function(self)
   if changed then ui.queries(self.host):invalidate(history_key) end
   return changed
 end }
-app:observe("history", { key = history_key, fetch = function(exec) return history(exec, "list") end },
-  function(items, result)
-    history_error = result.error
-    if items then history_items = items end
-    list:set_items(merged_items())
-  end)
+-- The file tells of changes, so only a failed read is repeated by the clock.
+local function follow_history()
+  app:observe("history", { key = history_key, every = history_error and 5 or nil, idle_every = 5,
+    fetch = function(exec) return history(exec, "list") end },
+    function(items, result)
+      local failed = history_error ~= nil
+      history_error = result.error
+      if items then history_items = items end
+      list:set_items(merged_items())
+      if failed ~= (history_error ~= nil) then follow_history() end
+    end)
+end
+follow_history()
 
 -- The Listening heading carries a failed refresh and the dash legend, so rows keep their place.
 local function listening_heading()

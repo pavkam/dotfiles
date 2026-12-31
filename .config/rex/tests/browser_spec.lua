@@ -187,7 +187,7 @@ describe("Browser", function()
         local app = started(args)
         enter(app, SITE)
         local text = pass(app)
-        has(text, "Page opened, but not saved in the history. Enter saves it")
+        has(text, "Enter saves it · Page opened, but not saved in the history")
         has(text, "disk full")
         assert.is_nil(app.closed)
         assert.is_false(app:can_reload())
@@ -220,7 +220,7 @@ describe("Browser", function()
       local app = started(in_tab())
       reply["new-tab"] = function() return { lost = true } end
       enter(app, SITE)
-      has(pass(app, 40), "The page may be open already. Enter opens it again")
+      has(pass(app, 40), "Enter opens it again · No answer from the browser, the page may be open already")
       assert.equal(1, count("new-tab"))
       assert.equal(0, count("add"))
       reply["new-tab"] = function() return { missing = true } end
@@ -237,6 +237,21 @@ describe("Browser", function()
       has(text, "No such browser")
       lacks(text, "may be open")
       assert.equal(2, count("new-tab"))
+    end)
+
+    it("keeps what Enter does in sight in a narrow pane", function()
+      local function narrow(app)
+        pass(app)
+        return (table.concat((app:frame(46, 12)), "\n"):gsub("\27%[[%d;]*m", ""))
+      end
+      reply["new-tab"] = function() return { lost = true } end
+      local app = started(in_tab())
+      enter(app, SITE)
+      has(narrow(app), "Enter opens it again")
+      reply["new-tab"] = function() return { text = "" } end
+      reply.add = function() return { code = 1, err = "disk full" } end
+      app:handle("open")
+      has(narrow(app), "Enter saves it")
     end)
 
     it("runs one open at a time", function()
@@ -371,7 +386,7 @@ describe("Browser", function()
       reply["new-tab"] = function() return { lost = true } end
       local app = started(in_tab(work))
       enter(app, "http://0.0.0.0:8000/x?y=1")
-      has(pass(app), "The page may be open already")
+      has(pass(app), "the page may be open already")
       assert.equal("http://localhost:45001/x?y=1", last("new-tab").argv[5])
       assert.equal(0, count("cancel"))
       has(table.concat(detached[1], " "), "-L 127.0.0.1:45001:127.0.0.1:8000 -- one")
@@ -567,6 +582,28 @@ describe("Browser", function()
       reply.list = function() return json.array() end
       app:handle("refresh")
       has(pass(app), "No recent addresses")
+    end)
+
+    it("reads the history again by itself after a failure, and rests once it has it", function()
+      reply.list = function() return { code = 1, err = "database is locked" } end
+      local app = started()
+      has(pass(app), "History unavailable")
+      local failed = count("list")
+      reply.list = function() return { { url = SITE, pinned = false } } end
+      local text = pass(app, 30, 0.6)
+      has(text, "example.org")
+      lacks(text, "database is locked")
+      local read = count("list")
+      assert.is_true(read > failed)
+      reply.list = function() return { code = 1, err = "database is locked" } end
+      pass(app, 60, 1)
+      assert.equal(read, count("list")) -- the file didn't change
+      app:handle("refresh")
+      text = pass(app)
+      has(text, "example.org") -- known pages stay
+      has(text, "database is locked")
+      reply.list = function() return { { url = "https://other.example/", pinned = false } } end
+      has(pass(app, 30, 0.6), "other.example")
     end)
 
     it("says when the address was removed elsewhere", function()

@@ -1180,7 +1180,7 @@ if rex.args.comment_target then
         if reply.deleted == 1 then
           return nil, fit("Posted before, then deleted · F2 Post again", "Deleted · F2")
         end
-        return nil, fit("Posted before as #" .. reply.id .. " · F2 Post this too", "#" .. reply.id .. " posted · F2")
+        return nil, fit("Posted before as #" .. reply.id .. " · F2 Post this too", "Old text is #" .. reply.id)
       end
       -- A refusal is about this try. An earlier one may be on the board all the same.
       if problem and not missing then
