@@ -90,38 +90,103 @@ local function folder_store(where)
   return folder
 end
 
-local function store_run(store, op, stdin, exec)
-  if not store then return nil, "Choose a work folder or switch to Home." end
+local function store_run(exec, store, op, stdin, failure)
   local backend = require("dot.backend")
-  local target = { exec = rex.exec, host = ui.host, where = store.where, command_opts = { connect_timeout = 5 } }
-  if exec then target = backend.through(target, exec) end
-  return backend.run(target, "notes", { store.target, op },
+  local target = { host = ui.host, where = store.where, command_opts = { connect_timeout = 5 } }
+  local result, err = backend.run(backend.through(target, exec), "notes", { store.target, op },
     { stdin = stdin or "", timeout = store.where and 10 or 5 })
+  if result and result.ok then return result.stdout or "" end
+  local reason = (err or result and result.stderr or ""):gsub("%s+$", "")
+  return nil, reason ~= "" and reason or failure, result
 end
 
-local function read_notes(group, exec)
-  local store = group.store
-  local inspect = store and (store.directory or store.target == "default")
-  local result, err = store_run(store, inspect and "inspect" or "list", nil, exec)
-  if not result or not result.ok then
-    if inspect then group.git = "unknown" end
-    return nil, err or (result and result.stderr ~= "" and result.stderr) or "Cannot read notes"
+local function inspect(exec, store)
+  local text, err = store_run(exec, store, "inspect", nil, "Cannot read notes")
+  if not text then return nil, err end
+  local ok, report = pcall(rex.json.decode, text)
+  if not ok or type(report) ~= "table" or not report.path then return nil, "Cannot read notes" end
+  return report
+end
+
+-- The notes of a store, the path they are kept at and the Git state of a folder.
+local function read_notes(exec, store)
+  local report, err = inspect(exec, store)
+  if not report then return nil, err end
+  local ok, notes = pcall(rex.json.decode, report.text)
+  if not ok or type(notes) ~= "table" then return nil, "Cannot read Notes JSON" end
+  for _, note in ipairs(notes) do
+    if type(note) ~= "table" or type(note.id) ~= "string" or type(note.text) ~= "string" then
+      return nil, "Invalid entry in Notes JSON"
+    end
   end
-  if not inspect then return result.stdout end
-  local report = rex.json.decode(result.stdout)
-  if type(report) ~= "table" or not report.path then return nil, "Cannot read notes" end
-  -- A new Rex split can have a different XDG_DATA_HOME from this viewer.
-  -- Pin Home to the path resolved by the backend on the storage host.
-  if store.target == "default" then store.target = report.path end
-  group.git = report.git
-  return report.text
+  return { path = report.path, git = report.git, notes = notes }
+end
+
+-- Writes note.text over note.original, which is nil for a new note. It can be
+-- repeated after a lost reply: note.sent lists the texts of the same draft
+-- whose reply never came. See backend/rexbackend/notes.py. The third result is
+-- true when a new note was refused because the file has another revision now.
+-- Any other failure leaves open whether the note was written.
+local function write_note(exec, store, note)
+  local request, err = rex.json.encode{ id = note.id, original = note.original, text = note.text,
+    sent = #note.sent > 0 and note.sent or nil, revision = note.revision }
+  if not request then return nil, err end
+  local done, why, result = store_run(exec, store, "edit", request, "Cannot save note")
+  return done, why, not done and result ~= nil and result.code == 4 and (result.stdout or "") == ""
+end
+
+-- A new note names the revision of the file it saw. When an earlier save of it
+-- has an unknown result, a changed file can mean that it was stored and then
+-- deleted, so only the user can decide to store it again.
+local named -- the revision of the last try
+local function create_note(exec, store, note, uncertain)
+  local done, err, refused
+  for _ = 1, 3 do
+    if not uncertain or not named then
+      local report, why = inspect(exec, store)
+      if not report then return nil, why end
+      named = report.revision
+    end
+    note.revision = named
+    done, err, refused = write_note(exec, store, note)
+    if not refused then return done, err end
+    named = nil
+    if uncertain then
+      return nil, "Notes changed. This note may have been saved and deleted. F2 saves it again"
+    end
+  end
+  return nil, err
+end
+
+-- An ID that no other note has. There is no weaker source to fall back to.
+local function new_note_id()
+  local source = io.open("/dev/urandom", "rb")
+  local bytes = source and source:read(16)
+  if source then source:close() end
+  if not bytes or #bytes ~= 16 then return nil, "Cannot make an ID for the new note" end
+  return (bytes:gsub(".", function(byte) return ("%02x"):format(byte:byte()) end))
 end
 
 local message, expires
 local editor = ui.document { title_hint = "Unnamed", placeholder = "Write a note…" }
+-- draft is the note as it is known to be stored. note_id is nil until a new note is.
 local draft, discarding
 if rex.args.new_note then draft = { text = "" } end
-local function dirty() return draft and draft.text ~= editor.value end
+-- Texts on their way to the store or without a reply, the newest last. Any of
+-- them may be stored. Dropping an old one can only make a save ask more often.
+local sent, sent_limit, fresh_id, save_note = {}, 8, nil, nil
+local function without(texts, text)
+  local rest = {}
+  for _, entry in ipairs(texts) do if entry ~= text then rest[#rest + 1] = entry end end
+  return rest
+end
+local function remember(texts, text)
+  local rest = without(texts, text)
+  rest[#rest + 1] = text
+  while #rest > sent_limit do table.remove(rest, 1) end
+  return rest
+end
+local function dirty() return draft and (draft.text ~= editor.value or #sent > 0) end
 local function body_of(item)
   local _, body = ui.split_document(item.text)
   return body
@@ -342,68 +407,90 @@ end
 
 function list:on_open(item) open_editor(item.origin, item) end
 
+local touched = false
 local function combine()
   local items = {}
   for _, group in ipairs(groups) do
     for _, item in ipairs(group.items or {}) do items[#items + 1] = item end
   end
   list:set_items(items)
+  -- Folder comes first, but its host can answer last. Until a key or a click, the first note is selected.
+  if not touched then list:select(1) end
 end
 
-local function apply_notes(self, group, contents, err)
-  group.error = nil
-  if not contents then group.error = err return end
-  if is_editor and not note_id then return end
-  if contents == group.raw then return end
-  local data = rex.json.decode(contents)
-  if type(data) ~= "table" then
-    group.error = "Cannot read Notes JSON"
-    return
+-- The note is known to be stored with this text. What was typed since then stays unsaved.
+local function confirm_stored(note, on_the_way)
+  local renamed = not note_id or ui.split_document(draft.text) ~= ui.split_document(note.text)
+  note_id, draft, message = note.id, note, nil
+  sent = on_the_way and on_the_way ~= note.text and { on_the_way } or {}
+  if renamed and not app.closed then viewer_panes.rename(note_label(editor_store, draft)) end
+end
+
+-- Compares what the store holds with the draft.
+local function examine(notes)
+  local id, found = note_id or fresh_id, nil
+  for _, note in ipairs(notes) do if note.id == id then found = note end end
+  if found and draft and found.text ~= draft.text and #without(sent, found.text) < #sent then
+    -- The reply was lost, but the text arrived.
+    confirm_stored(found, save_note.pending and save_note.text or nil)
+  elseif save_note.pending then
+    return -- this read can be older than the save, whose end reads again
+  elseif not found then
+    if not note_id then return end
+    if dirty() then message = "Deleted elsewhere. Ctrl+C copies body" else app.closed = true end
+  elseif draft and found.text == draft.text then
+    draft = found -- only its times can be new, so the cursor and undo history stay
+  elseif dirty() then
+    message = "Changed elsewhere. Ctrl+C copies body"
+  else
+    draft = found
+    editor:set(draft.text)
+    app.body, app.focus = editing, editor
   end
-  local selected
-  for _, item in ipairs(data) do
-    if type(item) ~= "table" or type(item.id) ~= "string" or type(item.text) ~= "string" then
-      group.error = "Invalid entry in Notes JSON"
+end
+local function examine_again()
+  local result = app:observed(personal.id)
+  if result and result.data and not result.error then examine(result.data.notes) end
+end
+
+-- Each group reads its own store, so a slow Home host cannot hold up Folder.
+local function group_query(group)
+  local store = group.store
+  return { key = { "notes", store.where and store.where.id or "local", store.target }, stale = 3, every = 3,
+    fetch = function(exec) return read_notes(exec, store) end }
+end
+
+local function follow_group(group)
+  group.items, group.error, group.git, group.origin = nil, nil, nil, nil
+  if not group.store then app:unobserve(group.id) return end
+  local store = group.store
+  if is_editor then group.git = rex.args.git_state end
+  app:observe(group.id, group_query(group), function(found, result)
+    group.error = result.error
+    if not found then
+      if store.directory then group.git = "unknown" end
       return
     end
-    item.origin = group.store
-    if item.id == note_id then selected = item end
-  end
-  group.raw = contents
-  if not is_editor then
-    group.items = data
+    group.git = found.git
+    -- Home is pinned to the path its host resolved, since a new Rex split can
+    -- have another XDG_DATA_HOME. The answer and the store are shared: copy them.
+    local origin = {}
+    for name, value in pairs(store) do origin[name] = value end
+    if store.target == "default" then origin.target = found.path end
+    group.origin = origin
+    if is_editor then
+      editor_store = origin
+      if not result.error then examine(found.notes) end
+      return
+    end
+    group.items = {}
+    for i, note in ipairs(found.notes) do
+      local item = { origin = origin }
+      for name, value in pairs(note) do item[name] = value end
+      group.items[i] = item
+    end
     combine()
-  elseif not selected then
-    if dirty() then
-      message = "Deleted elsewhere. Ctrl+C copies body"
-    else
-      self.closed = true
-    end
-  elseif not draft or selected.text ~= draft.text then
-    if dirty() then
-      message = "Changed elsewhere. Ctrl+C copies body"
-    else
-      draft = selected
-      editor:set(draft.text)
-      self.body, self.focus = editing, editor
-    end
-  else
-    -- Refresh timestamps after a save without resetting the cursor or undo history.
-    draft = selected
-  end
-end
-
--- Each store owns a cancellable read. A slow Home host cannot hold up Folder.
-local function refresh_group(group, quiet)
-  if not group.store or (quiet and app.readers and app.readers[group.id]) then return end
-  app:effect(group.id, function(exec)
-    apply_notes(app, group, read_notes(group, exec))
-  end, { quiet = quiet })
-end
-
-function app:on_refresh(reason)
-  if is_editor and not note_id and not editor_store.directory and editor_store.target ~= "default" then return end
-  for _, group in ipairs(groups) do refresh_group(group, reason == "auto") end
+  end)
 end
 
 list.source_search = {
@@ -411,13 +498,15 @@ list.source_search = {
   copy = function(item) return item.text end, open = function(item) list:on_open(item) end,
   run = function(page, query, _, done)
     return page:effect("search", function(exec)
+      local problem
       for _, group in ipairs(groups) do
         if group.store then
-          app:cancel_named(group.id)
-          apply_notes(app, group, read_notes(group, exec))
+          local def = group_query(group)
+          local found, err = def.fetch(exec)
+          if found then ui.queries(app.host):set(def.key, found) else problem = problem or err end
         end
       end
-      if #list.items == 0 and (personal.error or folder.error) then return done(nil, personal.error or folder.error) end
+      if #list.items == 0 and problem then return done(nil, problem) end
       return done(ui.match_items(list.items, query, list.search_text))
     end)
   end,
@@ -428,33 +517,10 @@ function app:on_tick(now)
   return (next_change and now >= next_change) or false
 end
 
-app.auto_refresh = { every = 3, run = function(self)
-  local old, other, err = personal.raw, folder.raw, personal.error or folder.error
-  if not self.source then self:on_refresh("auto") end
-  return personal.raw ~= old or folder.raw ~= other or (personal.error or folder.error) ~= err
-end }
-
 -- Notices: success and info expire; a warning holds the discard confirmation window.
 local function notify(text, kind)
   expires = os.time() + 4
   app:notify(text, { kind = kind or "success", ttl = 4 })
-end
-
-local function write_note(store, item, text, exec)
-  local payload, err = text
-  if item then
-    payload, err = rex.json.encode({ id = item.id, original = item.text, text = text })
-    if not payload then return nil, err end
-  end
-  local result, failure = store_run(store, item and "edit" or "add", payload, exec)
-  if not result or not result.ok then
-    local reason = failure or (result and result.stderr or ""):gsub("%s+$", "")
-    return nil, reason ~= "" and reason or "Cannot save note"
-  end
-  if item then return item.id end
-  local id = (result.stdout or ""):match("%S+")
-  if not id then return nil, "Missing new note ID" end
-  return id
 end
 
 local function rename_note(item)
@@ -463,6 +529,7 @@ local function rename_note(item)
   local title = ui.split_document(item.text)
   local suffix = item.text:sub(#title + 1)
   local help
+  local tried = {}
   if grouped then
     help = store.directory and ("Folder · " .. states[folder.git or "checking"][1] .. " · .rex/notes.json") or "Home"
   end
@@ -473,40 +540,88 @@ local function rename_note(item)
       value = value:match("^%s*(.-)%s*$")
       if value == "" then value = "Unnamed" end
       local text = value .. suffix
-      local id, err = write_note(store, item, text, work.exec)
-      if not id then return nil, err end
-      app:refresh("change")
+      local before = without(tried, text)
+      tried = remember(tried, text)
+      local done, err = write_note(work.exec, store, { id = item.id, original = item.text, text = text, sent = before })
+      ui.queries(app.host):invalidate{ "notes" }
+      if not done then return nil, err end
       return "Note renamed"
     end,
   }
 end
 
+save_note = app:mutation{
+  scope = "notes", invalidates = { { "notes" } },
+  run = function(exec, text)
+    -- Look at the draft only now: a save before this one may have changed it.
+    local before, uncertain = without(sent, text), #sent > 0
+    sent, save_note.text = remember(sent, text), text
+    if not note_id then
+      return create_note(exec, editor_store, { id = fresh_id, text = text, sent = before }, uncertain)
+    end
+    local done, err = write_note(exec, editor_store,
+      { id = note_id, original = draft.text, text = text, sent = before })
+    return done, err
+  end,
+  on_success = function(_, text)
+    confirm_stored{ id = note_id or fresh_id, text = text,
+      created_at = draft.created_at, updated_at = draft.updated_at }
+    if not app.closed then notify("Saved") end
+  end,
+  on_error = function(err)
+    message = nil
+    examine_again() -- a read that came during the save was left alone
+    message = message or err
+  end,
+}
+
+-- True when a save is on its way, nil when nothing needs one and false when it cannot be saved.
+local asked
 local function save(closing)
-  if not note_id and not editor.value:find("%S") then
-    if closing then return true end
+  if not note_id and #sent == 0 and not editor.value:find("%S") then
+    if closing then return end
     message = "Enter a title or note text first"
     return false
   end
-  if not dirty() then return true end
+  if not dirty() then return end
   if not editor.value:find("%S") then
     message = "Empty note. Ctrl+X twice to discard"
     return false
   end
-  local id, err = write_note(editor_store, note_id and draft, editor.value)
-  if not id then message = err return false end
-  local changed_title = not note_id or ui.split_document(draft.text) ~= ui.split_document(editor.value)
-  note_id, draft = id, { id = id, text = editor.value }
-  if changed_title and not closing then viewer_panes.rename(note_label(editor_store, draft)) end
-  app:refresh("change")
-  return true
+  if save_note.pending and asked == editor.value then return true end
+  if not note_id and not fresh_id then
+    local id, err = new_note_id()
+    if not id then message = err return false end
+    fresh_id = id
+  end
+  asked = editor.value
+  return save_note:run(asked)
 end
 
 local function reload_note()
   if not note_id then app.closed = true return end
   editor:set(draft.text)
-  personal.raw = nil
-  app:refresh()
-  if not personal.error and not app.closed then notify("Changes discarded") end
+  sent = {}
+  notify("Changes discarded")
+  examine_again()
+  ui.queries(app.host):invalidate{ "notes" }
+end
+
+local delete_note = app:mutation{
+  scope = "notes", invalidates = { { "notes" } },
+  run = function(exec, item)
+    local request, err = rex.json.encode{ id = item.id, original = item.text }
+    if not request then return nil, err end
+    return store_run(exec, item.origin, "delete", request, "Cannot delete note")
+  end,
+  on_success = function(_, item) notify("Deleted " .. item.name) end,
+  on_error = function(err) message = err end,
+}
+
+local handle = app.handle
+function app:handle(action, y, x)
+  if action and action ~= "idle" then touched = true end
+  return handle(self, action, y, x)
 end
 
 function app:on_key(action, y, x)
@@ -515,9 +630,14 @@ function app:on_key(action, y, x)
   discarding, message, expires = nil, nil, nil
   local item = list:current()
   if draft and (action == "save" or action == "quit" or action == "close") then
-    if save(action ~= "save") then
-      if action == "save" then notify("Saved") else self.closed = true end
+    local saving = save(action ~= "save")
+    if action == "save" then
+      if saving == nil then notify("Saved") end
+    elseif saving ~= false then
+      self.closed = true -- the pane stays until the save ends, and after one that failed
     end
+  elseif draft and save_note.pending and (action == "discard" or action == "confirm_discard") then
+    notify("Still saving", "warning")
   elseif draft and action == "confirm_discard" then
     if dirty() then
       self:confirm(note_id and "Discard changes and reload the saved note?" or "Discard this new note?", reload_note, { danger = true, verb = "Discard" })
@@ -536,21 +656,22 @@ function app:on_key(action, y, x)
     editor:handle("down")
   elseif not is_editor and (action == "new_folder" or action == "new_home") then
     local group = action == "new_folder" and folder or personal
-    if not group.store then self:notify("Choose a work folder or use Home.", "warning") return true end
-    open_editor(group.store)
+    if not group.store then
+      local place_kind = group == folder and self.where and self.where.kind
+      self:notify(place_kind == "pending" and "Still looking for the work folder. Try again in a moment."
+        or place_kind == "unreachable" and "The work pane is gone. Use Home."
+        or "Choose a work folder or use Home.", "warning")
+      return true
+    end
+    open_editor(group.origin or group.store)
   elseif item and action == "rename" then
     rename_note(item)
   elseif item and (action == "delete" or action == "delete_note") then
     local title = item.text:match("^[^\r\n]*")
     local name = title:find("%S") and "“" .. ui.fit_head(title, 60) .. "”" or "this untitled note"
     self:confirm("Delete " .. name .. "?", function()
-      local result, err = store_run(item.origin, "delete", item.id)
-      if result and result.ok then
-        app:refresh("change")
-        notify("Deleted " .. name)
-      else
-        message = err or (result and result.stderr) or "Cannot delete note"
-      end
+      -- The text and the store that the question showed.
+      delete_note:run{ id = item.id, text = item.text, origin = item.origin, name = name }
     end, { danger = true, verb = "Delete" })
   else
     return false
@@ -571,22 +692,25 @@ if is_editor then
 end
 
 if grouped then
+  local known = false
   local function follow()
+    local where = app.where
+    -- Only the pane that opened Notes can name the folder of a shell that does not report its own.
+    if where.kind == "local" and not where.cwd and not known then
+      where = { kind = "local", id = "local", cwd = rex.args.directory }
+    end
+    known = known or where.cwd ~= nil
     app:end_source()
-    app:cancel_named(folder.id)
-    folder.store = folder_store(app.where)
-    folder.items, folder.raw, folder.error, folder.git = nil, nil, nil, nil
+    folder.store = folder_store(where)
+    follow_group(folder)
     combine()
-    refresh_group(folder)
   end
   if rex.args.work_block then
-    ui.host.follow(app, { rex = rex, block = rex.args.work_block, on_change = follow, on_cwd = follow })
+    ui.host.follow(app, { rex = rex, block = rex.args.work_block, pending = true, on_change = follow, on_cwd = follow })
+  else
+    app.where = { kind = "local", id = "local", cwd = rex.args.directory }
   end
-  if not app.where or app.where.kind == "unreachable" then
-    app.where = { kind = "local", id = "local" }
-  end
-  if app.where.kind == "local" and not app.where.cwd then app.where.cwd = rex.args.directory end
-  folder.store = folder_store(app.where)
+  follow()
 end
-app:on_refresh()
+follow_group(personal)
 app:run { id = is_editor and "note-editor" or "notes-view", app = "rex-notes" }

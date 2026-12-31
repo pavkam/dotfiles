@@ -22,6 +22,10 @@ Notes captures text on demand because [Rex only delivers events to scripts](http
 
 **Folder** uses `.rex/notes.json` relative to the work pane’s current directory. Each subdirectory has its own list. Browsing creates no files. The first save creates the directory and file with private permissions. Writes lock the directory to avoid leaving a lock file in the checkout.
 
+An edit names the text it started from, and a delete names the text that was shown. When the note says something else by now, the backend refuses and nothing changes. Every edit and delete can be repeated after a lost reply. An edit also names up to eight texts that the same draft sent without hearing back. The viewer gives a new note its ID before the first save, so a repeat finds the same note. A first save also names the revision of the file it saw. If it arrives after that note was stored and deleted, it is refused. The viewer repeats a refused first save by itself only when no earlier save of that note is in doubt. Otherwise it keeps the draft and asks you to save again. The revision is the file's number, time and size, so on a disk that keeps whole seconds a store and a delete within one second can go unnoticed.
+
+A save runs in the background. What you type meanwhile stays unsaved. **Esc** closes the pane when the save has ended, and the draft stays open if it fails. When a read fails, the last notes stay with the error.
+
 Folder and Home appear under separate headings in one scrolling list. Empty sections stay hidden. When both are empty, the list shows a single hint with both creation shortcuts. Use the arrow keys or click a note to select it. Filtering and search cover both sections. A directory change refreshes Folder and leaves Home in place. Every editor keeps the location where it opened.
 
 **Ctrl+H** opens a new Home draft. **Ctrl+R** opens a draft for the current work directory. Folder is unavailable for `/` or an unknown work directory. Both shortcuts appear in **Actions**, alongside **Refresh**. Inside source search, **Ctrl+R** retries the search.
