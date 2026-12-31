@@ -3,11 +3,22 @@
     notes <default|folder:directory> inspect → path, JSON text and folder Git status
     notes <path|default> list            → the file's JSON
     notes <path|default> add|edit|delete  (value on stdin) → the note's ID
+
+add takes the text. edit and delete take JSON and can be repeated after a lost reply:
+
+    edit    {id, original, text, sent}  original: the text the change starts from, null for a new note
+                                        sent: texts the same draft sent without hearing back
+            {…, revision}               for a new note, from inspect: a request that arrives late,
+                                        when the note was stored and deleted, must not bring it back.
+                                        Exit code 4 says that the file has another revision by now
+                                        and that nothing was written.
+    delete  {id, original}              original: the text that was shown
 """
 import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -46,6 +57,74 @@ def git_status(path):
         return "unknown"
 
 
+class Stale(ValueError):
+    """The file is no longer the one that a create saw."""
+
+
+def snapshot(path):
+    """The text of the file and its revision. Every write replaces the file, so it gets a new one."""
+    with open(path, encoding="utf-8") as file:
+        state = os.fstat(file.fileno())
+        return file.read(), f"{state.st_ino}.{state.st_mtime_ns}.{state.st_size}"
+
+
+def request(value, *texts):
+    """The JSON object of an edit or a delete, with an ID and the named texts."""
+    try:
+        found = json.loads(value)
+    except ValueError:
+        found = None
+    if not isinstance(found, dict) or not all(isinstance(found.get(key), str) for key in ("id", *texts)):
+        raise ValueError("Invalid note request")
+    return found
+
+
+def edit(notes, value, revision):
+    """Apply an edit. Returns the note's ID and whether the notes changed."""
+    change = request(value, "text")
+    note_id, text, original, sent = change["id"], change["text"], change.get("original"), change.get("sent") or []
+    if not isinstance(original, (str, type(None))) or not isinstance(sent, list) or not all(
+        isinstance(entry, str) for entry in sent
+    ):
+        raise ValueError("Invalid note request")
+    if original is None:
+        if not re.fullmatch(r"[0-9a-f]{32}", note_id):
+            raise ValueError("Invalid ID for a new note")
+        if not isinstance(change.get("revision"), str):
+            raise ValueError("Invalid note request")
+    if not text.strip():
+        raise ValueError("Note cannot be empty")
+    current = next((note for note in notes if note["id"] == note_id), None)
+    now = time.time()
+    if current is None:
+        if original is not None:
+            raise ValueError("Note deleted elsewhere")
+        if change["revision"] != revision:
+            raise Stale("Notes changed meanwhile. Save again")
+        notes.insert(0, {"id": note_id, "text": text, "created_at": now, "updated_at": now})
+    elif current["text"] == text:
+        return note_id, False  # stored already, perhaps by a request whose reply was lost
+    elif current["text"] == original or current["text"] in sent:
+        current["text"] = text
+        # Older records have no reliable creation time.
+        current["updated_at"] = now
+    else:
+        raise ValueError("Note changed elsewhere")
+    return note_id, True
+
+
+def delete(notes, value, _revision):
+    """Remove the note that was shown. One that is gone already needs nothing."""
+    question = request(value, "original")
+    for index, note in enumerate(notes):
+        if note["id"] == question["id"]:
+            if note["text"] != question["original"]:
+                raise ValueError("Note changed elsewhere")
+            del notes[index]
+            return question["id"], True
+    return question["id"], False
+
+
 def update(path, operation, value, *, folder=False):
     path.parent.mkdir(mode=0o700, parents=not folder, exist_ok=True)
     # Lock the directory for folder notes so no lock file enters a checkout.
@@ -54,9 +133,10 @@ def update(path, operation, value, *, folder=False):
     try:
         fcntl.flock(lock, fcntl.LOCK_EX)
         try:
-            notes = json.loads(path.read_text(encoding="utf-8"))
+            text, revision = snapshot(path)
+            notes = json.loads(text)
         except FileNotFoundError:
-            notes = []
+            notes, revision = [], ""
         if not isinstance(notes, list) or any(
             not isinstance(note, dict)
             or not isinstance(note.get("id"), str)
@@ -69,28 +149,10 @@ def update(path, operation, value, *, folder=False):
             note_id = uuid.uuid4().hex
             now = time.time()
             notes.insert(0, {"id": note_id, "text": value, "created_at": now, "updated_at": now})
-        elif operation == "edit":
-            edit = json.loads(value)
-            if not isinstance(edit, dict) or not all(
-                isinstance(edit.get(key), str) for key in ("id", "original", "text")
-            ):
-                raise ValueError("Invalid note edit")
-            note_id = edit["id"]
-            current = next((note for note in notes if note["id"] == note_id), None)
-            if current is None:
-                raise ValueError("Note deleted elsewhere")
-            if current["text"] != edit["original"]:
-                raise ValueError("Note changed elsewhere")
-            if not edit["text"].strip():
-                raise ValueError("Note cannot be empty")
-            if edit["text"] == current["text"]:
+        elif operation in ("edit", "delete"):
+            note_id, changed = (edit if operation == "edit" else delete)(notes, value, revision)
+            if not changed:
                 return note_id
-            current["text"] = edit["text"]
-            # Older records have no reliable creation time.
-            current["updated_at"] = time.time()
-        elif operation == "delete":
-            note_id = value
-            notes = [note for note in notes if note["id"] != note_id]
         else:
             raise ValueError("Unknown Notes operation")
 
@@ -137,7 +199,11 @@ def main(args):
         else:
             path = default_path() if target == "default" else Path(target)
         if operation == "inspect":
-            report = {"path": str(path), "text": read(path)}
+            try:
+                text, revision = snapshot(path)
+            except FileNotFoundError:
+                text, revision = "[]", ""
+            report = {"path": str(path), "text": text, "revision": revision}
             if folder:
                 report["git"] = git_status(path)
             print(json.dumps(report, ensure_ascii=False))
@@ -151,6 +217,9 @@ def main(args):
         sys.stderr.write(f"No permission to {action} notes here. Check folder permissions.\n")
     except OSError as error:
         sys.stderr.write(f"Cannot access notes here. {error.strerror or 'Check the folder.'}\n")
+    except Stale as error:
+        sys.stderr.write(f"{error}\n")
+        return 4
     except ValueError as error:
         sys.stderr.write(f"{error}\n")
     return 1
