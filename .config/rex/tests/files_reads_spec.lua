@@ -137,4 +137,19 @@ describe("Files reads over SSH", function()
     assert.equal("build master hosted", steps())
     assert.equal(5, jobs[3].options.timeout)
   end)
+
+  it("tells a repository without a provider from a failed lookup", function()
+    answers.hosted = { ok = true, code = 0, stdout = "{}", stderr = "" }
+    host.json = { decode = function() return {} end }
+    local hosted = dofile(root .. "/plugins/files/hosted.lua").new(ui, host, fs.backend(there))
+    local found, err
+    page:effect("detect", function(exec) found, err = hosted:detect("/work", "main", exec) end)
+    settle()
+    assert.is_false(found)
+    answers.hosted = { ok = false, code = 1, stdout = "", stderr = "" }
+    page:effect("detect", function(exec) found, err = hosted:detect("/work", "main", exec) end)
+    settle()
+    assert.is_nil(found)
+    assert.truthy(err)
+  end)
 end)

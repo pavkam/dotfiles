@@ -274,7 +274,8 @@ function M.new(ui, fs, ops, opts)
   end
 
   -- Go to a folder, or to the one target(exec) finds. The current folder stays
-  -- until the new one has answered. done(ok) runs then, but not after a later choice.
+  -- until the new one has answered. done(ok, loc) runs then, but not after a later
+  -- choice. Without a loc, target did not find one.
   local function visit(target, select_path, done, follow)
     -- Without this folder's own first read, a failure returns to that.
     if reading() and not visiting() then panel.again = true end
@@ -290,7 +291,7 @@ function M.new(ui, fs, ops, opts)
         if select_path then panel.list:select_id(select_path) end
       elseif loc and same(loc, panel.loc) then read_failed(err) end
       if err then app:notify(err, "warning") end
-      if done then done(found ~= nil) end
+      if done then done(found ~= nil, loc) end
       if found then return end
       if panel.again then refresh() end
       if panel.on_stay then panel.on_stay() end
@@ -305,11 +306,14 @@ function M.new(ui, fs, ops, opts)
   end
 
   -- The listing after a write is part of the write and runs on its exec.
+  -- A folder that opened meanwhile stays, whatever the answer says.
   local function load(exec)
     if reading() and not visiting() then app:cancel_named("folder") end
+    local loc = panel.loc
     panel.writing = true
-    local found, err = read_folder(panel.loc, exec)
+    local found, err = read_folder(loc, exec)
     panel.writing = nil
+    if not same(panel.loc, loc) then return end
     if found then err = show_listing(found) else read_failed(err) end
     if panel.again and not visiting() then refresh(true) end
     return err
@@ -1113,7 +1117,10 @@ function M.new(ui, fs, ops, opts)
       end, true)
     elseif key == "new_pane" then open_files(panel.loc, true)
     elseif key == "parent" or key == "backspace" then
-      if panel.loc.path ~= "/" then visit(parent(panel.loc), panel.loc.path) end
+      -- Pressed again before the answer, it goes up from the folder on its way.
+      local going = visiting()
+      local from = going and going.loc or panel.loc
+      if from.path ~= "/" then visit(parent(from), from.path) end
     elseif key == "root" then
       if entry and entry.is_dir then open_entry(entry) else self:notify("Select a folder to use as root", "warning") end
     elseif key == "mark" then

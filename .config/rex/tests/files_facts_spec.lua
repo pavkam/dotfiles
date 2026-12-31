@@ -3,13 +3,14 @@
 local root = debug.getinfo(1, "S").source:gsub("^@", ""):match("^(.*)/tests/") or "."
 
 describe("Files Git facts", function()
-  local ui, app, manager, jobs, old_rex, old_ui, listings, shown
+  local ui, app, manager, jobs, old_rex, old_ui, listings, shown, follow
 
   local function kind(argv)
     if argv[1] == "git" then return argv[12], argv[5] end
     if argv[1] == "rex" and argv[3] == "call" then return "place" end
     local line = table.concat(argv, " ")
     if line:find("files list", 1, true) then return "list", argv[#argv] end
+    if line:find("files locate", 1, true) then return "locate", argv[#argv] end
     return "other"
   end
   local function draw()
@@ -28,6 +29,7 @@ describe("Files Git facts", function()
     for _, job in ipairs(jobs) do
       if job.kind == name and (not path or job.path == path) and not job.done and not job.killed then return job end
     end
+    return nil
   end
   local function answer(name, path, result)
     local job = assert(find(name, path), "Nothing asks for " .. name .. " " .. tostring(path))
@@ -63,7 +65,7 @@ describe("Files Git facts", function()
       return job
     end
     _G.rex = { block_id = "viewer", session_id = "session", args = { path = "/r", manager = true, icons = false,
-        ui_path = root .. "/lib/ui.lua" },
+        work_block = "work", source_block = "work", ui_path = root .. "/lib/ui.lua" },
       exec = setmetatable({ start = start },
         { __call = function(_, argv) error("This would block the viewer: " .. table.concat(argv, " "), 0) end }),
       json = { encode = function() return "{}" end, decode = function() return {} end },
@@ -72,6 +74,8 @@ describe("Files Git facts", function()
     _G.ui = ui
     ui.set_motion(false)
     ui.reload_state = nil
+    -- The spec says where the work pane is.
+    ui.host.follow = function(_, opts) follow = opts end
     local real = loadfile
     -- Folders answer when the spec says so. Everything else is the real viewer.
     _G.loadfile = function(path, ...)
@@ -95,9 +99,15 @@ describe("Files Git facts", function()
           if not listings[loc.path] then return nil, "Cannot read " .. loc.path end
           local rows = {}
           for i, name in ipairs(listings[loc.path]) do
-            rows[i] = { name = name, path = loc.path .. "/" .. name, kind = "file", is_dir = false, size = 1, mtime = 1 }
+            rows[i] = { name = name, path = loc.path .. "/" .. name, kind = "file", is_dir = false,
+              size = 1, mtime = 1 }
           end
           return rows, nil, loc
+        end
+        fs.locate = function(where, exec)
+          exec({ "files locate", where.cwd })
+          if where.lost then return nil, "Cannot reach box" end
+          return { path = where.cwd }
         end
         return fs
       end
@@ -190,6 +200,56 @@ describe("Files Git facts", function()
     local text = draw()
     assert.truthy(text:find("Git Log", 1, true))
     assert.truthy(text:find("\nM ", 1, true))
+  end)
+
+  it("shows the facts of a repository again after a quick look elsewhere", function()
+    list("/r")
+    local slow = assert(find("rev-parse", "/r"))
+    visit("/other")
+    local other = assert(find("rev-parse", "/other"))
+    visit("/r")
+    other.done, other.result = true, ok("/other\ntrue\n")
+    slow.done, slow.result = true, ok("/wrong\ntrue\n")
+    poll()
+    assert.falsy(draw():find("Git Log", 1, true))
+    repo("/r", "/r", "main", " M one.lua\0")
+    assert.truthy(draw():find("main", 1, true))
+    assert.falsy(draw():find("dev", 1, true))
+  end)
+
+  local function move(cwd, lost)
+    local place = { kind = lost and "ssh" or "local", id = "place", cwd = cwd, lost = lost }
+    follow.on_cwd(manager, place, { kind = "local", id = "local" })
+  end
+
+  it("goes on following after a place could not be looked up", function()
+    list("/r")
+    move("/other", true)
+    answer("locate", "/other")
+    assert.truthy(draw():find("one.lua", 1, true))
+    move("/other")
+    answer("locate", "/other")
+    list("/other")
+    assert.truthy(draw():find("three.lua", 1, true))
+  end)
+
+  it("goes on following when a choice made meanwhile fails", function()
+    list("/r")
+    move("/other")
+    assert.truthy(find("locate", "/other"))
+    manager:handle("parent")
+    assert.falsy(find("locate", "/other"))
+    list("/")
+    answer("locate", "/other")
+    list("/other")
+    assert.truthy(draw():find("three.lua", 1, true))
+  end)
+
+  it("stops following after a choice of its own", function()
+    list("/r")
+    visit("/plain")
+    move("/other")
+    assert.falsy(find("locate", "/other"))
   end)
 
   it("follows a branch change on refresh", function()

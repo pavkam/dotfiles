@@ -5,7 +5,7 @@ local ui = dofile(root .. "/lib/ui.lua")
 local commander = assert(loadfile(root .. "/plugins/files/commander.lua"))()
 
 describe("Files manager reads", function()
-  local app, panel, jobs, dirs, notices, changed, writes, watch, old_rex
+  local app, panel, jobs, dirs, notices, changed, writes, watch, old_rex, ops, transfer, blocking
 
   local function entry(path, kind)
     return { path = path, name = path:match("[^/]+$"), kind = kind or "file", is_dir = kind == "directory",
@@ -60,7 +60,11 @@ describe("Files manager reads", function()
       function job:kill() self.killed = true end
       jobs[#jobs + 1] = job
       return job
-    end }, { __call = function(_, argv) error("This would block the viewer: " .. argv[2], 0) end }) }
+    end }, { __call = function(_, argv)
+      -- The reads after a write still block. Task 899 changes that.
+      if blocking then return dirs[argv[2]] end
+      error("This would block the viewer: " .. argv[2], 0)
+    end }) }
     _G.rex = host
     local fs = {
       format = function(loc) return (loc.host and "ssh://" .. loc.host or "") .. loc.path end,
@@ -73,11 +77,12 @@ describe("Files manager reads", function()
         return copy, nil, loc
       end,
     }
-    local ops = setmetatable({}, { __index = function() return function() writes = writes + 1 return true end end })
+    transfer, blocking = {}, false
+    ops = setmetatable({}, { __index = function() return function() writes = writes + 1 return true end end })
     watch = { set = function(_, _, paths) watch.paths = paths end, hold = function() end,
       poll = function() local out = changed changed = nil return out end }
     app, panel = commander.new(ui, fs, ops, { start = { path = "/a" }, icons = false, watch = watch,
-      preferences = ui.preferences("files", false), transfer_ui = {}, open = function() return true end })
+      preferences = ui.preferences("files", false), transfer_ui = transfer, open = function() return true end })
     app.host = host
     local notify = app.notify
     function app:notify(text, ...)
@@ -259,6 +264,90 @@ describe("Files manager reads", function()
     poll()
     assert.equal("", open_reads())
     assert.equal("/a", panel.loc.path)
+  end)
+
+  it("keeps the paths and the host of an open question", function()
+    local asked, removed
+    answer("/a")
+    transfer.confirm = function(owner, opts, execute)
+      asked = opts.jobs[1].from
+      owner:push(ui.app{ body = ui.label{ text = "Delete?" }, on_key = function(_, key)
+        if key ~= "open" then return false end
+        owner:pop()
+        execute()
+        return true
+      end })
+    end
+    ops.remove = function(loc) removed = loc return true end
+    choose("one")
+    panel.visit({ host = "box", path = "/c" })
+    app:handle("remove")
+    -- The other folder answers below the open question.
+    for _, job in ipairs(jobs) do if job.path == "/c" then job.done, job.rows = true, dirs["/c"] end end
+    draw()
+    poll()
+    assert.equal("/a", panel.loc.path)
+    assert.is_nil(panel.loc.host)
+    blocking = true
+    app:handle("open")
+    blocking = false
+    assert.same({ path = "/a/one" }, asked)
+    assert.same({ path = "/a/one" }, removed)
+    poll()
+    assert.equal("box", panel.loc.host)
+  end)
+
+  it("means the rows on screen while another folder is on its way", function()
+    answer("/a")
+    choose("one")
+    panel.visit({ host = "box", path = "/c" })
+    app:handle("mkdir")
+    assert.truthy(draw():find("In%s+/a%s"))
+  end)
+
+  it("stays in the folder that opened while a write read its own again", function()
+    local execute
+    answer("/a")
+    transfer.confirm = function(_, _, run) execute = run end
+    ops.remove = function() return true end
+    choose("one")
+    panel.visit({ path = "/c" })
+    app:handle("remove")
+    app:effect("write", function(exec)
+      execute{ exec = exec, step = function() end, log = function() end }
+    end)
+    assert.equal("/c /a", open_reads())
+    answer("/c")
+    answer("/a")
+    assert.equal("/c", panel.loc.path)
+    assert.equal("three", names())
+    app:refresh()
+    poll()
+    assert.equal("/c", open_reads())
+  end)
+
+  it("goes up twice when asked twice before the answer", function()
+    dirs["/"] = { entry("/a", "directory") }
+    answer("/a")
+    panel.visit({ path = "/a/b" })
+    answer("/a/b")
+    app:handle("parent")
+    app:handle("parent")
+    assert.equal("/", open_reads())
+    answer("/")
+    assert.equal("/", panel.loc.path)
+    assert.equal("a", panel.list:current().name)
+  end)
+
+  it("stops every read when it closes", function()
+    answer("/a")
+    choose("b")
+    app:handle("right")
+    app:refresh()
+    poll()
+    assert.equal("/a/b /a", open_reads())
+    app:cancel_read()
+    assert.equal("", open_reads())
   end)
 
   it("names the folder of another machine while it reads it", function()

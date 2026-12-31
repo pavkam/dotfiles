@@ -1734,9 +1734,10 @@ if manager then
     panel.home = not panel.loc.host and panel.loc or ui.reload_state and ui.reload_state.home
     panel.following = not ui.reload_state or ui.reload_state.following or nil
     -- Each step runs in the background, and a folder chosen meanwhile wins.
+    -- How to find the place that Files still has to go to.
     local missed
     local function reroot(page, find)
-      missed = nil
+      missed = find
       local where
       panel.visit(function(exec)
         local place, loc, err = find(exec), nil, nil
@@ -1746,8 +1747,10 @@ if manager then
         -- yet; go back to the local folder Files last showed.
         if not loc and place and place.kind == "local" then loc = panel.home end
         return loc, err or "The work pane's folder is unknown"
-      end, nil, function(ok)
-        panel.following = ok or nil
+      end, nil, function(ok, loc)
+        missed = nil
+        -- A place that could not be looked up may answer after the next move.
+        if loc then panel.following = ok or nil end
         if not ok then return end
         -- Resume can run between host polls. Compare the next cd against the
         -- folder we just opened, even if it returns to the last polled path.
@@ -1767,13 +1770,14 @@ if manager then
       end
       if not panel.following then return end
       local going = panel.going()
-      if going and not going.follow then missed = where return end
-      reroot(page, function() return where end)
+      local function find() return where end
+      if going and not going.follow then missed = find return end
+      reroot(page, find)
     end
     panel.on_stay = function()
-      local where = missed
+      local find = missed
       missed = nil
-      if where and panel.following then reroot(manager, function() return where end) end
+      if find and panel.following then reroot(manager, find) end
     end
     ui.host.follow(manager, { block = work_block, pending = true, on_change = follow_change, on_cwd = follow_change })
   end
