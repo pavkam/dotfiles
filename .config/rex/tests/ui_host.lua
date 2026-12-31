@@ -476,6 +476,29 @@ do -- follow(): look the pane up in the background, notify and reload on a chang
   pass(page) pass(page)
   eq(calls > first, true, "the pane is looked up again") eq(#jobs, 0) eq(#changes, 0)
 
+  -- A page goes to a folder that it looked up itself, between two polls. A cd
+  -- back to the folder of the last poll is a move all the same.
+  local home = state.list_dir
+  moves = 0
+  state.list_dir = { path = "/home/me/other" }
+  host.found(page, host.where(rex_host, "work"))
+  eq(page.where.cwd, "/home/me/other") eq(moves, 0, "the page is there already")
+  state.list_dir = home
+  pass(page) pass(page)
+  eq(page.where.cwd, "/home/me") eq(moves, 1, "the way back is news")
+  pass(page) pass(page)
+  eq(moves, 1, "and only once") eq(#changes, 0)
+  moves = 0
+  -- Also before the first lookup has answered.
+  local early, went = new_page(), {}
+  local function moved(_, where, previous) went[#went + 1] = previous.kind .. " to " .. where.cwd end
+  host.follow(early, { rex = rex_host, block = "early", on_change = moved, on_cwd = moved })
+  host.found(early, host.where(rex_host, "early"))
+  state.list_dir = { path = "/home/me/other" }
+  pass(early) pass(early)
+  eq(table.concat(went, ", "), "local to /home/me/other")
+  state.list_dir = home
+
   state.process = away
   pass(page) pass(page)
   eq(#jobs, 1, "ssh -G runs in the background") eq(jobs[1].argv[2], "-G")

@@ -3,7 +3,7 @@
 local root = debug.getinfo(1, "S").source:gsub("^@", ""):match("^(.*)/tests/") or "."
 
 describe("Files Git facts", function()
-  local ui, app, manager, jobs, old_rex, old_ui, listings, shown, follow
+  local ui, app, manager, jobs, old_rex, old_ui, listings, shown, follow, pane
 
   local function kind(argv)
     if argv[1] == "git" then return argv[12], argv[5] end
@@ -81,7 +81,17 @@ describe("Files Git facts", function()
     local preferences = ui.preferences
     ui.preferences = function(plugin) return preferences(plugin, false) end
     -- The spec says where the work pane is.
-    ui.host.follow = function(_, opts) follow = opts end
+    pane = { kind = "unreachable", id = "unreachable" }
+    ui.host.where = function()
+      local copy = {}
+      for name, value in pairs(pane) do copy[name] = value end
+      return copy
+    end
+    local real_follow = ui.host.follow
+    ui.host.follow = function(page, opts)
+      follow = opts
+      return real_follow(page, opts)
+    end
     local real = loadfile
     -- Folders answer when the spec says so. Everything else is the real viewer.
     _G.loadfile = function(path, ...)
@@ -250,6 +260,33 @@ describe("Files Git facts", function()
     answer("locate", "/other")
     list("/other")
     assert.truthy(draw():find("three.lua", 1, true))
+  end)
+
+  it("follows the way back when the pane was away between two lookups", function()
+    local now = os.time() + 10
+    local function look()
+      now = now + 2
+      manager:poll_work(now)
+      manager:poll_work(now)
+      poll()
+    end
+    pane = { kind = "local", id = "local", cwd = "/r" }
+    list("/r")
+    look()
+    visit("/plain")
+    pane.cwd = "/other"
+    for _, action in ipairs(manager.actions()) do
+      if action.label == "Resume following" then action.run() end
+    end
+    poll()
+    answer("locate", "/other")
+    list("/other")
+    assert.truthy(draw():find("three.lua", 1, true))
+    pane.cwd = "/r"
+    look()
+    answer("locate", "/r")
+    list("/r")
+    assert.truthy(draw():find("one.lua", 1, true))
   end)
 
   it("stops following after a choice of its own", function()

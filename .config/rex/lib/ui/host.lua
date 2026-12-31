@@ -1095,13 +1095,15 @@ function host.follow(app, opts)
   local rex_host = opts.rex or rex
   local source = { rex = rex_host, block = opts.block, discover = opts.layers == true, peek = opts.peek == true }
   app.where_source = source
-  local function look(reader, previous)
-    local where = host.where(reader, opts.block, previous, { discover = source.discover, peek = source.peek })
-    -- Leave out what changes with every command or title and shows nowhere.
+  -- Leave out what changes with every command or title and shows nowhere.
+  local function lasting(where)
     where.evidence = nil
     if where.kind == "local" then where.fg_pid = nil end
     if not source.discover then where.title_text, where.title_identity, where.discovered_at = nil, nil, nil end
     return where
+  end
+  local function look(reader, previous)
+    return lasting(host.where(reader, opts.block, previous, { discover = source.discover, peek = source.peek }))
   end
 
   local arrived
@@ -1138,6 +1140,10 @@ function host.follow(app, opts)
   -- Without keep, nothing is left of a pane once its last page has closed.
   app.where = app.where or cache:get(key) or { kind = "pending", id = "pending", label = "Finding host" }
   arrived = host.known(app.where)
+  function source.found(where)
+    app.where, arrived = where, host.known(where)
+    cache:set(key, lasting(where))
+  end
   local every = opts.interval or 1
   ui.observe(app, "ui.host", {
     key = key, stale = every, every = every, idle_every = opts.idle_every or every, hidden_every = opts.hidden_every,
@@ -1145,6 +1151,13 @@ function host.follow(app, opts)
     fetch = function(exec, ctx) return look({ exec = exec, block = rex_host.block }, ctx.data) end,
   }, take)
   return app.where
+end
+
+-- For a page that looked the work pane up itself and shows that place now. The
+-- next lookup is compared with it. Without this, a pane that went back meanwhile
+-- to where the last lookup saw it would seem not to have moved.
+function host.found(app, where)
+  app.where_source.found(where)
 end
 
 -- The place to act on, looked up again right now. Call it first in a mutation

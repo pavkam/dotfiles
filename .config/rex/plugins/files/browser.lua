@@ -1966,7 +1966,7 @@ if manager then
         if not ok then return end
         -- Resume can run between host polls. Compare the next cd against the
         -- folder we just opened, even if it returns to the last polled path.
-        page.where = where
+        ui.host.found(page, where)
         if not panel.loc.host then panel.home = panel.loc end
       end, true)
     end
