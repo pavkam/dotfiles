@@ -1,4 +1,5 @@
 """One request runs against one locked board snapshot. The caller commits on success."""
+import re
 from collections import deque
 from itertools import islice
 
@@ -24,7 +25,7 @@ FIELDS = "title description color icon status superseded_by " + " ".join(timeout
 EDITABLE = words(FIELDS)
 PAGING = "limit cursor"
 OPTIONS = {
-    "create": "kind parent ttl questions " + FIELDS, "update": "id version " + FIELDS,
+    "create": "kind parent ttl questions request_id request_since " + FIELDS, "update": "id version " + FIELDS,
     "delete": "id version", "cancel": "id version",
     "depend": "id requires", "undepend": "id requires", "get": "id", "show": "id",
     "list": "kind parent project lane status " + PAGING,
@@ -53,6 +54,9 @@ SCHEDULED = words("claim queue prioritize scope unscope scopes conflicts")
 COORDINATED = words("watch unwatch watches inbox wait ack attach detach artifacts coordinate uncoordinate brief")
 REMINDERS = words("remind reminders cancel_reminder")
 FILE_FIELDS = words(FIELDS + " parent project lane priority")
+REQUEST = re.compile(r"[A-Za-z0-9-]{16,80}")
+# The list is read with every board, so it stays short. A repeat that may have been dropped is refused.
+REQUESTS_KEPT = 200
 
 
 def is_write(op):
@@ -439,6 +443,23 @@ class Tracker:
             parent = self.item(args.get("parent"), parents[kind])
             row["parent"], row["project"] = parent["id"], parent.get("project")
             assign(row, "lane", parent.get("lane"))
+        request = args.get("request_id")
+        if request is not None:
+            if kind != "comment":
+                fail("request_id applies only to comments")
+            if not isinstance(request, str) or not REQUEST.fullmatch(request):
+                fail("request_id must be 16 to 80 letters, digits or hyphens")
+            text = system.sha256(clean(args.get("description", ""), "description"))
+            posted = self.posted(row["parent"], request, text)
+            if posted:
+                return posted
+        # Only a repeat says since when it may be here: the board's revision before the first try.
+        since = args.get("request_since")
+        if since is not None:
+            if request is None or not is_int(since) or since < 0:
+                fail("request_since must be a revision, with a request_id")
+            if since < (self.db.state.get("comment_requests_dropped") or 0):
+                fail("Too many comments since the first try. Check them before you post again.")
         if kind == "task":
             row["status"] = "backlog"
         for key, value in self.fields(args, row).items():
@@ -458,10 +479,36 @@ class Tracker:
         for key, value in row.items():
             if not same(value, "") and not same(value, 0):
                 changes[key] = pair(None, value)
-        self.log(row, "created", changes)
+        event_id = self.log(row, "created", changes)
+        if request is not None:
+            requests = self.db.state.get("comment_requests") or []
+            requests.append({"request": request, "comment": row["id"], "parent": row["parent"],
+                             "block": self.pane(), "text": text, "revision": event_id})
+            if len(requests) > REQUESTS_KEPT:
+                self.db.state["comment_requests_dropped"] = requests[-REQUESTS_KEPT - 1]["revision"]
+            self.db.state["comment_requests"] = requests[-REQUESTS_KEPT:]
         if kind != "comment":
             self.refresh([row["id"]])
         return self.item(row["id"])
+
+    def pane(self):
+        """The author's block without its computer. The same pane can come over another route the next time."""
+        return self.block.split("@")[0]
+
+    def posted(self, parent, request, text):
+        """The comment made by an earlier try of the same request, whose answer got lost. The board's state keeps this,
+        so it outlives edits and a removed file and appears in no reply. A deleted comment is only named."""
+        for old in self.db.state.get("comment_requests") or []:
+            if old["request"] != request:
+                continue
+            if old["parent"] != parent or old["block"] != self.pane():
+                fail("This request_id belongs to another comment")
+            answer = {"repeated": True, "same_text": old["text"] == text}
+            row = self.db.items.get(old["comment"])
+            if row is None or row.get("deleted") != 0:
+                return dict(answer, id=old["comment"], kind="comment", parent=parent, deleted=1)
+            return dict(self.item(row["id"]), **answer)
+        return None
 
     def delete_project(self, item):
         if item["kind"] != "project":
@@ -484,7 +531,7 @@ class Tracker:
         db.state["dependencies"] = links
         for name, field in (("watches", "item"), ("task_scopes", "task"), ("artifacts", "item"),
                             ("coordinators", "project"), ("project_read_positions", "project"),
-                            ("reminders", "project"), ("teams", "project")):
+                            ("reminders", "project"), ("teams", "project"), ("comment_requests", "comment")):
             rows = db.state.get(name) or []
             if name == "reminders" and rows:
                 db.state["reminder_floor"] = max(db.state.get("reminder_floor", 0), max(r["id"] for r in rows))

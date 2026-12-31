@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from rexbackend.tasks import engine, files, jsonx, system  # noqa: E402
+from rexbackend.tasks import answer, discovery, engine, files, jsonx, repository, system, transport  # noqa: E402
 from rexbackend.tasks.values import DEFAULTS, Failure  # noqa: E402
 
 
@@ -241,6 +241,62 @@ class BoardTests(unittest.TestCase):
         later = run("remind", project=other["id"], delay=600, description="New")
         self.assertGreater(later["id"], reminder["id"])
         self.assertGreater(run("create", kind="project", title="Later")["version"], old)
+
+    def test_a_repeated_comment_writes_nothing_and_a_deleted_one_stays_deleted(self):
+        request = "0194-request-of-one-editor"
+
+        def run(op, **args):
+            return files.transaction(self.path, engine.is_write(op), lambda db:
+                                     engine.new(db, "block:one", "Writer", "").run(dict(args, op=op)))
+
+        def content():
+            return {str(p): p.read_bytes() for p in Path(self.path).rglob("*") if p.is_file()}
+
+        def post(text="Secret plan"):
+            return run("create", kind="comment", parent=3, description=text, request_id=request)
+
+        files.transaction(self.path, True, self.create)
+        first = post()
+        note = Path(self.path) / ("1/2/3/comments/%d.md" % first["id"])
+        self.assertNotIn("request", note.read_text())
+        before = content()
+        self.assertEqual((post()["id"], post("Other text")["description"]), (first["id"], "Secret plan"))
+        self.assertEqual(content(), before)
+        # Another write keeps the request, and so does a copy of the file made by hand.
+        run("update", id=3, title="Renamed")
+        (note.parent / "900.md").write_bytes(note.read_bytes())
+        self.assertEqual(post()["id"], first["id"])
+
+        note.unlink()
+        for text, same in (("Secret plan", True), ("Other", False)):
+            self.assertEqual(post(text), {"id": first["id"], "kind": "comment", "parent": 3, "deleted": 1,
+                                          "repeated": True, "same_text": same})
+        self.assertFalse(note.exists())
+        self.assertNotIn(first["id"], [row["id"] for row in run("list", kind="comment", parent=3)["items"]])
+        # Its project goes, and the request with it.
+        run("delete", id=1)
+        self.assertNotIn(request, read(self.path + "/.board.json"))
+
+    def test_a_write_that_the_main_computer_gets_twice_posts_one_comment(self):
+        # The answer of the main computer is lost, and the request goes there again under another name.
+        files.transaction(self.path, True, self.create)
+        request = {"op": "create", "kind": "comment", "parent": 3, "description": "Once", "repository": "/repo"}
+        for fields, count in (({"request_id": "0194-request-of-one-editor"}, 1), ({}, 2)):
+            answers = []
+
+            def forward(found, ident, block, agent, sent, viewer, pane):
+                sent.pop("repository")
+                answers.append(files.transaction(self.path, True, lambda db: engine.new(
+                    db, block + "@" + found["label"], agent, pane).run(sent)))
+                return (answers[-1], None) if len(answers) > 1 else (None, "Connection reset")
+
+            with patch.object(transport, "master", lambda: {"dest": "hub", "label": "laptop", "via": "hosts"}), \
+                    patch.object(transport, "is_master", lambda found: False), \
+                    patch.object(transport, "forward_master", forward), \
+                    patch.object(repository, "identity", lambda path: {"key": "repo"}), \
+                    patch.object(discovery, "reprobe", lambda: {"dest": "hub2", "label": "laptop.example"}):
+                answer("local", "block:one", "Writer", dict(request, **fields), False, "")
+            self.assertEqual(len({row["id"] for row in answers}), count)
 
     def test_delete_keeps_unmanaged_files(self):
         files.transaction(self.path, True, self.create)

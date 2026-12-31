@@ -223,6 +223,83 @@ class HistoricalBoardTests(unittest.TestCase):
         self.assertEqual(item["recent_activity"][0]["detail"], text[:240] + "…")
         self.assertNotIn("\n", run("timeline", id=6)["items"][0]["detail"])
 
+    REQUEST = "0194-request-of-one-editor"
+
+    def post(self, text="Ship it", tracker=None, **fields):
+        return (tracker or self.t).run({"op": "create", "kind": "comment", "parent": 6, "description": text,
+                                        "request_id": self.REQUEST, **fields})
+
+    def test_a_repeated_request_never_posts_a_second_comment(self):
+        first = self.post()
+        self.assertNotIn("repeated", first)
+        revision, count = self.db.revision, len(self.db.items)
+        # The answer to the first got lost, and the text may have changed since.
+        for text, same in (("Ship it", True), ("Ship it now", False)):
+            again = self.post(text)
+            self.assertEqual((again["id"], again["description"], again["repeated"], again["same_text"]),
+                             (first["id"], "Ship it", True, same))
+        # The same pane comes over another route, and somebody else edits the comment.
+        for block in ("block:test@laptop", "block:test@laptop.example"):
+            again = self.post(tracker=engine.new(self.db, block, "Builder", ""))
+            self.assertEqual((again["id"], again["same_text"]), (first["id"], True))
+        self.assertEqual((self.db.revision, len(self.db.items)), (revision, count))
+        engine.new(self.db, "block:other", "Editor", "").run(
+            {"op": "update", "id": first["id"], "description": "Shipped"})
+        again = self.post()
+        self.assertEqual((again["id"], again["description"], again["same_text"]), (first["id"], "Shipped", True))
+
+    def test_equal_text_with_another_request_is_posted_again(self):
+        ids = {self.post("Done")["id"], self.post("Done", request_id=self.REQUEST + "-2")["id"],
+               self.run_op("create", kind="comment", parent=6, description="Done")["id"]}
+        self.assertEqual(len(ids), 3)
+
+    def test_a_known_request_is_refused_anywhere_else(self):
+        self.post()
+        revision = self.db.revision
+        # Another pane with the same names, and another task.
+        for fields in ({"tracker": engine.new(self.db, "block:reused", "Builder", "⠋  Build")}, {"parent": 2}):
+            with self.assertRaisesRegex(Failure, "belongs to another comment"):
+                self.post(**fields)
+        self.assertEqual(self.db.revision, revision)
+
+    def test_request_ids_stay_out_of_every_reply(self):
+        note = self.post()
+        for reply in (note, self.post(), self.run_op("get", id=note["id"]), self.run_op("show", id=6),
+                      self.run_op("list", kind="comment", parent=6), self.run_op("history", id=note["id"]),
+                      self.run_op("event", id=note["version"]), self.run_op("screen", id=6, tab="work"),
+                      self.run_op("screen", id=6, tab="details"), self.run_op("search", query="request"),
+                      self.run_op("timeline", id=6), list(self.db.events.values())):
+            self.assertNotIn(self.REQUEST, jsonx.encode(reply))
+
+    def test_only_recent_requests_are_kept(self):
+        for n in range(engine.REQUESTS_KEPT + 5):
+            if n == 3:
+                early = self.db.revision
+            if n == 5:
+                late = self.db.revision
+            self.post(request_id=f"{self.REQUEST}-{n}")
+        self.assertEqual(len(self.db.state["comment_requests"]), engine.REQUESTS_KEPT)
+        self.assertTrue(self.post(request_id=f"{self.REQUEST}-{n}", request_since=0)["repeated"])
+        # The first five were dropped. A repeat that could be one of them is refused, and writes nothing.
+        revision = self.db.revision
+        for since in (0, early):
+            with self.assertRaisesRegex(Failure, "Too many comments since the first try"):
+                self.post(request_id=f"{self.REQUEST}-3", request_since=since)
+        self.assertEqual(self.db.revision, revision)
+        # One that began later surely never came, and a first try needs no check.
+        self.assertNotIn("repeated", self.post(request_id=self.REQUEST + "-late", request_since=late))
+        self.assertNotIn("repeated", self.post(request_id=self.REQUEST + "-new"))
+
+    def test_request_ids_are_checked(self):
+        for fields in ({"request_id": "short"}, {"request_id": 7}, {"request_id": self.REQUEST + "\n"},
+                       {"request_id": "a" * 81}, {"request_id": None}, {"description": 7},
+                       {"request_since": -1}, {"request_since": "1"}, {"request_since": True},
+                       {"kind": "task", "parent": 10, "title": "No"}):
+            revision = self.db.revision
+            with self.assertRaises(Failure, msg=str(fields)):
+                self.post(**fields)
+            self.assertEqual(self.db.revision, revision)
+
     def test_invalid_requests_change_nothing(self):
         for request in [[], {"op": "get", "id": "6"}, {"op": "event", "id": 80, "live": 1},
                         {"op": "screen", "folded": False}, {"op": "screen", "hide_finished": None},
