@@ -326,7 +326,7 @@ end
 -- where that divider is still in view.
 local function sweep_backdrop(self, frame, now)
   local backdrop = self.backdrop
-  if not backdrop then return false end
+  if not backdrop or self.beneath then return false end
   local busy, phase = advance_sweep(self, now)
   local line = backdrop.idle
   if busy or self.pulse_start then
@@ -339,6 +339,13 @@ local function sweep_backdrop(self, frame, now)
 end
 
 local function sweep(self, frame, now)
+  if self.beneath then
+    -- No later frame would end a sweep, a spinner or a message of progress here.
+    if self.notice_line and self.notice and self.notice.kind == "progress" then
+      frame[self.divider_row] = ui.compose(ui.divider_row(), self.width, 1)[1]
+    end
+    return false, false
+  end
   local busy, phase = advance_sweep(self, now)
   if not phase then return false, false end
   local row = self.divider_row
@@ -1377,7 +1384,9 @@ local function as_card(owner, dialog, layout, opts, default_width, default_heigh
     if not under or w ~= width or h ~= height then
       local pages = owner.pages
       local top = table.remove(pages)
+      owner.beneath = true
       under, width, height = owner:frame(w, h), w, h
+      owner.beneath = nil
       pages[#pages + 1] = top
     end
     local min_w, max_w = card_bounds(w, opts.min_width, opts.max_width)
