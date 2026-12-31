@@ -26,14 +26,14 @@ end
 -- the strings, each with the line it starts on.
 local function split(source)
   local code, strings, at, line = {}, {}, 1, 1
-  local function keep(text) strings[#strings + 1] = { text = text, line = line } end
+  local function keep(text, long) strings[#strings + 1] = { text = text, line = line, long = long } end
   while at <= #source do
     local two, char = source:sub(at, at + 1), source:sub(at, at)
     local level = source:match("^%[(=*)%[", two == "--" and at + 2 or at)
     if level then
       local close = select(2, source:find("]" .. level .. "]", at, true)) or #source
       local text = source:sub(at, close)
-      if two ~= "--" then keep(text) end
+      if two ~= "--" then keep(text, true) end
       local breaks = text:gsub("[^\n]", "")
       code[#code + 1], line = breaks, line + #breaks
       at = close + 1
@@ -118,6 +118,45 @@ local function assembly(source)
   return found
 end
 
+-- Where a file makes padding, gaps or rules itself by repeating blanks or
+-- glyphs, or by padding text to a width. Spans and nodes of the leaf layer do
+-- that. Repeating a pattern or a control key is no display.
+local function padding(source)
+  local code, strings = split(source)
+  local literals, found, at = {}, {}, 0
+  for _, string in ipairs(strings) do
+    if not string.long then literals[#literals + 1] = string end
+    if string.text:find("%%%-?%d+s") or string.text:find("%%%-?%%d+s") then
+      found[#found + 1] = { line = string.line, what = "a padded format" }
+    end
+  end
+  -- Give each blanked string its number, so that a call can look its text up.
+  code = code:gsub('""', function() at = at + 1 return '"' .. at .. '"' end)
+  local function shows(what)
+    local number = what:match('^[%s%(]*"(%d+)"')
+    if not number then return true end
+    local text = literals[tonumber(number)].text
+    return text:find("^ +$") ~= nil or text:find("^[\128-\255]+$") ~= nil
+  end
+  local function add(position, what) found[#found + 1] = { line = line_of(code, position), what = what } end
+  for position, what in code:gmatch("()%f[%w_]string%s*%.%s*rep%s*%(([^\n,]*)") do
+    -- Tabs become blanks in the text itself, which is content.
+    local tab = code:sub(math.max(1, position - 40), position - 1):match('gsub%s*%(%s*"(%d+)"%s*,%s*$')
+    if shows(what) and not (tab and literals[tonumber(tab)].text == "\\t") then add(position, "string.rep") end
+  end
+  for position, what in code:gmatch('()(%(%s*"%d+"%s*%))%s*:%s*rep%s*%(') do
+    if shows(what) then add(position, "a repeated string") end
+  end
+  for position in code:gmatch("()%f[%w_]ui%s*%.%s*fit_?%a*%s*%([^\n]-,%s*true%s*%)") do
+    add(position, "a padded fit")
+  end
+  return found
+end
+
+-- Blanks that belong to a text: what a program has written to a terminal, and
+-- the hex dump of a file.
+local texts = { ["plugins/tasks/messages.lua"] = true, ["plugins/files/file_panes.lua"] = true }
+
 local function sources()
   local files = {}
   local list = assert(io.popen("cd '" .. root:gsub("'", "'\\''") .. "' && find lib plugins -name '*.lua' | sort"))
@@ -166,6 +205,20 @@ describe("Toolkit layers", function()
     assert.are.equal(0, joined("-- frame[1] = a .. b"))
   end)
 
+  it("sees padding, gaps and rules made by hand, and ignores content", function()
+    local function padded(source) return #padding(source) end
+    assert.are.equal(1, padded('local pad = string.rep(" ", width - used)'))
+    assert.are.equal(1, padded('spans[1] = { string . rep("─", room), "divider" }'))
+    assert.are.equal(1, padded("local bar = string.rep(glyph, size)"))
+    assert.are.equal(1, padded('local pad = (" "):rep(4)'))
+    assert.are.equal(1, padded("title = ui.fit_head(item.title, room, true)"))
+    assert.are.equal(1, padded('local text = ("%-20s"):format(name)'))
+    assert.are.equal(0, padded('return (text:gsub("\\t", string.rep(" ", 4)))'))
+    assert.are.equal(0, padded('local hex = ("%x"):rep(4) pane.write(string.rep("\\21", rows))'))
+    assert.are.equal(0, padded('ui.fit_head(title, room) ("%02d:%s"):format(1, "a")'))
+    assert.are.equal(0, padded('-- string.rep(" ", 4)'))
+  end)
+
   it("names the line of each finding", function()
     local source = "--[[ a\nb ]]\nlocal s = 'x\\\ny'\nlocal t = [[\n]]\nui.paint(s)\nlocal c = '\\27[1m'"
     local found = painting(source)
@@ -198,6 +251,21 @@ describe("Toolkit layers", function()
       end
     end
     assert.are.equal("", table.concat(wrong, "\n"))
+  end)
+
+  local function by_hand(folder)
+    local wrong = {}
+    for _, path in ipairs(sources()) do
+      if path:find("^" .. folder .. "/") and not leaves[path] and not texts[path] then
+        local found = padding(read(path))
+        if #found > 0 then wrong[#wrong + 1] = report(path, found, "Use width, align, a spacer or a fill.") end
+      end
+    end
+    return table.concat(wrong, "\n")
+  end
+
+  it("leaves padding, gaps and rules of shared controls to the leaf layer", function()
+    assert.are.equal("", by_hand("lib"))
   end)
 
   it("paints only in the leaf layer, and keeps the old bridges out of every file", function()
