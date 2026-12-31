@@ -1937,9 +1937,7 @@ if manager then
     if watch_git_at and now - watch_git_at < 5 then return end
     watch_git_at = now
     -- A poll, so an idle pane beside a busy folder stays still.
-    local cache = ui.queries(manager.host)
-    cache:request(cache:entry(repo_query(panel.loc.path).key), nil, true)
-    if repo then cache:request(cache:entry(status_query(repo.root).key), nil, true) end
+    for _, name in ipairs({ "files.repo", "files.status" }) do ui.refetch(manager, name, { quiet = true }) end
   end
   switch(1)
   follow_folder()

@@ -418,17 +418,32 @@ function ui.release_queries(page)
 end
 
 -- Ctrl+R reads everything the page observes, fresh or not. With a name only
--- what the page observes under it.
-function ui.refetch(page, name)
+-- what the page observes under it. With quiet it is a poll, as for a watcher: no
+-- work until it takes long, and a read that is on its way is enough.
+function ui.refetch(page, name, opts)
+  local quiet = opts and opts.quiet or nil
   local function ask(observer)
     if not observer.enabled then return end
-    observer.entry.failed_at = nil
-    observer.client:request(observer.entry)
+    if not quiet then observer.entry.failed_at = nil end
+    observer.client:request(observer.entry, nil, quiet)
   end
   if name == nil then return each_observer(page, ask) end
   local observer = page.observers and page.observers[name]
   if observer then ask(observer) end
   return observer ~= nil
+end
+
+-- For code that paces its own requests: whether a read of the query under this
+-- name is asked for or on its way, and when the last one ended, well or not, by
+-- the clock of the passes. nil when the page observes nothing under it. Unlike
+-- page:observed it asks for no redraw.
+function ui.read_state(page, name)
+  local observer = page.observers and page.observers[name]
+  if not observer then return end
+  local entry = observer.entry
+  local ended = math.max(entry.at or -math.huge, entry.failed_at or -math.huge)
+  return { reading = entry.due ~= nil or entry.fetch ~= nil and not entry.fetch.waiting,
+    ended = ended > -math.huge and ended or nil }
 end
 
 -- Whether a page has something that Ctrl+R reads again. A drawn query with

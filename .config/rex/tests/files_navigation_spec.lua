@@ -287,6 +287,30 @@ describe("Files manager reads", function()
     assert.same({ "/a", "/a/b" }, watch.paths)
   end)
 
+  it("asks the cache for nothing but the folders on screen, however often a change is reported", function()
+    local function kept()
+      local n = 0
+      for _ in pairs(ui.queries(app.host).entries) do n = n + 1 end
+      return n
+    end
+    answer("/a")
+    choose("b")
+    app:handle("right")
+    answer("/a/b")
+    local entries, reads = kept(), #jobs
+    for _ = 1, 5 do
+      changed = { ["/a"] = true }
+      app.auto_refresh.run(app)
+      poll()
+    end
+    assert.equal(reads + 2, #jobs) -- one for each folder, and no second one meanwhile
+    answer("/a")
+    answer("/a/b")
+    assert.equal(entries, kept())
+    for _ = 1, 5 do app.auto_refresh.run(app) poll() end
+    assert.equal("", open_reads())
+  end)
+
   it("leaves a visit alone when a change is reported meanwhile", function()
     answer("/a")
     panel.visit({ path = "/c" })

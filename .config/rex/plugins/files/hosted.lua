@@ -821,9 +821,10 @@ function M.new(ui, rex, target, place, owner_of)
       self:retry()
       -- Rows that came with the pane were not observed yet. Ask for them even
       -- when another view has a fresh answer.
-      local first = not app.observers
+      local name = item.commit_refs and item.section == "related" and "files.related" or "files.detail"
+      local first = not ui.observed(app, name)
       read()
-      if first then ui.refetch(app) end
+      if first then ui.refetch(app, name) end
     end
     if item.section == "related" then
       view.source_search = {

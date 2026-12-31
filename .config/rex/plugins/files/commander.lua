@@ -408,14 +408,14 @@ function M.new(ui, fs, ops, opts)
     end)
   end
 
-  local function each_entry(visit_entry)
-    local cache = ui.queries(app.host)
-    for path in pairs(panel.observed) do visit_entry(cache, cache:entry(key_of(at(panel.loc, path)))) end
-  end
+  -- Whether a folder on screen is being read, and when the last read ended.
   local function reading()
-    local busy = app.readers ~= nil and app.readers.folder ~= nil
-    each_entry(function(_, entry) busy = busy or entry.fetch ~= nil or entry.due ~= nil end)
-    return busy
+    local busy, ended = app.readers ~= nil and app.readers.folder ~= nil, 0
+    for path in pairs(panel.observed) do
+      local state = ui.read_state(app, "folder:" .. path)
+      if state then busy, ended = busy or state.reading, math.max(ended, state.ended or 0) end
+    end
+    return busy, ended
   end
 
   -- Read what is on screen again. Keys and frames go on meanwhile.
@@ -426,9 +426,10 @@ function M.new(ui, fs, ops, opts)
     end
     panel.again = nil
     if not reads_itself() then return first_read() end
-    each_entry(function(cache, entry)
-      if quiet then cache:request(entry, nil, true) else cache:invalidate(entry.key) end
-    end)
+    for path in pairs(panel.observed) do
+      if quiet then ui.refetch(app, "folder:" .. path, { quiet = true })
+      else ui.queries(app.host):invalidate(key_of(at(panel.loc, path))) end
+    end
   end
   -- A visit or a write has ended, so the folder on screen reads for itself again.
   local function resume_reads(quiet)
@@ -1589,12 +1590,12 @@ function M.new(ui, fs, ops, opts)
       local every = mode == "hidden" and 30 or mode == "idle" and 10 or (big and 8 or 2)
       local changed = opts.watch:poll(clock, every)
       if changed then panel.watch_pending = changed end
-      if reading() then return false end
+      local busy_reading, last = reading()
+      if busy_reading then return false end
       if panel.watch_started then
         -- A big folder that keeps changing (/tmp) re-lists at most every 30 s or
         -- more; Ctrl+R still reads it at once.
-        local entries, ended = #(panel.entries or {}), panel.watch_started
-        each_entry(function(_, entry) ended = math.max(ended, entry.at or 0, entry.failed_at or 0) end)
+        local entries, ended = #(panel.entries or {}), math.max(panel.watch_started, last)
         local rest = math.max(1, 10 * (ended - panel.watch_started),
           entries > 2000 and math.max(30, entries / 200) or 0)
         panel.watch_rest, panel.watch_started = ended + rest, nil
