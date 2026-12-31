@@ -675,7 +675,7 @@ describe("Browser", function()
       end)
     end)
 
-it("searches the whole history, and never shows an answer that comes late", function()
+    it("searches the whole history, and never shows an answer that comes late", function()
       held.search = true
       reply.search = function(job) return { items = { { url = "https://" .. job.stdin .. ".example/" } } } end
       local app = started()

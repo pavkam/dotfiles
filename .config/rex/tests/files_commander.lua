@@ -941,7 +941,7 @@ do
   eq(app.focus.query, "")
   app:handle("text", "/")
   app:handle("insert", "deep")
-  app:poll_source(math.huge)
+  app:poll_work(app.source.due)
   local results = frame(app)
   assert(results:find("sub/deep", 1, true))
   assert(results:find("Esc Back to filter", 1, true) and results:find("⌃R Refresh", 1, true))
@@ -952,7 +952,7 @@ do
   press(app, "F3")
   eq(t.opened[1][2], "/src/sub/deep")
   press(app, "[104;5u")
-  app:poll_source(math.huge)
+  app:poll_work(app.source.due)
   eq(t.search[3], false)
   press(app, "\r")
   eq(t.opened[2][2], "/src/sub/deep")
@@ -1399,52 +1399,66 @@ do
   eq(t.writes[2].to, "ssh://user@box/src/b.link")
 end
 
--- Both panes can search concurrently. Each search page rejects late callbacks
--- after a query changes or the page closes, independent of the other pane.
+-- Both panes can search concurrently. A search takes no late answer after its
+-- text changes or it closes, independent of the other pane.
 do
   local t = fixture()
   local app, requests = t.apps[work_id], {}
-  function t.fs.search_async(search_page, loc, query, hidden, done)
-    requests[#requests + 1] = { page = search_page, loc = format(loc), query = query, hidden = hidden, done = done }
+  local peer = t.apps[other_work_id]
+  for _, viewer in ipairs({ app, peer }) do
+    viewer.host.exec = { start = function()
+      local job, request = {}, requests[#requests]
+      function job:running() return self.answer == nil and not self.killed end
+      function job:kill() self.killed = true end
+      function job:wait() return self.answer end
+      request.job = job
+      function request.done(rows, err)
+        job.answer = { rows, err }
+        viewer:poll_work()
+      end
+      return job
+    end }
+  end
+  function t.fs.search(loc, query, hidden, exec)
+    requests[#requests + 1] = { loc = format(loc), query = query, hidden = hidden }
+    local answer = exec({ "search" })
+    return answer[1], answer[2]
   end
   frame(app)
   path(app, "ssh://user@box/src")
   press(app, "\8")
   app:handle("text", "/")
   app:handle("insert", "old")
-  app:poll_source(math.huge)
-  eq(requests[1].page, app.source)
-  eq(type(requests[1].page.read_async), "function")
+  app:poll_work(app.source.due)
   eq(requests[1].loc, "ssh://user@box/src")
   eq(requests[1].query, "old")
   eq(requests[1].hidden, true)
   app:handle("select_all")
   app:handle("insert", "new")
-  app:poll_source(math.huge)
+  eq(requests[1].job.killed, true)
+  app:poll_work(app.source.due)
   eq(requests[2].query, "new")
-  local peer = t.apps[other_work_id]
   frame(peer)
   peer:handle("text", "/")
   peer:handle("insert", "local")
-  peer:poll_source(math.huge)
+  peer:poll_work(peer.source.due)
   eq(requests[3].loc, "/src")
   eq(requests[3].hidden, false)
   local other_match = entry("/src/local")
-  eq(requests[3].done({ other_match }), true)
+  requests[3].done({ other_match })
   local match = entry("/src/nested/new.lua", "link", 42)
-  eq(requests[2].done({ match }), true)
-  eq(requests[1].done({ entry("/src/late") }), false)
+  requests[2].done({ match })
+  requests[1].done({ entry("/src/late") })
   local rows = frame(app)
   assert(rows:find("nested/new.lua ↗", 1, true) and rows:find("42 B", 1, true))
   eq(app.source:current(), match)
-  eq(#t.search, 0, "Async provider bypasses synchronous search")
   enter(app)
   eq(t.opened[1][2], "ssh://user@box/src/nested/new.lua")
   press(app, "\t")
   app:handle("accelerator", "w")
   choose(app, other_work_id)
   eq(app.source, nil)
-  eq(requests[2].done(nil, "late failure"), false)
+  requests[2].done(nil, "late failure")
   eq(peer.source:current(), other_match, "Late responses cannot replace peer search results")
   enter(peer)
   eq(t.opened[2][2], "/src/local")
@@ -1474,7 +1488,7 @@ do
   eq(page(receiver).focus:current().label, "History")
   origin:handle("text", "/")
   origin:handle("insert", "deep")
-  origin:poll_source(math.huge)
+  origin:poll_work(origin.source.due)
   eq(origin.source:current().name, "deep")
   eq(receiver.source, nil)
   eq(page(receiver).focus.query, "History", "Peer picker keeps its filter and selection")

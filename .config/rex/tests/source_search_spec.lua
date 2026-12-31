@@ -355,8 +355,8 @@ describe("A search in a loaded list", function()
 
   it("leaves the divider still once its read has ended under a dialog", function()
     local list = ui.list{ items = { { id = "row", label = "row" } } }
-    list.source_search = { title = "Rows", open = function() end, run = function(page, _, _, done)
-      return page:read_async({ "find" }, { timeout = 5 }, function() return done({}) end, true)
+    list.source_search = { title = "Rows", open = function() end, fetch = function(exec)
+      return exec({ "find" }, { timeout = 5 }) and { items = {} }
     end }
     function step() return "find" end
     function reply() return { ok = true, code = 0, stdout = "", stderr = "" } end
@@ -364,10 +364,12 @@ describe("A search in a loaded list", function()
     held.find = true
     page:frame(60, 10)
     search(page, "row")
+    page:poll_work(page.source.due or clock)
     assert.is_true(page:working(clock))
     page:confirm({ "Sure?" }, function() end)
     assert.is_true(page:working(clock))
     answer(open_jobs("find")[1])
+    page:poll_work(clock)
     assert.is_false(page:working(clock), "The divider still moves")
   end)
 end)

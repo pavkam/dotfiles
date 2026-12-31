@@ -326,6 +326,11 @@ function M.new(ui, rex, target, place, owner_of)
     return { title, activity_meta(item) }
   end
 
+  local function project_scope()
+    local project = host.project or {}
+    return { project.provider or "", project.host or "", project.path or "" }
+  end
+
   local function source_search(section, open, prepare_rows)
     local gh = host.project.provider == "GitHub"
     local names = { reviews = gh and "Pull requests" or "Merge requests", issues = "Issues",
@@ -336,26 +341,27 @@ function M.new(ui, rex, target, place, owner_of)
       open_label = function(row) return row.kind == "run" and "Open run" or "Details ↓" end,
       placeholder = "Search",
       open = open, copy = function(row) return row.url end,
-      run = function(page, query, cursor, done)
+      scope = project_scope,
+      fetch = function(exec, query, cursor)
         local project = assert(rex.json.encode(host.project))
-        local visited = {}
-        local function read(after)
+        local visited, after = {}, cursor
+        while true do
           if after then visited[after] = true end
-          return ui.read_search_json(page, request(24, "search", project, section, query, after), nil,
-            function(rows, err, more)
-              if not rows and err and after ~= cursor then return done({}, err, after) end
-              if visited[more] and not err then more = nil end
-              if prepare_rows then
-                local nonempty = rows and #rows > 0
-                rows = prepare_rows(rows, query, after == nil)
-                -- Skip pages hidden by the review controls. An empty run
-                -- search page keeps its continuation for an explicit Load more.
-                if nonempty and #rows == 0 and more and not err then return read(more) end
-              end
-              return done(rows, err, more)
-            end)
+          local found, err = ui.search_json(exec, request(24, "search", project, section, query, after), nil, rex)
+          if not found and after ~= cursor then return { items = {}, problem = err, next = after } end
+          local page = found or { problem = err }
+          if page.next and visited[page.next] and not page.problem then page.next = nil end
+          local nonempty = page.items and #page.items > 0
+          if prepare_rows then page.items = prepare_rows(page.items, query, after == nil) end
+          -- Skip pages hidden by the review controls. An empty run
+          -- search page keeps its continuation for an explicit Load more.
+          local hidden = nonempty and #page.items == 0 and page.next and not page.problem
+          if not hidden then
+            if page.items then return page end
+            return nil, page.problem
+          end
+          after = page.next
         end
-        return read(cursor)
       end,
     }
   end
@@ -835,20 +841,20 @@ function M.new(ui, rex, target, place, owner_of)
       view.source_search = {
         title = "Related activity · " .. (item.branch or item.sha:sub(1, 8)), placeholder = "Search", open = open,
         open_label = function(row) return row.kind == "run" and "Open run" or "Details ↓" end, copy = function(row) return row.url end,
-        run = function(page, query, _, done)
+        scope = project_scope,
+        fetch = function(exec, query)
           local project = assert(rex.json.encode(host.project))
           local refs = item.commit_refs or table.concat(host:issue_refs(item.subject), ",")
-          page:read_async(request(24, "commit", project, item.sha, refs), nil, function(result)
-            local data = decode(result)
-            if data.error then return done(nil, data.error) end
-            local rows, errors = {}, {}
-            for _, section in ipairs({ "reviews", "issues", "runs" }) do
-              local group = data[section]
-              if not group or group.error then errors[#errors + 1] = group and group.error or "Unavailable" end
-              for _, row in ipairs(group and group.items or {}) do rows[#rows + 1] = row end
-            end
-            return done(ui.match_items(rows, query, search), #errors > 0 and table.concat(errors, " · ") or nil)
-          end, true)
+          local data = decode(request(24, "commit", project, item.sha, refs)(exec))
+          if data.error then return nil, data.error end
+          local rows, errors = {}, {}
+          for _, section in ipairs({ "reviews", "issues", "runs" }) do
+            local part = data[section]
+            if not part or part.error then errors[#errors + 1] = part and part.error or "Unavailable" end
+            for _, row in ipairs(part and part.items or {}) do rows[#rows + 1] = row end
+          end
+          return { items = ui.match_items(rows, query, search),
+            problem = #errors > 0 and table.concat(errors, " · ") or nil }
         end,
       }
     end

@@ -1141,17 +1141,16 @@ local function new_log_view(ref, label, limit)
     title = "Commit messages · " .. view.label, placeholder = "Search", more_label = "More matches",
     copy = function(item) return item.id end,
     open = function(item) return view:on_open(item) end,
-    run = function(page, query, cursor, done)
-      local read_log = git_read(20, repo.root, "log", "--topo-order", "--decorate=short", log_format,
+    scope = function() return { repo and repo.root or "", view.ref or "--all", log_parents(view) } end,
+    fetch = function(exec, query, cursor)
+      local result, err = git_read(20, repo.root, "log", "--topo-order", "--decorate=short", log_format,
         "--fixed-strings", "--regexp-ignore-case", "--grep=" .. query, "--skip=" .. (cursor or 0),
-        log_parents(view), "-n", "101", view.ref or "--all", "--")
-      page:read_async(read_log, nil, function(result, err)
-        if not result or not result.ok then return done(nil, err or result.stderr) end
-        local items = parse_log(result.stdout, 100)
-        local last = items[#items]
-        if last and last.more then table.remove(items) end
-        return done(items, nil, last and last.more and (cursor or 0) + 100 or nil)
-      end, true)
+        log_parents(view), "-n", "101", view.ref or "--all", "--")(exec)
+      if not result or not result.ok then return nil, err or result.stderr end
+      local items = parse_log(result.stdout, 100)
+      local last = items[#items]
+      if last and last.more then table.remove(items) end
+      return { items = items, next = last and last.more and (cursor or 0) + 100 or nil }
     end,
   }
   return view
@@ -1257,32 +1256,29 @@ else
       if app.source then app.source:schedule() end
     end }) }
 
-  -- The folder that was searched. Its results are of no use anywhere else.
-  local searched
-  local function found_here() return searched ~= nil and searched == files:directory() end
   files.source_search = {
     hints = { view_hint },
     on_key = function(source, key)
       if key ~= "preview" then return false end
-      local item = found_here() and source:current()
+      local item = source:current()
       if item and item.file then preview(files, item) end
       return true
     end,
     open_label = function(item) return item.file and "View file" or "Open folder here" end,
     title = "Find paths", placeholder = "Search",
-    run = function(page, query, cursor, done)
+    -- What was found in one folder is of no use in another.
+    scope = function() return { ssh_host or "", files:directory() or "", files.show_hidden and true or false } end,
+    moved = "Files shows another folder now",
+    fetch = function(exec, query, cursor)
       -- The Files backend searches where the files are, here or over SSH.
-      searched = files:directory()
-      local args = { "find", searched, query, tostring(cursor or 0) }
+      local folder = files:directory()
+      local args = { "find", folder, query, tostring(cursor or 0) }
       if not files.show_hidden then args[#args + 1] = "--hide-hidden" end
-      local find = require("dot.backend").request(files_backend(searched), "files", args, { timeout = 30 })
-      ui.read_search_json(page, find, nil, done)
+      local find = require("dot.backend").request(files_backend(folder), "files", args, { timeout = 30 })
+      return ui.search_json(exec, find, nil, rex)
     end,
-    copy = function(item)
-      if found_here() then return ssh_host and fs.format(location(item.path)) or item.path end
-    end,
+    copy = function(item) return ssh_host and fs.format(location(item.path)) or item.path end,
     open = function(item)
-      if not found_here() then return nil, "Files shows another folder now" end
       if item.file then return preview(files, item) end
       if files:visit(item.path) then app:end_source() end
     end,
@@ -1489,11 +1485,10 @@ local function worktree_view()
     title = "Git worktrees", placeholder = "Search", open_label = function() return "Open files" end,
     copy = function(t) return ssh_host and fs.format(location(t.path)) or t.path end,
     open = function(t) return view:on_open(t) end,
-    run = function(page, query, _, done)
-      return page:effect("search", function(exec)
-        local answer, err = view:refs_query().fetch(exec)
-        return done(answer and ui.match_items(parse_worktrees(answer), query, view.search_text), err)
-      end)
+    scope = function() return { repo and repo.root or "", view.merged.checked } end,
+    fetch = function(exec, query)
+      local answer, err = view:refs_query().fetch(exec)
+      return answer and { items = ui.match_items(parse_worktrees(answer), query, view.search_text) }, err
     end,
   }
   return view
@@ -1590,11 +1585,10 @@ local function branch_view()
     title = "Git branches", placeholder = "Search", open_label = function() return "View log" end,
     label = function(b) return b.name end,
     open = function(b) return open_log(b.id, b.name) end,
-    run = function(page, query, _, done)
-      return page:effect("search", function(exec)
-        local answer, err = view:refs_query().fetch(exec)
-        return done(answer and ui.match_items((parse_branches(answer)), query, view.search_text), err)
-      end)
+    scope = function() return { repo and repo.root or "", view.merged.checked } end,
+    fetch = function(exec, query)
+      local answer, err = view:refs_query().fetch(exec)
+      return answer and { items = ui.match_items((parse_branches(answer)), query, view.search_text) }, err
     end,
   }
   return view

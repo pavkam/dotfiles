@@ -128,7 +128,7 @@ describe("Files reads over SSH", function()
     answers.info = { ok = true, code = 0, stdout = "-rw-r--r-- 7 100 0 0 0\0", stderr = "" }
     answers.count = { ok = true, code = 0, stdout = "12 complete\n", stderr = "" }
     local found, info, count
-    fs.search_async(page, there, "a", false, function(rows, err) found = assert(rows, err) return true end)
+    page:effect("search", function(exec) found = assert(fs.search(there, "a", false, exec)) end)
     settle()
     page:effect("info", function(exec) info = assert(fs.info(there, exec)) end)
     settle()

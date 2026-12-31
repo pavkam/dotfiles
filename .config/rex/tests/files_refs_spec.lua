@@ -146,7 +146,7 @@ describe("Files Git lists", function()
     local function find(text)
       app:handle("text", "/")
       app:handle("insert", text)
-      app:poll_source(assert(app.source.due))
+      app:poll_work(assert(app.source.due))
       draw()
     end
     local function folder(path, name)
@@ -170,14 +170,12 @@ describe("Files Git lists", function()
       -- The frame that takes the answer asks for the next one, which ends it.
       -- Nothing can be done with a result that arrives in between.
       assert.is_true(app.needs_frame)
-      local reads = open("python3")
-      reads[#reads].done = true
-      reads[#reads].result = ok({ items = { { id = "/r/two", path = "/r/two", name = "two", file = true } } })
       poll()
-      assert.equal("/r/two", app.source:current().path)
+      for _, read in ipairs(open("python3")) do
+        assert.equal("/r/sub", read.argv[5], "The read of the old folder has stopped")
+      end
       assert.is_nil(app:selected_value())
       app:handle("open")
-      assert.equal("Files shows another folder now", app.edit_notice)
       draw()
       assert.is_true(app.source == nil)
       assert.truthy(draw():find("deep", 1, true))

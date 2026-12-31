@@ -598,26 +598,17 @@ function M.new(ui, fs, ops, opts)
     options.format = function(e) return item_label(e, true) end
     return ui.list(options)
   end
-  -- The place that was searched. Its results are of no use anywhere else.
-  local searched
-  local function found_here(entry)
-    if entry and searched and same(searched, panel.loc) then return entry end
-    return nil, "Files shows another folder now"
-  end
   panel.list.source_search = {
     open_label = function(e) return e.is_dir and "Open folder here" or "View file" end,
     title = "Find recursively", placeholder = "Search",
-    copy = function(e) return found_here(e) and fs.format(at(searched, e.path)) end,
-    open = function(e)
-      local entry, moved = found_here(e)
-      if not entry then return nil, moved end
-      return open_entry(entry)
-    end,
-    run = function(page, query, cursor, done)
-      searched = panel.loc
-      if fs.search_async then return fs.search_async(page, panel.loc, query, panel.hidden, done) end
-      local rows, err = fs.search(panel.loc, query, panel.hidden)
-      return done(rows, err)
+    copy = function(e) return fs.format(at(panel.loc, e.path)) end,
+    open = open_entry,
+    -- What was found in one folder is of no use in another.
+    scope = function() return { panel.loc.host or "", panel.loc.path, panel.hidden and true or false } end,
+    moved = "Files shows another folder now",
+    fetch = function(exec, query)
+      local rows, err = fs.search(panel.loc, query, panel.hidden, exec)
+      return rows and { items = rows }, err
     end,
   }
   -- Shorten a path from the middle, keeping its root and its last folders.
@@ -1427,7 +1418,7 @@ function M.new(ui, fs, ops, opts)
 
   panel.list.source_search.hints = { view_hint }
   function panel.list.source_search.on_key(source, key)
-    if key == "preview" then view_entry((found_here(source:current())))
+    if key == "preview" then view_entry(source:current())
     else return false end
     return true
   end

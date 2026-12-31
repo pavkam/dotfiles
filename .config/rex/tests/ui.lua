@@ -2716,10 +2716,10 @@ for _, icons in ipairs({ true, false }) do
   tree:filter("match")
   local deep = { name = "match.lua", label = "deeper/match.lua", path = "/root/deeper/match.lua", file = true }
   tree.source_search = { title = "Files", copy = function(entry) return entry.path end,
-    run = function(_, _, _, done) done({ directory[1], directory[2], directory[3], deep }) end }
+    fetch = function() return { items = { directory[1], directory[2], directory[3], deep } } end }
   local pane = ui.app{ body = tree, focus = tree, search = tree }
   pane:handle("text", "/")
-  pane:poll_source(pane.source.due)
+  pane:poll_work(pane.source.due)
   for _, w in ipairs({ 4, 16, 80 }) do
     local normal = tree:draw(w, 6, true)
     local matches = pane.source.results:draw(w, 6, true)
@@ -3249,11 +3249,11 @@ do
   original.source_search = {
     title = "Repository", label = function(item) return item.title end,
     copy = function(item) return item.path end, open = function(item) opened = item.id end,
-    run = function(_, query, cursor, done)
+    fetch = function(_, query, cursor)
       requests[#requests + 1] = { query, cursor }
-      if query == "fail" then return done(nil, "Read failed") end
-      if cursor then return done({ { id = 2, title = "Two", path = "/two" } }) end
-      return done({ { id = 1, title = "One", path = "/one" } }, nil, "next")
+      if query == "fail" then return nil, "Read failed" end
+      if cursor then return { items = { { id = 2, title = "Two", path = "/two" } } } end
+      return { items = { { id = 1, title = "One", path = "/one" } }, next = "next" }
     end,
   }
   local app = ui.app{ body = original, focus = original, search = original, host = host, shortcuts = {} }
@@ -3281,14 +3281,15 @@ do
   app:handle("text", "sub")
   app:handle("text", "/path")
   app:handle("open")
-  app:poll_source(source.due - 0.01)
+  app:poll_work(source.due - 0.01)
   eq(#requests, 0)
-  app:poll_source(source.due)
+  app:poll_work(source.due)
   eq(#requests, 1)
   eq(requests[1][1], "sub/path")
   app:frame(90, 10)
   app:handle("down")
   app:handle("open")
+  app:poll_work()
   eq(requests[2][2], "next")
   eq(source:current().id, 2)
   app:handle("copy")
@@ -3303,9 +3304,10 @@ do
   app:handle("select_all")
   app:handle("insert", "fail")
   eq(source:current(), nil)
-  app:poll_source(source.due)
+  app:poll_work(source.due)
   eq(source.message, "Read failed")
   app:handle("refresh")
+  app:poll_work()
   eq(#requests, 4)
   app:handle("quit")
   eq(app.source, nil)
@@ -3314,7 +3316,7 @@ do
   app:handle("text", "missing")
   app:handle("text", "/")
   eq(app.source.field.value, "missing")
-  app:poll_source(app.source.due)
+  app:poll_work(app.source.due)
   eq(requests[5][1], "missing")
   app:handle("text", "/")
   eq(app.source.field.value, "missing/")
@@ -3336,32 +3338,30 @@ do
   local list = ui.list{ items = { "loaded" } }
   list.source_search = {
     title = "History", label = function(row) return row.id end, open = function() end,
-    run = function(page, query, _, done)
-      page:read_async({ "history", query }, {}, function(result) return done({ result }) end, true)
-    end,
+    fetch = function(exec, query) return { items = { exec({ "history", query }) } } end,
   }
   local app = ui.app{ body = list, search = list, host = host }
   app:handle("text", "/")
   local source = app.source
   app:handle("text", "a")
-  app:poll_source(source.due)
-  local stale = source.pending_read.done
+  app:poll_work(source.due)
   app:handle("text", "b")
   eq(jobs[1].killed, true)
+  jobs[1].result, jobs[1].finished = { id = "obsolete" }, true
   app:handle("backspace")
-  app:poll_source(source.due)
-  stale({ id = "obsolete" })
+  app:poll_work(source.due)
   eq(source:current(), nil)
   jobs[2].result, jobs[2].finished = { id = "a" }, true
-  app:poll_source(0)
+  app:poll_work()
   eq(source:selection_value(), "a")
   app:handle("refresh")
+  app:poll_work()
   app:handle("tab")
   eq(jobs[3].killed, true)
   eq(app.source, nil)
   app:handle("text", "/")
   app:handle("text", "exit")
-  app:poll_source(app.source.due)
+  app:poll_work(app.source.due)
   app:handle("quit")
   eq(jobs[4].killed, true)
   eq(#app.pages, 0)

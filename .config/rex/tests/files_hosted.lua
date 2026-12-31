@@ -121,20 +121,14 @@ local job = { id="job:22", kind="job", title="Compile", number=22, state="succes
 -- empty local filter. Loaded rows supplement provider results by stable ID.
 do
   local response
-  local page = { host=rex, read_async=function(_, read, _, done)
-    return done(read(function(argv)
-      assert(argv[3] == "files" and argv[4] == "hosted" and argv[5] == "search" and argv[7] == "activity")
-      return {ok=true, stdout=response}
-    end))
-  end }
+  local function exec(argv)
+    assert(argv[3] == "files" and argv[4] == "hosted" and argv[5] == "search" and argv[7] == "activity")
+    return {ok=true, stdout=response}
+  end
   local function find(query, expected)
-    local called
-    landing.source_search().run(page, query, nil, function(rows, err)
-      assert(not err and #rows == #expected)
-      for i, row in ipairs(rows) do assert(row.id == expected[i]) end
-      called = true
-    end)
-    assert(called)
+    local found = assert(landing.source_search().fetch(exec, query))
+    assert(not found.problem and #found.items == #expected)
+    for i, row in ipairs(found.items) do assert(row.id == expected[i]) end
   end
   response = {items={current}}
   find("passed build", {current.id}) -- the current selection is a run
@@ -259,37 +253,32 @@ for _, name in ipairs({ "GitHub", "GitLab" }) do
     status={items={merged}, next_cursor="second"}, second={items={closed}, next_cursor="third"},
     third={items={merged, closed, fork, closed_issue}, next_cursor="next"},
   }
-  local search_page = { host=rex, read_async=function(_, read, _, done)
-    return done(read(function(argv)
-      local cursor = argv[#argv]
-      lookups[#lookups + 1] = cursor
-      return {ok=true, stdout=assert(search_pages[cursor])}
-    end))
-  end }
-  tree.source_search().run(search_page, "status", nil, function(rows, err, cursor)
-    assert(#rows == 2 and rows[1] == fork and rows[2] == closed_issue and not err and cursor == "next")
-  end)
+  local function find(query, cursor)
+    local found = assert(tree.source_search().fetch(function(argv)
+      local at = argv[#argv]
+      lookups[#lookups + 1] = at
+      return {ok=true, stdout=assert(search_pages[at])}
+    end, query, cursor))
+    return found.items, found.problem, found.next
+  end
+  local rows, err, cursor = find("status")
+  assert(#rows == 2 and rows[1] == fork and rows[2] == closed_issue and not err and cursor == "next")
   assert(table.concat(lookups, ",") == "status,second,third")
   search_pages.second = {items={closed}}
-  tree.source_search().run(search_page, "status", nil, function(rows, err, cursor)
-    assert(#rows == 0 and not err and not cursor)
-  end)
+  rows, err, cursor = find("status")
+  assert(#rows == 0 and not err and not cursor)
   search_pages.second = {error="Offline"}
-  tree.source_search().run(search_page, "status", nil, function(rows, err, cursor)
-    assert(#rows == 0 and err == "Offline" and cursor == "second")
-  end)
+  rows, err, cursor = find("status")
+  assert(#rows == 0 and err == "Offline" and cursor == "second")
   search_pages.second = {items={closed}, next_cursor="second"}
-  tree.source_search().run(search_page, "status", "second", function(rows, err, cursor)
-    assert(#rows == 0 and not err and not cursor)
-  end)
+  rows, err, cursor = find("status", "second")
+  assert(#rows == 0 and not err and not cursor)
   search_pages.empty = {items={}, next_cursor="older-runs"}
   search_pages["older-runs"] = {items={previous}}
-  tree.source_search().run(search_page, "empty", nil, function(rows, err, cursor)
-    assert(#rows == 0 and not err and cursor == "older-runs")
-    tree.source_search().run(search_page, "empty", cursor, function(next_rows, next_err, more)
-      assert(next_rows[1] == previous and not next_err and not more)
-    end)
-  end)
+  rows, err, cursor = find("empty")
+  assert(#rows == 0 and not err and cursor == "older-runs")
+  rows, err, cursor = find("empty", cursor)
+  assert(rows[1] == previous and not err and not cursor)
   data.reviews.next_cursor = "leave"
   tree:update()
   assert(tree:select_id("reviews:more"))

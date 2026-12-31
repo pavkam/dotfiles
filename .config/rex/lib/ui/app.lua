@@ -293,13 +293,9 @@ function app:work(now)
       if reading(page.pending_read, shown, now) then add("read", "read") end
     elseif page.loading then add("read", "loading") end
     if shown and page.refreshing then add("effect", "refresh") end
-    for _, owner in ipairs({ page, page.source }) do
-      for key, task in pairs(owner.readers or {}) do
-        if shown or (task.job and task.job:running()) then add("effect", key) end
-      end
+    for key, task in pairs(page.readers or {}) do
+      if shown or (task.job and task.job:running()) then add("effect", key) end
     end
-    local search = page.source and page.source.pending_read
-    if search and (shown or reading(search, false, now)) then add("search", "search") end
     if page.operation and page.operation.thread then add("operation", "operation") end
     if ui.resolve(page.busy, page) then add("busy", "busy") end
     local host = page.host or rex or ui
@@ -559,8 +555,7 @@ function app:poll_source(now)
     return true
   end
   if source.provider.rows then return source:follow() end
-  local changed = source.readers and source:poll_named(now)
-  return source:poll_read() or source:take_answer() or changed
+  return source:take_answer()
 end
 
 -- Whether another page is open in front of this one.
@@ -875,8 +870,7 @@ function app:handle(key, y, x)
   if (key == "search_source" or (key == "text" and y == "/")) and not self.source then
     local provider = ui.resolve(view and view.source_search or self.source_search, self)
     if provider then
-      self.source = ui.widget({ host = self.host, pulse = function() self:pulse() end }, reader)
-      ui.start_source(self, self.source, provider.view or view, provider, field and field.value or provider.initial_query)
+      ui.start_source(self, provider.view or view, provider, field and field.value or provider.initial_query)
       self.edit_notice = nil
       return true
     elseif field and self.shortcuts and not self.is_card and field.value == "" and not self.filter_prompt then

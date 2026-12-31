@@ -75,10 +75,16 @@ local deep_name = string.rep("level/", 36) .. unicode
 
 local function check_async(loc)
   local view = ui.list{ id_of = function(row) return row.path end }
-  view.source_search = { title = "Search files", run = function(page, query, _, done)
-    return fs.search_async(page, loc, query, false, done)
+  local job -- of the search that reads now
+  local host = setmetatable({ exec = { start = function(...)
+    job = rex.exec.start(...)
+    return job
+  end } }, { __index = rex })
+  view.source_search = { title = "Search files", fetch = function(exec, query)
+    local rows, err = fs.search(loc, query, false, exec)
+    return rows and { items = rows }, err
   end }
-  local app = ui.app{ body = view, search = view }
+  local app = ui.app{ body = view, search = view, host = host }
   local count
   app:effect("count", function(exec) count = assert(fs.count_files(loc, exec)) end)
   eq(count, nil)
@@ -92,29 +98,34 @@ local function check_async(loc)
   app:handle("text", "/")
   local source = app.source
   app:handle("text", "many/")
-  app:poll_source(source.due)
-  local stale = assert(source.pending_read).done
+  app:poll_work(source.due)
+  assert(source:reading() and job)
   app:handle("clear")
-  eq(source.pending_read, nil)
+  assert(not source:reading())
   app:handle("text", "雪🎵")
   eq(source.field.value, "雪🎵")
-  app:poll_source(source.due)
-  eq(stale({ ok = true, stdout = "files\0end 0 0\0" }), false)
-  assert(source.pending_read.job:wait(30))
-  app:poll_source(0)
+  -- A command that has ended is collected with the next pass.
+  local function finish()
+    app:poll_work(source.due)
+    for _ = 1, 600 do
+      if not source:reading() then return end
+      job:wait(30)
+      app:poll_work()
+    end
+  end
+  finish()
   assert(source.ready, source.message)
   eq(#source.results.items, 1)
   eq(source:current().path, loc.path .. "/" .. deep_name)
   app:handle("clear")
   app:handle("text", "many/")
-  app:poll_source(source.due)
-  assert(source.pending_read.job:wait(30))
-  app:poll_source(0)
+  finish()
   eq(#source.results.items, 1025)
   app:handle("refresh")
-  assert(source.pending_read)
+  app:poll_work()
+  assert(source:reading())
   app:handle("quit")
-  eq(source.pending_read, nil)
+  assert(not source:reading())
   eq(app.source, nil)
 end
 

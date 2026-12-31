@@ -120,8 +120,9 @@ local asked = 0
 
 -- The search owns a replaceable read and its result rows. The plugin keeps its
 -- active collection, tabs and original selection throughout the search.
-function ui.start_source(app, source, view, provider, query)
-  source.view, source.provider = view, provider
+function ui.start_source(app, view, provider, query)
+  local source = { view = view, provider = provider }
+  app.source = source
   local function scope_id()
     local scope = provider.scope and provider.scope(app)
     return scope ~= nil and ui.key_id(scope) or nil
@@ -176,15 +177,11 @@ function ui.start_source(app, source, view, provider, query)
 
   -- provider.fetch runs as a query of the page. An answer that comes while a
   -- dialog is open waits, so the rows never change under what it is about.
-  local cancel_read = source.cancel_read
   function source:cancel_read()
     self.answer = nil
     ui.unobserve(app, self)
-    cancel_read(self)
   end
-  function source:reading()
-    return self.pending_read ~= nil or self.answer ~= nil or ui.read_state(app, self) ~= nil
-  end
+  function source:reading() return self.answer ~= nil or ui.read_state(app, self) ~= nil end
   function source:take_answer()
     local answer = self.answer
     if not answer then return false end
@@ -319,7 +316,6 @@ function ui.start_source(app, source, view, provider, query)
       return true
     end
     local from = append and self.cursor or nil
-    if not provider.fetch then return provider.run(self, query_text, from, done) end
     asked = asked + 1
     self.answer = nil
     ui.observe(app, self, { key = { "source search", asked }, keep = 0, stale = math.huge, fetch = function(exec)
@@ -357,7 +353,11 @@ function ui.start_source(app, source, view, provider, query)
     return count > 0 and (results.index .. "/" .. count .. (self.cursor and "+" or "")) or "0/0"
   end
   function results:on_open(item)
-    if not source.ready or source:moved() then return end
+    if not source.ready then return end
+    if source:moved() then
+      app.edit_notice = provider.moved or "The view has changed"
+      return
+    end
     if item == more then
       if not source:reading() then source:load(true) end
     else
@@ -391,17 +391,4 @@ function ui.search_json(exec, argv, options, host)
   if not ok or type(data) ~= "table" then return nil, "Invalid search response" end
   if type(data.items) ~= "table" then return nil, data.error or "Invalid search response" end
   return { items = data.items, problem = data.error, next = data.next_cursor }
-end
-
-function ui.read_search_json(page, argv, options, done)
-  local host = page.host or rex
-  return page:read_async(argv, options, function(result, err)
-    if not result or not result.ok then
-      return done(nil, err or (result and (result.stderr or ""):match("[^\r\n]+")) or "Search failed")
-    end
-    local ok, data = pcall(host.json.decode, result.stdout)
-    if not ok or type(data) ~= "table" then return done(nil, "Invalid search response") end
-    if type(data.items) ~= "table" then return done(nil, data.error or "Invalid search response") end
-    return done(data.items, data.error, data.next_cursor)
-  end, true)
 end

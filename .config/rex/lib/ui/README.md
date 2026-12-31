@@ -708,10 +708,8 @@ view.source_search = {
 
 - `fetch(exec, query, cursor)` runs as a [query](#queries) of the page, so each command it runs through `exec` suspends it. Return `{ items, problem, next }`, or nil and an error. Set `problem` when some rows could not be read, and `next` when there are more. The next page is read with that as `cursor`.
 - Every read is a new question. Its answer is never shared, kept or read again by itself. New text, Esc and another tab cancel it. An answer that arrives under a dialog is shown when the dialog closes.
-- `scope()` returns what the search is about besides the text, as a query key, such as the host and the folder. When it changes, the old rows can't be opened, copied or continued, a late answer is dropped, and the search starts again.
+- `scope()` returns what the search is about besides the text, as a query key, such as the host and the folder. When it changes, the old rows can't be opened, copied or continued, Enter says `moved`, and the search starts again. It is called on every pass, so it only looks at values that are at hand.
 - `ui.search_json(exec, argv, options, rex)` runs a command that prints `{items, next_cursor, error}` as JSON and returns what `fetch` returns. `argv` can also be a `backend.request`.
-
-Providers that still use `run(page, query, cursor, done)` with `page:read_async` or `ui.read_search_json` work for now. New ones use `fetch`.
 
 A list that the viewer holds completely needs no read of its own. Supply `rows` in place of `fetch`:
 

@@ -760,7 +760,7 @@ do
   check(not worktree_search:current())
   git_summary(browser, "0 matches")
   click_footer(browser, "⌃M")
-  browser:poll_source(assert(worktree_search.due))
+  load_source(browser, assert(worktree_search.due))
   check(worktree_search:current().path == "/old")
   git_summary(browser, "1 match", "old · fed5")
   has(key(browser, "quit"), "feature/old")

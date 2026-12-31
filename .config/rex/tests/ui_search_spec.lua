@@ -2,8 +2,7 @@
 -- Run with: busted (from .config/rex)
 local ui = dofile("lib/ui.lua")
 
--- A provider answers with run and a callback, or with fetch, which is a query.
-local function search_with(way) return function()
+describe("a source search", function()
   local app, asked, clock, host
   before_each(function()
     clock, asked = os.clock(), {}
@@ -18,22 +17,16 @@ local function search_with(way) return function()
     end
     local list = ui.list{ items = { { id = "row", label = "loaded row" } } }
     local provider = { title = "All rows", open = function() end }
-    if way == "run" then
-      function provider.run(_, query, cursor, done)
-        asked[#asked + 1] = { query = query, cursor = cursor, done = done }
+    function provider.fetch(exec, query, cursor)
+      local ask = { query = query, cursor = cursor }
+      asked[#asked + 1] = ask
+      function ask.done(items, problem, following)
+        ask.job.answer = { items = items, problem = problem, next = following }
+        app:poll_work(clock)
       end
-    else
-      function provider.fetch(exec, query, cursor)
-        local ask = { query = query, cursor = cursor }
-        asked[#asked + 1] = ask
-        function ask.done(items, problem, following)
-          ask.job.answer = { items = items, problem = problem, next = following }
-          app:poll_work(clock)
-        end
-        local answer = exec({ "find" })
-        if not answer.items then return nil, answer.problem end
-        return answer
-      end
+      local answer = exec({ "find" })
+      if not answer.items then return nil, answer.problem end
+      return answer
     end
     list.source_search = provider
     app = ui.app{ body = list, focus = list, search = list, hints = { ui.close_hint }, host = host }
@@ -141,13 +134,7 @@ local function search_with(way) return function()
     local job = { running = function(self) return not self.result end, wait = function(self) return self.result end,
       kill = function() end }
     app.host.exec.start = function() reads = reads + 1 return job end
-    if way == "run" then
-      app.focus.source_search.run = function(page, _, _, done)
-        return page:read_async({ "find" }, {}, function() return done(rows("alpha")) end)
-      end
-    else
-      app.focus.source_search.fetch = function(exec) return exec({ "find" }) and { items = rows("alpha") } end
-    end
+    app.focus.source_search.fetch = function(exec) return exec({ "find" }) and { items = rows("alpha") } end
     app:handle("text", "/")
     app:handle("text", "a")
     app:confirm({ "Sure?" }, function() end)
@@ -320,8 +307,6 @@ local function search_with(way) return function()
     lacks("ant")
   end)
 
-  if way == "run" then return end
-
   local function reading()
     for _, item in ipairs(app:work(clock)) do if item.kind == "query" then return true end end
     return false
@@ -421,6 +406,7 @@ local function search_with(way) return function()
       folder = "/two" -- and no pass since
       app:handle("open")
       assert.same({}, opened)
+      has("The view has changed")
       assert.is_nil(app:selected_value())
       app:handle("down")
       app:handle("open")
@@ -442,10 +428,7 @@ local function search_with(way) return function()
       assert.is_nil(app.source:current())
     end)
   end)
-end end
-
-describe("a source search with run", search_with("run"))
-describe("a source search with fetch", search_with("fetch"))
+end)
 
 describe("ui.search_json", function()
   local host = { json = require("tests.support.json") }

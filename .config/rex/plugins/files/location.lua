@@ -306,12 +306,8 @@ function fs.list(loc, exec)
   return entries, nil, loc
 end
 
-function fs.search(loc, query, show_hidden)
-  return scan(loc, "search", query, show_hidden)
-end
-
-function fs.search_async(page, loc, query, show_hidden, done)
-  return page:read_async(function(exec) return scan(loc, "search", query, show_hidden, exec) end, nil, done, true)
+function fs.search(loc, query, show_hidden, exec)
+  return scan(loc, "search", query, show_hidden, exec)
 end
 
 -- NUL-delimited so names and link targets can contain whitespace.

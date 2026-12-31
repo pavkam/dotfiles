@@ -47,7 +47,7 @@ flowchart LR
 | `backend/boot.py` | The small bootstrap sent with every SSH request |
 | `backend/build.py` | Builds the shippable zipapp |
 | `backend/tests/` | Python tests: each plugin module, the boot protocol, a reproducible build |
-| `lib/dot/backend.lua` | The Lua runner plugins call: `backend.run(target, plugin, args, opts)` runs a request; `backend.command(target, plugin, args)` returns the argv for callers that start the process themselves (`rex.exec.start`, `ui.read_search_json`), after `backend.ensure` checks the far side once per host (`boot.py --check`, uploading when missing). In a viewer, `backend.request(target, plugin, args, opts)` gives `page:read_async` a run whose every step, also the build and the upload, leaves the input loop free. `backend.through(target, exec)` does the same for a query, effect or mutation |
+| `lib/dot/backend.lua` | The Lua runner plugins call: `backend.run(target, plugin, args, opts)` runs a request; `backend.command(target, plugin, args)` returns the argv for callers that start the process themselves (`rex.exec.start`, `ui.search_json`), after `backend.ensure` checks the far side once per host (`boot.py --check`, uploading when missing). In a viewer, `backend.request(target, plugin, args, opts)` gives `page:read_async` a run whose every step, also the build and the upload, leaves the input loop free. `backend.through(target, exec)` does the same for a query, effect or mutation |
 
 ## Deploy
 

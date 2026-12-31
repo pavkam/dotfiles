@@ -989,7 +989,7 @@ describe("Activity", function()
     page:handle("insert", "python")
     page:poll_source(assert(page.source.due))
     -- The rows are those of the list, so there is nothing to wait for.
-    assert.is_nil(page.source.pending_read)
+    assert.is_false(page.source:reading())
     assert.equal("110", page:selected_value())
   end)
 

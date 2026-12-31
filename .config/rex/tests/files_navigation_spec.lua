@@ -63,6 +63,7 @@ describe("Files manager reads", function()
       function job:wait() return self.rows end
       function job:kill() self.killed = true end
       jobs[#jobs + 1] = job
+      if argv[1] == "search" then searches[#searches].job = job end
       return job
     end }, { __call = function(_, argv)
       -- The reads after a write still block. Task 899 changes that.
@@ -80,8 +81,14 @@ describe("Files manager reads", function()
         for i, e in ipairs(rows) do copy[i] = entry(e.path, e.kind) end
         return copy, nil, real[loc.path] and { host = loc.host, path = real[loc.path] } or loc
       end,
-      search_async = function(_, loc, query, _, done)
-        searches[#searches + 1] = { loc = loc, query = query, done = done }
+      search = function(loc, query, _, exec)
+        local search = { loc = loc, query = query }
+        searches[#searches + 1] = search
+        function search.done(rows)
+          search.job.done, search.job.rows = true, rows
+          poll()
+        end
+        return exec({ "search" })
       end,
     }
     transfer, blocking = {}, false
@@ -111,7 +118,7 @@ describe("Files manager reads", function()
     local function find(text)
       app:handle("text", "/")
       app:handle("insert", text)
-      app:poll_source(assert(app.source.due))
+      app:poll_work(assert(app.source.due))
       return searches[#searches]
     end
 
@@ -137,9 +144,10 @@ describe("Files manager reads", function()
         local search = find("two")
         panel.visit(place)
         answer(place.path)
-        assert.is_false(search.done({ entry("/a/b/two") }))
+        assert.is_true(search.job.killed)
+        search.done({ entry("/a/b/two") })
         find("two")
-        assert.is_false(search.done({ entry("/a/b/two") }))
+        search.done({ entry("/a/b/two") })
         assert.is_nil(app:selected_value())
       end)
     end
