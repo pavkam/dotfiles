@@ -539,6 +539,168 @@ describe("Files Git lists", function()
     end)
   end)
 
+  describe("commit view", function()
+    local project = { provider = "GitHub", host = "github.com", path = "org/repo", remote = "origin" }
+    local patch = "@@ -1 +1 @@\n-old\n+new\n"
+    local function about(subject)
+      return ok(table.concat({ sha(1), "Ada", "1700000000", subject or "Fix #7\n\nLonger text",
+        "\n1\t2\tone.lua" }, "\0") .. "\0")
+    end
+    local function related(title)
+      return ok({ reviews = { items = {} }, runs = { items = {} }, issues = { items = { { kind = "issue",
+        id = "issue:7", number = 7, title = title or "Broken search", state = "opened" } } } })
+    end
+    local function show(args, splits)
+      args = args or {}
+      args.commit_id = sha(1)
+      launch(args, splits)
+    end
+    local function has(text)
+      local screen = draw()
+      assert(screen:find(text, 1, true), "No " .. text .. " in\n" .. screen)
+    end
+    local function lacks(text) assert.is_nil(draw():find(text, 1, true)) end
+
+    it("opens before Git answers and reads each tab once", function()
+      show()
+      has("Loading…")
+      assert.equal(1, #open("show"))
+      answer("show", about())
+      has("Fix #7")
+      has("one.lua")
+      press("tab")
+      has("Loading…")
+      answer("show", ok(patch))
+      has("+new")
+      press("tab")
+      has("Fix #7")
+      press("tab")
+      has("+new")
+      assert.equal(0, #open("show"))
+      assert.equal(2, #jobs)
+    end)
+
+    it("says why there is nothing to show, and Ctrl+R tries again", function()
+      show()
+      answer("show", no("fatal: bad object"))
+      has("fatal: bad object")
+      lacks("Loading…")
+      press("refresh")
+      answer("show", about())
+      has("Fix #7")
+      lacks("bad object")
+      press("tab")
+      answer("show", no("fatal: no patch"))
+      has("fatal: no patch")
+      press("refresh")
+      answer("show", ok(patch))
+      has("+new")
+    end)
+
+    it("keeps the text when a refresh fails, and refreshes only the tab on screen", function()
+      show()
+      answer("show", about())
+      press("tab")
+      answer("show", ok(patch))
+      press("refresh")
+      assert.equal(1, #open("show"))
+      assert.truthy(table.concat(open("show")[1].argv, " "):find("--patch", 1, true))
+      answer("show", no("fatal: gone"))
+      has("+new")
+      has("Not up to date · fatal: gone")
+      press("tab")
+      has("Fix #7")
+      assert.equal(0, #open("show"))
+    end)
+
+    it("shows what a refresh brought", function()
+      show()
+      answer("show", about())
+      press("refresh")
+      answer("show", about("Another message"))
+      has("Another message")
+      lacks("Fix #7")
+      press("tab")
+      answer("show", ok(patch))
+      press("refresh")
+      answer("show", ok((patch:gsub("new", "newer"))))
+      has("+newer")
+    end)
+
+    it("stops a read when its tab or the pane is left", function()
+      show()
+      local first = open("show")[1]
+      press("tab")
+      assert.is_true(first.killed)
+      local second = open("show")[1]
+      press("tab")
+      assert.is_true(second.killed)
+      local third = open("show")[1]
+      app:shutdown()
+      assert.is_true(third.killed)
+    end)
+
+    it("asks for related activity once the message is known, and not again on the way back", function()
+      show{ project = project }
+      assert.equal(0, #open("commit"))
+      answer("show", about())
+      has("Loading related…")
+      assert.equal("7", open("commit")[1].argv[#open("commit")[1].argv])
+      answer("commit", related())
+      has("Broken search")
+      press("tab")
+      answer("show", ok(patch))
+      press("tab")
+      has("Broken search")
+      assert.equal(0, #open("commit"))
+      press("refresh")
+      assert.equal(1, #open("show"))
+      assert.equal(1, #open("commit"))
+      answer("commit", related("Still broken"))
+      has("Still broken")
+    end)
+
+    it("keeps the commit when the provider fails", function()
+      show{ project = project }
+      answer("show", about())
+      answer("commit", ok({ error = "Rate limited. Try again later" }))
+      has("Fix #7")
+      has("Rate limited")
+      press("refresh")
+      answer("commit", related())
+      has("Broken search")
+    end)
+
+    it("does not move text under a selection", function()
+      show{ project = project }
+      answer("show", about())
+      app.focus.anchor, app.focus.cursor = 0, 3
+      local selected = app.focus:selected_text()
+      answer("commit", related())
+      lacks("Broken search")
+      assert.equal(selected, app.focus:selected_text())
+      app.focus.anchor = nil
+      app:on_tick(os.time())
+      has("Broken search")
+    end)
+
+    it("keeps nothing of a commit after the pane, and none for another host", function()
+      show()
+      answer("show", about())
+      local entries, found = ui.queries(rex).entries, 0
+      for _, entry in pairs(entries) do
+        assert.equal(0, entry.keep)
+        found = found + 1
+      end
+      assert.equal(1, found)
+      local here = next(entries)
+      show{ ssh_host = "box" }
+      local there = next(ui.queries(rex).entries)
+      assert.is_string(there)
+      assert.are_not.equal(here, there)
+    end)
+  end)
+
   it("looks a review's commit up without holding the pane, and opens only the last choice", function()
     local splits = {}
     launch({ project = { provider = "GitHub", host = "github.com", path = "org/repo", remote = "origin" },

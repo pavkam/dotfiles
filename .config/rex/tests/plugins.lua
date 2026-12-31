@@ -1200,14 +1200,15 @@ do
   local commit = launch("files", hosted_host, nil, {
     source_block = "fixture", path = "/repo", commit_id = "abc12345", project = project, ui_path = root .. "/lib/ui.lua",
   })
-  check(commit.readers.refresh and not commit.focus.loaded, "Commit opens before Git replies")
-  jobs[#jobs].done = true
-  check(commit:poll_named())
-  -- A provider answer needs a turn to start and one to arrive.
+  -- An answer needs a turn to start and one to arrive.
   local function turn(app)
     for _ = 1, 4 do app:poll_work() end
     return app:on_tick(os.time())
   end
+  has(screen(commit), "Loading…")
+  turn(commit)
+  jobs[#jobs].done = true
+  turn(commit)
   local reader = commit.focus
   local index = assert(reader.value:find("main.lua", 1, true)) - 1
   reader.anchor, reader.cursor = index, index + #"main.lua"

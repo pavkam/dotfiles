@@ -519,6 +519,21 @@ local function open_viewer(label, options)
   end
 end
 
+-- What git show says about a commit, which never changes. No text stays after its
+-- pane.
+local function show_query(name, args, ...)
+  return { key = { "files", name, ssh_host or false, repo.root, ... }, stale = math.huge, retry = 0, keep = 0,
+    fetch = function(exec)
+      local result, err = git_read(20, repo.root, unpack(args))(exec)
+      if result and result.ok then return { text = result.stdout } end
+      return nil, err or (result and (result.stderr or ""):match("[^\r\n]+")) or "Cannot read this commit"
+    end }
+end
+local function patch_query(target)
+  return show_query("patch", patch_args(target.sha, target.path, target.previous), target.sha, target.path or false,
+    target.previous or false)
+end
+
 -- Launch with file identifiers only. The reader loads the patch on its
 -- own host, so large diffs never travel in the split request.
 function open_diff(target)
@@ -534,17 +549,7 @@ if rex.args.file_diff then
     hosted = new_host()
     hosted.project = rex.args.project
   end
-  -- A commit never changes, so its patch is read once. The provider's may.
-  local function query()
-    if hosted then return hosted:patch_query(target) end
-    local args = patch_args(target.sha, target.path, target.previous)
-    return { key = { "files", "patch", ssh_host or false, rex.args.path, target.sha, target.path or false,
-      target.previous or false }, stale = math.huge, retry = 0, fetch = function(exec)
-        local result, err = git_read(20, rex.args.path, unpack(args))(exec)
-        if result and result.ok then return { text = result.stdout } end
-        return nil, err or (result and (result.stderr or ""):match("[^\r\n]+")) or "Cannot read patch"
-      end }
-  end
+  repo = { root = assert(rex.args.path) }
   local function show(answer, result)
     failed = result.error
     if answer and answer.text then
@@ -568,7 +573,7 @@ if rex.args.file_diff then
     shortcuts = ui.reader_shortcuts{ title = "Diff" },
   }
   diff_controls(app, true)
-  app:observe("files.patch", query(), show)
+  app:observe("files.patch", hosted and hosted:patch_query(target) or patch_query(target), show)
   return app:run{ id = "file-diff", app = "rex-files" }
 end
 
@@ -666,14 +671,15 @@ if rex.args.commit_id then
     hosted = new_host()
     hosted.project = rex.args.project
   end
-  local overview = ui.rich_text{ word_wrap = true }
-  local diff = ui.rich_text{}
+  local overview = ui.rich_text{ word_wrap = true, paragraphs = { "Loading…" } }
+  local diff = ui.rich_text{ paragraphs = { "Loading…" } }
   local tabs = ui.tabs{ compact = ui.compact, icons = icons, focusable = false, items = {
     { label = "&Overview", icon = "" },
     { label = "&Diff", icon = "" },
   } }
   local view = overview
   local document, authored, date_field, next_date, links_section, overview_dirty
+  local shown -- what Git said about the commit on screen
   local function overview_rows()
     date_field.value, next_date = ui.timestamp(authored)
     if links_section then
@@ -689,11 +695,9 @@ if rex.args.commit_id then
     overview_dirty = false
     return ui.detail_document(document)
   end
-  local function load_overview(exec)
-    local raw = read(exec, unpack(show_args(id)))
-    if not raw then return end
+  local function parse_overview(raw)
     local sha, author, date, body, files, summary = parse_commit(raw)
-    if not sha then notice("Cannot read commit details") return end
+    if not sha then return nil end
     if hosted then
       local refs = hosted:issue_refs(body)
       commit_refs = table.concat(refs, ",", 1, math.min(8, #refs))
@@ -708,46 +712,61 @@ if rex.args.commit_id then
     end
     sections[#sections + 1] = { title = "Changed files", items = files, paragraphs = summary }
     authored, date_field = tonumber(date) or date, { icon = "◷", label = "Date" }
-    document = { fields = { { icon = commit_icon, label = "Commit", value = sha },
+    return { fields = { { icon = commit_icon, label = "Commit", value = sha },
       { icon = "♙", label = "Author", value = author }, date_field }, sections = sections }
-    return overview_rows()
   end
-  local function load_diff(exec)
-    diff.patch = read(exec, unpack(patch_args(id)))
-    if diff.patch then return patch_rows(diff.patch) end
+  -- The message of the commit names the issues to ask for.
+  local function observe_related()
+    if not hosted or not document then return end
+    hosted:commit(id, related, function(data)
+      related, remote_error, related_loaded = data.items, data.error, true
+      overview_dirty = true
+      if view == overview and not overview:selection() and not app.grab then
+        overview:set_content(overview_rows(), true)
+      end
+    end, commit_refs)
   end
-  local function refresh_commit(_, reason, exec)
-    if hosted and reason == "manual" then hosted:retry() end
-    local rows
-    if view == overview then rows = load_overview(exec) else rows = load_diff(exec) end
-    if rows then
-      view:set_content(rows, true)
-      view.loaded = true
-    elseif not view.loaded then
-      view:set_content{ { { message or "Cannot read commit", "warning" } } }
+  -- A failure takes the place of the text only when there is none.
+  local function show_failure(reader, answer, err)
+    if answer then notice("Not up to date · " .. err)
+    else reader:set_content{ { { err, "warning" } } } end
+  end
+  local function show_overview(answer, result)
+    if answer and answer.text ~= shown then
+      shown, document = answer.text, parse_overview(answer.text)
+      if document then overview:set_content(overview_rows(), true)
+      else overview:set_content{ { { "Cannot read commit details", "warning" } } } end
     end
-    if hosted and view == overview and rows then
-      hosted:commit(id, related, function(data)
-        related, remote_error, related_loaded = data.items, data.error, true
-        overview_dirty = true
-        if document and view == overview and not overview:selection() and not app.grab then
-          overview:set_content(overview_rows(), true)
-        end
-      end, commit_refs)
+    if result.error then show_failure(overview, answer, result.error) end
+    observe_related()
+  end
+  local function show_patch(answer, result)
+    if answer and answer.text ~= diff.patch then
+      diff.patch = answer.text
+      diff:set_content(patch_rows(diff.patch), true)
     end
+    if result.error then show_failure(diff, answer, result.error) end
+  end
+  -- The tab that is not on screen keeps its answer, but nothing is read for it.
+  local function observe_commit()
+    local about = show_query("commit", show_args(id), id)
+    about.enabled = view == overview
+    app:observe("files.commit", about, show_overview)
+    if view == diff or diff.patch then
+      local patch = patch_query{ sha = id }
+      patch.enabled = view == diff
+      app:observe("files.patch", patch, show_patch)
+    else app:unobserve("files.patch") end
   end
   function tabs:on_change(_, index)
-    app:cancel_named("refresh")
     -- Its last answer stays, and comes back with the overview.
-    if hosted and index ~= 1 then
-      hosted:cancel()
-      overview.loaded = nil
-    end
+    if hosted and index ~= 1 then hosted:cancel() end
     app.pulse_start = nil
     view = index == 1 and overview or diff
     app.body[2], app.focus = view, view
     diff_controls(app, view == diff)
-    if not view.loaded then app:refresh("tab") end
+    observe_commit()
+    if view == overview then observe_related() end
   end
   app = ui.app{
     compact_max = compact_max, navigation_hints = false,
@@ -762,7 +781,7 @@ if rex.args.commit_id then
     counter = function(self)
       return hosted and hosted:loading("files.related") and "Loading related…" or view:counter(self.width)
     end,
-    on_refresh = refresh_commit,
+    on_refresh = function() if hosted then hosted:retry() end end,
     on_tick = function(self, now)
       local dirty = expire_notice(self, now)
       if document and view == overview and (overview_dirty or (next_date and now >= next_date))
@@ -802,7 +821,7 @@ if rex.args.commit_id then
     end,
   }
   diff_controls(app, false)
-  app:refresh("initial")
+  observe_commit()
   return app:run{ id = "commit-view", app = "rex-commit" }
 end
 
