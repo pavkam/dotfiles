@@ -57,7 +57,7 @@ export MESH_MACHINE='{"details":"Reserved for work","spawn":false}'
 export MESH_MACHINE='{"details":"Has the simulator","allow_projects":["app","docs"],"deny_projects":["archived"]}'
 ```
 
-All fields are optional. The note is public to linked accounts. Use one printable line up to 256 characters and share no private information. With no override, ordinary Rex access applies. Set `spawn` to false to prevent Mesh from starting any worker. A nonempty allow list restricts project names. Deny takes precedence, ignoring case. `mesh machines --project NAME` shows the policy decision for that name. Unknown fields or malformed settings disable launches. These rules govern Mesh dispatch. They do not change the account’s other permissions.
+All fields are optional. The note is public to linked accounts. Use one printable line up to 256 characters and share no private information. With no override, ordinary Rex access applies. Set `spawn` to false to prevent Mesh from starting any worker. A nonempty allow list restricts project names. Deny takes precedence, ignoring case and a trailing `.git`. `mesh machines --project NAME` shows the project decision separately from the launch switch. Both must permit a new worker. Unknown fields or malformed settings disable launches. These rules govern Mesh dispatch. They do not change the account’s other permissions.
 
 ## Worker dispatch
 

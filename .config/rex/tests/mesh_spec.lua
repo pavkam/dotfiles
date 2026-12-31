@@ -319,17 +319,17 @@ describe("Mesh model", function()
 
   it("marks an agent in OpenClaw and names its endpoint", function()
     local data = fixture()
-    local archon = agent("archon@studio", { from = "openclaw:archon", role = "orchestrator", unread = 1, watching = false })
-    table.insert(data.nodes[1].agents, 1, archon)
-    table.insert(data.channels[1].agents, "archon@studio")
+    local operator = agent("operator@studio", { from = "openclaw:operator", role = "orchestrator", unread = 1, watching = false })
+    table.insert(data.nodes[1].agents, 1, operator)
+    table.insert(data.channels[1].agents, "operator@studio")
     local item = model.nodes(data)[1].children[1]
     for _, pane in ipairs({ 46, 72, 120 }) do
       assert.equal("accent", style_of(model.leaf(item, data, pane - 5, pane), "OpenClaw"))
     end
     local general = model.channels(data)[2].children
     assert.equal("accent", style_of(model.leaf(general[#general], data, 41, 46), "OpenClaw"))
-    local text = document(data, "agent", "archon@studio")
-    assert.truthy(text:find("Endpoint%s+OpenClaw · archon"))
+    local text = document(data, "agent", "operator@studio")
+    assert.truthy(text:find("Endpoint%s+OpenClaw · operator"))
     assert.truthy(text:find("In its OpenClaw session", 1, true))
     assert.is_nil(text:find("Block", 1, true) or text:find("types a line", 1, true))
     assert.is_nil(document(data, "agent", lead):find("OpenClaw", 1, true))
