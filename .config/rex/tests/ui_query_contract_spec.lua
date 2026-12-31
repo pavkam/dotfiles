@@ -1,0 +1,381 @@
+-- What shared reads, writes and the work indicator promise to a viewer,
+-- checked with a fake host and a clock of its own. No command ever runs.
+-- Run with: busted (from .config/rex)
+local tasks = require("tests.support.tasks")
+local ui = dofile(tasks.root .. "/lib/ui.lua")
+
+describe("Shared data", function()
+  local host, page, jobs, now, drawing
+
+  local function plain(text) return (text:gsub("\27%[[%d;]*m", "")) end
+
+  local function draw(target)
+    drawing = true
+    local ok, lines = pcall((target or page).frame, target or page, 60, 12)
+    drawing = false
+    assert(ok, lines)
+    for i = 1, 12 do lines[i] = plain(lines[i] or "") end
+    return table.concat(lines, "\n")
+  end
+
+  -- One pass of the run loop after some seconds.
+  local function pass(seconds)
+    now = now + (seconds or 0.01)
+    return page:poll_work(now)
+  end
+
+  local function reply(job, value, problem)
+    job.result = problem and { ok = false, stderr = problem } or { ok = true, stdout = value }
+    pass()
+  end
+
+  local function read(key, more)
+    local def = { key = key, fetch = function(exec)
+      local result = exec({ "read", type(key) == "table" and table.concat(key, "/") or key })
+      if result.ok then return result.stdout end
+      return nil, result.stderr
+    end }
+    for name, value in pairs(more or {}) do def[name] = value end
+    return def
+  end
+
+  local function write_as(more)
+    local def = { scope = "notes", run = function(exec, input)
+      local result = exec({ "write", input })
+      if result.ok then return result.stdout end
+      return nil, result.stderr
+    end }
+    for name, value in pairs(more or {}) do def[name] = value end
+    return page:mutation(def)
+  end
+
+  local function names()
+    local list = {}
+    for i, job in ipairs(jobs) do list[i] = table.concat(job.argv, " ") end
+    return list
+  end
+
+  local function busy() return #page:work(now) > 0 end
+
+  local function new_page(more)
+    local options = { host = host, body = ui.label{ text = "Page" }, hints = { ui.refresh_hint, ui.close_hint } }
+    for name, value in pairs(more or {}) do options[name] = value end
+    return ui.app(options)
+  end
+
+  before_each(function()
+    jobs, now, drawing = {}, 1000, false
+    host = { exec = { start = function(argv)
+      assert(not drawing, "A command started inside a frame")
+      local job = { argv = argv }
+      function job.running() return job.result == nil and not job.killed end
+      function job.kill() job.killed = true end
+      -- Only a closing viewer may wait for a job that still runs.
+      function job.wait()
+        job.waited = job.result == nil
+        return job.result or { ok = true, stdout = "late" }
+      end
+      jobs[#jobs + 1] = job
+      return job
+    end } }
+    page = new_page()
+    pass()
+  end)
+
+  it("reads once for every place that shows a value, after the frame", function()
+    local seen
+    page = new_page({ body = ui.column{
+      ui.label{ text = function() return "A " .. (ui.query(read("lead")).data or "waiting") end },
+      ui.label{ text = function() return "B " .. (ui.query(read("lead")).data or "waiting") end } } })
+    page:observe("lead", read("lead"), function(data) seen = data end)
+    assert.matches("A waiting", draw())
+    assert.are.equal(0, #jobs)
+    pass()
+    draw()
+    pass()
+    assert.are.same({ "read lead" }, names())
+    reply(jobs[1], "Ana")
+    local screen = draw()
+    assert.matches("A Ana", screen)
+    assert.matches("B Ana", screen)
+    assert.are.equal("Ana", seen)
+    for _ = 1, 20 do pass(1) draw() end
+    assert.are.equal(1, #jobs)
+  end)
+
+  it("keeps the last good value and its time through a failure and says what failed", function()
+    page:observe("rows", read("rows"))
+    pass()
+    assert.are.equal("loading", page:observed("rows").status)
+    reply(jobs[1], "first")
+    local updated = page:observed("rows").updated
+    assert.is_number(updated)
+    page:refresh()
+    pass()
+    assert.are.equal("first", page:observed("rows").data)
+    assert.is_true(page:observed("rows").fetching)
+    reply(jobs[2], nil, "Offline")
+    local result = page:observed("rows")
+    assert.are.same({ "first", "Offline", "failed", updated },
+      { result.data, result.error, result.status, result.updated })
+    page:refresh()
+    pass()
+    reply(jobs[3], "second")
+    result = page:observed("rows")
+    assert.are.same({ "second", "ready" }, { result.data, result.status })
+    assert.is_nil(result.error)
+  end)
+
+  it("turns a crash in one read into its error and leaves the others alone", function()
+    page:observe("bad", read("bad", { fetch = function(exec) exec({ "read", "bad" }) error("broken reply", 0) end }))
+    page:observe("good", read("good"))
+    pass()
+    jobs[1].result, jobs[2].result = { ok = true, stdout = "x" }, { ok = true, stdout = "fine" }
+    pass()
+    assert.matches("broken reply", page:observed("bad").error)
+    assert.are.equal("fine", page:observed("good").data)
+    assert.is_false(busy())
+  end)
+
+  it("drops the late answer of a key the page has left", function()
+    local seen = {}
+    local function choose(id) page:observe("item", read({ "item", id }), function(data) seen[#seen + 1] = data end) end
+    choose(1)
+    pass()
+    choose(2)
+    pass()
+    assert.is_true(jobs[1].killed)
+    jobs[1].result = { ok = true, stdout = "one" }
+    reply(jobs[2], "two")
+    assert.are.same({ "two" }, seen)
+    assert.are.equal("two", page:observed("item").data)
+  end)
+
+  it("never lets an older read replace a newer value", function()
+    page:observe("note", read("note"))
+    pass()
+    ui.queries(host):set("note", "saved")
+    pass()
+    jobs[1].result = { ok = true, stdout = "old" }
+    pass()
+    assert.are.equal("saved", page:observed("note").data)
+    -- Invalidated during a read: that read is replaced as well.
+    ui.queries(host):invalidate("note")
+    pass()
+    local last = jobs[#jobs]
+    reply(last, "fresh")
+    assert.are.equal("fresh", page:observed("note").data)
+    for i = 1, #jobs - 1 do assert.is_true(jobs[i].killed) end
+  end)
+
+  it("stops the read of something no longer drawn and keeps what it knew", function()
+    local shown = true
+    page = new_page({ body = ui.label{ text = function()
+      return shown and (ui.query(read("lead", { stale = 60 })).data or "waiting") or "hidden"
+    end } })
+    draw()
+    pass()
+    shown = false
+    draw()
+    pass()
+    assert.is_true(jobs[1].killed)
+    shown = true
+    draw()
+    pass()
+    reply(jobs[2], "Ana")
+    shown = false
+    draw()
+    pass(10)
+    shown = true
+    assert.matches("Ana", draw())
+    pass()
+    assert.are.equal(2, #jobs)
+  end)
+
+  it("slows down while a scheduled read fails and recovers with the next answer", function()
+    page:observe("feed", read("feed", { every = 1 }))
+    pass()
+    local function run(seconds, ok)
+      local before = #jobs
+      for _ = 1, seconds * 4 do
+        ui.refresh_input(page, now - 1)
+        pass(0.25)
+        for _, job in ipairs(jobs) do
+          if not job.result and not job.killed then
+            job.result = ok and { ok = true, stdout = "row" } or { ok = false, stderr = "Offline" }
+          end
+        end
+      end
+      return #jobs - before
+    end
+    local healthy = run(60, true)
+    assert.is_true(healthy >= 30, "Healthy reads: " .. healthy)
+    local failing = run(60, false)
+    assert.is_true(failing >= 2 and failing <= 12, "Failing reads: " .. failing)
+    assert.are.equal("row", page:observed("feed").data)
+    page:refresh()
+    local after = run(60, true)
+    assert.is_nil(page:observed("feed").error)
+    assert.is_true(after >= 30, "Reads after the recovery: " .. after)
+  end)
+
+  it("pauses a page under a dialog and catches up when it returns", function()
+    page:observe("feed", read("feed", { every = 2 }))
+    pass()
+    reply(jobs[1], "row")
+    page:push(new_page())
+    for _ = 1, 40 do pass(1) end
+    assert.are.equal(1, #jobs)
+    page:pop()
+    pass(1)
+    assert.are.equal(2, #jobs)
+  end)
+
+  it("reads nothing and redraws nothing while idle or when the answer is the same", function()
+    page:observe("rows", read("rows"))
+    pass()
+    reply(jobs[1], { { id = 1, title = "Same" } })
+    page.needs_frame = nil
+    for _ = 1, 100 do pass(1) end
+    assert.are.equal(1, #jobs)
+    assert.is_nil(page.needs_frame)
+    assert.is_false(busy())
+    page:refresh()
+    pass()
+    page.needs_frame = nil
+    reply(jobs[2], { { id = 1, title = "Same" } })
+    assert.is_nil(page.needs_frame)
+  end)
+
+  it("stops every read on close and publishes nothing afterwards", function()
+    local seen = 0
+    page:observe("rows", read("rows"), function() seen = seen + 1 end)
+    pass()
+    page:shutdown()
+    assert.is_true(jobs[1].killed)
+    jobs[1].result = { ok = true, stdout = "late" }
+    pass()
+    assert.are.equal(0, seen)
+    assert.are.equal(1, #jobs)
+  end)
+
+  it("saves in order, once each, whatever the page does meanwhile", function()
+    local done = {}
+    local save = write_as({ on_success = function(data) done[#done + 1] = data end,
+      on_error = function(problem) done[#done + 1] = problem end })
+    save:run("one")
+    save:run("two")
+    pass()
+    assert.are.same({ "write one" }, names())
+    page:refresh()
+    page:cancel_read()
+    page:push(new_page())
+    pass()
+    assert.is_nil(jobs[1].killed)
+    reply(jobs[1], nil, "Version changed")
+    for _ = 1, 30 do pass(1) end
+    assert.are.same({ "write one", "write two" }, names())
+    assert.is_true(save.pending)
+    reply(jobs[2], "saved two")
+    assert.are.same({ "Version changed", "saved two" }, done)
+    assert.is_false(save.pending)
+    assert.is_nil(save.error)
+  end)
+
+  it("reads again after a save, also when the save failed", function()
+    page:observe("notes", read({ "notes", 1 }))
+    page:observe("other", read("other", { stale = 600 }))
+    pass()
+    jobs[1].result, jobs[2].result = { ok = true, stdout = "a" }, { ok = true, stdout = "b" }
+    pass()
+    local save = write_as({ invalidates = { { "notes" } } })
+    for i, problem in ipairs({ false, "Timed out" }) do
+      save:run("text")
+      pass()
+      reply(jobs[#jobs], "ok", problem or nil)
+      pass()
+      assert.are.equal("read notes/1", names()[#jobs], "After save " .. i)
+      reply(jobs[#jobs], "a" .. i)
+    end
+    assert.are.equal("a2", page:observed("notes").data)
+    assert.are.same({ "read notes/1", "read other", "write text", "read notes/1", "write text", "read notes/1" },
+      names())
+  end)
+
+  it("shows a failed save that nobody handles", function()
+    write_as():run("text")
+    pass()
+    reply(jobs[1], nil, "Disk full")
+    assert.matches("Disk full", draw())
+  end)
+
+  it("finishes the writes it was asked for when the viewer closes", function()
+    write_as():run("one")
+    write_as():run("two")
+    page:observe("rows", read("rows"))
+    pass()
+    page:shutdown()
+    assert.are.same({ "write one", "read rows", "write two" }, names())
+    assert.is_nil(jobs[1].killed)
+    assert.is_true(jobs[2].killed)
+    assert.is_nil(jobs[3].killed)
+    for _, i in ipairs({ 1, 3 }) do assert.is_true(jobs[i].waited) end
+  end)
+
+  it("counts first reads, refreshes and saves as work until they end", function()
+    assert.is_false(busy())
+    page:observe("rows", read("rows"))
+    pass()
+    assert.is_true(busy())
+    reply(jobs[1], "row")
+    assert.is_false(busy())
+    page:refresh()
+    pass()
+    assert.is_true(busy())
+    reply(jobs[2], nil, "Offline")
+    assert.is_false(busy())
+    write_as({ on_error = function() end }):run("text")
+    assert.is_true(busy())
+    pass()
+    assert.is_true(busy())
+    reply(jobs[3], nil, "Offline")
+    assert.is_false(busy())
+  end)
+
+  it("shows a scheduled read only when it takes longer than 150 ms", function()
+    page:observe("feed", read("feed", { every = 2 }))
+    pass()
+    reply(jobs[1], "row")
+    pass(3)
+    assert.are.equal(2, #jobs)
+    assert.is_false(busy())
+    pass(0.1)
+    assert.is_false(busy())
+    pass(0.1)
+    assert.is_true(busy())
+    reply(jobs[2], "row 2")
+    assert.is_false(busy())
+  end)
+
+  it("does not count a read that only waits for news", function()
+    page:read_async({ "watch" }, {}, function() end)
+    page.pending_read.waiting = true
+    for _ = 1, 50 do pass(1) end
+    assert.is_false(busy())
+  end)
+
+  it("shows work in the divider, also as a still mark without motion", function()
+    local function mark() return draw():match("\226[\160-\163][\128-\191]") end
+    assert.is_nil(mark())
+    page:observe("rows", read("rows"))
+    pass()
+    assert.is_string(mark())
+    ui.set_motion(false)
+    finally(function() ui.set_motion(true) end)
+    local still = mark()
+    assert.is_string(still)
+    for _ = 1, 5 do pass(0.1) assert.are.equal(still, mark()) end
+    reply(jobs[1], "row")
+    assert.is_nil(mark())
+  end)
+end)
