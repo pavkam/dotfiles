@@ -812,12 +812,13 @@ function host.classify(result, err)
   end
 end
 
--- rex.exec on where's machine. A failed result carries reason and message.
+-- rex.exec on where's machine, or the exec of a query or mutation as opts.exec.
+-- A failed result carries reason and message.
 function host.exec(where, argv, opts)
   opts = opts or {}
   local command, problem = host.command(where, argv, opts)
   if not command then return nil, problem end
-  local result, err = rex.exec(command, opts)
+  local result, err = (opts.exec or rex.exec)(command, opts)
   local reason, message = host.classify(result, err)
   if result and reason then result.reason, result.message = reason, message end
   return result, err, reason
@@ -839,12 +840,13 @@ end
 -- Port forwards through the place's shared connection -----------------------
 
 -- ssh -O <op> through the master that host.command uses for this place.
-function host.control(where, op, extra)
+-- exec is that of a query or mutation, to look up the master there.
+function host.control(where, op, extra, exec)
   local words, dest = connection(where, false)
   if not dest then return nil, "This connection cannot forward ports" end
   local argv = { "ssh" }
   for _, word in ipairs(words) do argv[#argv + 1] = word end
-  if not host.user_master(where) then
+  if not host.user_master(where, nil, exec) then
     local dir = host.mux_dir()
     if not dir then return nil, "No private SSH control folder" end
     argv[#argv + 1] = "-oControlPath=" .. dir .. "/%C"
@@ -859,29 +861,34 @@ function host.control(where, op, extra)
 end
 
 -- A free loopback port on this machine.
-function host.free_port()
-  local result = backend().run({ exec = rex.exec }, "host", { "free-port" }, { timeout = 3 })
+function host.free_port(exec)
+  local result = backend().run({ exec = exec or rex.exec }, "host", { "free-port" }, { timeout = 3 })
   return result and result.ok and tonumber(result.stdout:match("%d+")) or nil
 end
 
 -- Forwards 127.0.0.1:<local> here to <target_host>:<port> on where's machine.
 -- Returns the local port and the -L spec (for cancel_forward), or nil and a
--- message. The master is opened first, so the forward rides one connection.
+-- message. A third result is the spec of a forward that was asked for but not
+-- confirmed: without an answer from ssh it can exist all the same. The master
+-- is opened first, so the forward rides one connection. Pass the exec of a
+-- query or mutation as opts.exec to do all of it there.
 function host.forward(where, port, opts)
   opts = opts or {}
   if not where or not where.ssh then return nil, "Only SSH places forward ports" end
-  local opened = host.exec(where, { "true" }, { timeout = 10 })
+  local exec = opts.exec or rex.exec
+  local opened = host.exec(where, { "true" }, { timeout = 10, exec = opts.exec })
   if not opened or not opened.ok then
     return nil, (opened and opened.message) or "Cannot reach " .. tostring(where.label)
   end
-  local local_port = opts.local_port or host.free_port()
+  local local_port = opts.local_port or host.free_port(exec)
   if not local_port then return nil, "No free local port" end
   local spec = ("127.0.0.1:%d:%s:%d"):format(local_port, opts.target or "127.0.0.1", port)
-  local argv, problem = host.control(where, "forward", { "-L", spec })
+  local argv, problem = host.control(where, "forward", { "-L", spec }, opts.exec)
   if not argv then return nil, problem end
-  local result = rex.exec(argv, { timeout = 5 })
+  local result = exec(argv, { timeout = 5 })
   if not result or not result.ok then
-    return nil, (result and result.stderr ~= "" and result.stderr:gsub("%s+$", "")) or "Cannot forward port " .. port
+    local reason = result and (result.stderr or ""):gsub("%s+$", "") or ""
+    return nil, reason ~= "" and reason or "Cannot forward port " .. port, spec
   end
   return local_port, spec
 end
