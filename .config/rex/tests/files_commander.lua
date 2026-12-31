@@ -1689,6 +1689,20 @@ for _, icons in ipairs({ true, false }) do
   eq(t.targets[work_id].loc.path, "/src/sub")
 end
 
+do -- The widest sizes keep their unit in the detailed listing.
+  local sizes = { 0, 1023, 1024 * 999.9, 1048474, 1048474 * 1024 }
+  local t = fixture()
+  for i, size in ipairs(sizes) do table.insert(t.dirs["/src"], entry("/src/size" .. i, "file", math.floor(size))) end
+  local app = t.apps[work_id]
+  frame(app, 110, 30)
+  app:on_refresh()
+  local screen = frame(app, 110, 30)
+  for i, size in ipairs(sizes) do
+    local row = screen:match("size" .. i .. "[^\n]*") or ""
+    assert(row:find(" " .. ui.file_size(math.floor(size)) .. "  ", 1, true), "Size " .. i .. " in " .. row .. screen)
+  end
+end
+
 -- Identical pane labels, locations and eight-character ID suffixes still give
 -- distinct visible choices. The toolbar, destination table and confirmation
 -- buttons all work with the mouse in a narrow or wide pane.
@@ -1775,7 +1789,8 @@ do
   press(app, "[114;5u")
   eq(#t.reads, 2)
   click_action(app, "hidden", 50)
-  assert(table.concat(app:frame(50, 23)):find(ui.paint("1;" .. ui.theme.success, "⌃H") .. " Hidden", 1, true))
+  assert(table.concat(app:frame(50, 23)):find(ui.paint("1;" .. ui.theme.success, "⌃H"), 1, true))
+  assert(frame(app, 50, 23):find("⌃H Hidden", 1, true))
   eq(app:binding("\127"), "backspace")
   eq(app:binding("[127u"), "backspace")
   eq(app:binding("F12"), nil)

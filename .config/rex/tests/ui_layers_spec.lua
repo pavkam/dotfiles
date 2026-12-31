@@ -97,6 +97,23 @@ describe("Toolkit layers", function()
     assert.are.equal(0, count('text:gsub("\\27%[[%d;]*m", "") local up = "\\27[5~"'))
   end)
 
+  it("keeps composites out of the leaf files", function()
+    -- There the count below does not see them.
+    local wrong = {}
+    for path in pairs(leaves) do
+      local code = split(read(path))
+      for _, name in ipairs({ "footer", "place_footer", "divider_row", "surface", "panel", "card", "form", "list",
+          "table", "tabs" }) do
+        local defined = code:match("function%s+ui%." .. name .. "%s*%(")
+          or code:match("%f[%w_]ui%." .. name .. "%s*=[^=]")
+        if defined and not (name == "surface" and path == "lib/ui/compose.lua") then
+          wrong[#wrong + 1] = "ui." .. name .. " is a composite, but sits in " .. path
+        end
+      end
+    end
+    assert.are.equal("", table.concat(wrong, "\n"))
+  end)
+
   it("paints only in the leaf layer", function()
     local files, wrong = sources(), {}
     assert.is_true(#files > 60, "The sources were not found")
