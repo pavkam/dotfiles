@@ -96,8 +96,10 @@ function M.new(ui, rex, target, place, owner_of)
       project.remote or false, mode }
     for i = 1, args.n do key[#key + 1] = tostring(args[i]) end
     local read = request(24, mode, assert(rex.json.encode(project)), ...)
-    return { key = key, stale = 60, retry = 0, fetch = function(exec, context)
-      if host.refused then return nil, host.refused end
+    local def = { key = key, stale = 60, retry = 0 }
+    -- asked: the user wants this very answer, so a refusal of another one does not count.
+    function def.fetch(exec, context)
+      if host.refused and not def.asked then return nil, host.refused end
       local data = decode(read(exec))
       -- Loading further pages counts as a change, so that this answer replaces
       -- a longer list even when the first page is the same.
@@ -105,7 +107,8 @@ function M.new(ui, rex, target, place, owner_of)
       if not data.error then return keep_sections(data, context.data) end
       heed(data)
       return nil, data.error
-    end }
+    end
+    return def
   end
 
   local function own(value)
@@ -121,16 +124,17 @@ function M.new(ui, rex, target, place, owner_of)
     owner:observe(name, provider_query(mode, ...), function(data, result) take(data and own(data), result.error) end)
   end
 
-  -- A read that the user asked for, such as a further page. Repeats join it.
-  local function once(owner, mode, apply, ...)
-    local name = "provider:" .. mode .. "/" .. tostring((...) or "")
-    if owner.readers and owner.readers[name] then return end
-    local read = request(24, mode, assert(rex.json.encode(host.project)), ...)
+  -- A further page that the user asked for. Another press waits for its answer.
+  -- After that nobody observes it, so Ctrl+R reads only the first page again.
+  local function read_page(owner, mode, apply, ...)
+    local name = "files.page " .. mode .. "/" .. tostring((...) or "")
+    if ui.observed(owner, name) then return end
+    local def = provider_query(mode, ...)
+    def.asked, def.keep = true, 0
     host.paged = host.paged + 1
-    owner:effect(name, function(exec)
-      local data = decode(read(exec))
-      heed(data)
-      apply(data)
+    owner:observe(name, def, function(data, result)
+      owner:unobserve(name)
+      apply(data and own(data) or { error = result.error })
     end)
   end
 
@@ -149,9 +153,11 @@ function M.new(ui, rex, target, place, owner_of)
     if not owner then return end
     owner:unobserve("files.activity")
     owner:unobserve("files.related")
-    for name in pairs(owner.readers or {}) do
-      if type(name) == "string" and name:find("^provider:") then owner:cancel_named(name) end
+    local pages = {}
+    for name in pairs(owner.observers or {}) do
+      if name:find("^files%.page ") then pages[#pages + 1] = name end
     end
+    for _, name in ipairs(pages) do owner:unobserve(name) end
   end
 
   function host:set_activity(data)
@@ -404,7 +410,7 @@ function M.new(ui, rex, target, place, owner_of)
       if not section or not section.next_cursor then return end
       visited = visited or {}
       visited[section.next_cursor] = true
-      once(owner_of(), "page", function(more)
+      read_page(owner_of(), "page", function(more)
         -- A refresh starts again from the first page.
         if host.data[node.parent_id] ~= section then return end
         section.page_error = more.error
@@ -529,39 +535,38 @@ function M.new(ui, rex, target, place, owner_of)
     return view
   end
 
-  -- Keep log reads scoped to the pushed page. Back cancels an unfinished read.
+  -- The log belongs to the pushed page. Back cancels an unfinished read.
   local function show_log(app, node)
     local job, step = node.job or node, node.step
-    local reader = ui.rich_text{ word_wrap = true }
+    local reader = ui.rich_text{ word_wrap = true, paragraphs = { "Loading…" } }
     local notice = ui.status{ hidden = true }
-    local function read(page)
-      local log = request(24, "log", assert(rex.json.encode(host.project)), job.number,
-        step and assert(rex.json.encode(step)))
-      page:read_async(log, nil, function(result)
-        local data = decode(result)
-        heed(data)
-        if not data.text and page.shown_log then
-          notice.hidden, notice.left = false, { { "⚠ Not up to date · " .. (data.error or "No output"), "warning" } }
-          return true
-        end
-        page.shown_log = data.text ~= nil
-        local notes = {}
-        if data.approximate then notes[#notes + 1] = "Approximate step times" end
-        if data.truncated then notes[#notes + 1] = "Earlier output omitted" end
-        notice.hidden, notice.left = #notes == 0, { { table.concat(notes, " · "), "warning" } }
-        reader:set_content(ui.lines(data.text or data.error or "No output", "\n", true))
-        return true
-      end, true)
+    local function show(data, result)
+      if result.error then
+        local text = data and "⚠ Not up to date · " .. result.error or ""
+        notice.hidden, notice.left = not data, { { text, "warning" } }
+        if not data then reader:set_content(ui.lines(result.error, "\n", true)) end
+        return
+      end
+      local notes = {}
+      if data.approximate then notes[#notes + 1] = "Approximate step times" end
+      if data.truncated then notes[#notes + 1] = "Earlier output omitted" end
+      notice.hidden, notice.left = #notes == 0, { { table.concat(notes, " · "), "warning" } }
+      reader:set_content(ui.lines(data.text or "No output", "\n", true))
     end
     local page = app:push(ui.app{
-      host = rex, focus = reader, on_refresh = read,
+      host = rex, focus = reader, on_refresh = function() host:retry() end,
       body = ui.column{ ui.status{ segments = {
         { text = node.job and node.title or "Log" }, { text = job.title } } }, notice, reader },
       counter = function(owner) return reader:counter(owner.width) end,
       shortcuts = ui.reader_shortcuts{ title = "Log" },
       hints = { { "Esc", "Back", action = "quit" }, ui.refresh_hint },
     })
-    read(page)
+    -- No text stays after its page, so each opening asks. Meanwhile only Ctrl+R
+    -- reads again: a dialog that closes over the log keeps text and selection.
+    local def = provider_query("log", job.number, step and assert(rex.json.encode(step)))
+    def.key[#def.key + 1] = step and tostring(step.number) or false
+    def.asked, def.stale, def.keep = true, math.huge, 0
+    page:observe("files.log", def, show)
   end
 
   local function check_rows(jobs)
@@ -652,7 +657,7 @@ function M.new(ui, rex, target, place, owner_of)
         local sha = data[key .. "_sha"]
         rows[#rows + 1] = { id = "more:" .. key .. ":" .. group.next_cursor, label = "Load more", label_style = "accent",
           value = "", action = "Load more", on_open = function()
-            once(owner, "pull_page", function(more)
+            read_page(owner, "pull_page", function(more)
               -- A refresh meanwhile starts again from the first page.
               if data[key] ~= group or update() ~= data then return end
               group.error = more.error

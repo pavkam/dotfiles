@@ -255,6 +255,108 @@ describe("Files provider answers", function()
     settle()
   end
 
+  it("reads a further page once for each press, also after a failure, and never on Ctrl+R", function()
+    reply.reviews.next_cursor = "2"
+    local first = copy(reply)
+    local tree = host:overview(function() end)
+    host:activity(tree)
+    settle()
+    local asked = #jobs
+    reply = { error = "Request timed out" }
+    assert.is_true(tree:select_id("reviews:more"))
+    tree:handle("open")
+    tree:handle("open")
+    settle()
+    assert.equal(asked + 1, #jobs)
+    assert.equal("Request timed out", host.data.reviews.page_error)
+    load_more(tree, { items = { review(2) } })
+    assert.equal(asked + 2, #jobs)
+    assert.equal(2, #host.data.reviews.items)
+    reply = first
+    refresh()
+    assert.equal(asked + 3, #jobs)
+  end)
+
+  it("reads a further page although another request was refused", function()
+    reply.reviews.next_cursor = "2"
+    local tree = host:overview(function() end)
+    host:activity(tree)
+    settle()
+    load_more(tree, { error = "Rate limited. Try again later" })
+    load_more(tree, { items = { review(2) } })
+    assert.equal(2, #host.data.reviews.items)
+  end)
+
+  it("drops the read of a further page when its tab is left", function()
+    reply.reviews.next_cursor = "2"
+    local tree = host:overview(function() end)
+    host:activity(tree)
+    settle()
+    reply = { items = { review(2) } }
+    tree:select_id("reviews:more")
+    tree:handle("open")
+    host:cancel()
+    settle()
+    assert.is_nil(page.observers)
+    assert.equal(1, #host.data.reviews.items)
+  end)
+
+  it("reads the log of a job on each opening, and keeps no text after it", function()
+    local steps = { { number = 1, title = "Checkout", state = "success" },
+      { number = 2, title = "Test", state = "failed" } }
+    reply = { items = { { kind = "job", id = "job:22", number = 22, title = "Build", state = "failed",
+      steps = steps } } }
+    local pane = open_pane(run(1))
+    local function open_log(id)
+      assert.is_true(pane.focus:select_id(id))
+      pane:handle("open")
+      return assert(pane.pages[1])
+    end
+    local function text(log)
+      local rows = log:frame(80, 12)
+      return (table.concat(rows, "\n"):gsub("\27%[[%d;]*m", ""))
+    end
+    pane.focus:select_id("job:22")
+    pane.focus:handle("right")
+    local log = open_log("job:22/1")
+    assert.truthy(text(log):find("Loading", 1, true))
+    reply = { error = "Log unavailable" }
+    settle(log)
+    assert.truthy(text(log):find("Log unavailable", 1, true))
+    reply = { text = "first try", truncated = true }
+    refresh(log)
+    assert.truthy(text(log):find("first try", 1, true))
+    assert.truthy(text(log):find("Earlier output omitted", 1, true))
+    -- A dialog over it, also a long one, is no reason to read again.
+    local read = #jobs
+    log.focus:handle("select_all")
+    log:push(ui.app{ body = ui.label{ text = "Dialog" } })
+    clock = clock + 120
+    settle(log)
+    log:pop()
+    settle(log)
+    assert.equal(read, #jobs)
+    assert.truthy(log.focus:selection())
+    reply = { error = "Request timed out" }
+    refresh(log)
+    assert.truthy(text(log):find("first try", 1, true))
+    assert.truthy(text(log):find("Not up to date · Request timed out", 1, true))
+    pane:handle("quit")
+    settle(pane)
+    -- Another step has a log of its own, and the same one is read again.
+    for _, id in ipairs({ "job:22/2", "job:22/1", "job:22/log" }) do
+      local asked = #jobs
+      log = open_log(id)
+      assert.is_nil(text(log):find("first try", 1, true))
+      reply = { text = "log of " .. id }
+      settle(log)
+      assert.equal(asked + 1, #jobs)
+      assert.truthy(text(log):find("log of " .. id, 1, true))
+      pane:handle("quit")
+      settle(pane)
+    end
+  end)
+
   it("starts again from an unchanged first page too", function()
     reply.reviews.next_cursor = "2"
     local first = copy(reply)

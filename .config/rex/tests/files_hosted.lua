@@ -178,6 +178,7 @@ do
   local before = started
   tree:handle("open")
   tree:handle("open")
+  owner:poll_work()
   assert(started == before + 1)
   assert(tree:select_id("issues"))
   tree:handle("right")
@@ -185,12 +186,12 @@ do
   tree:handle("open")
   job_replies.r2 = {items={fork, new_review}, next_cursor="r3"}
   job_replies.i2 = {items={another_issue}}
-  assert(owner:poll_work() and tree:current().id == another_issue.id)
+  assert(settle(owner) and tree:current().id == another_issue.id)
   assert(#data.reviews.items == 2 and #data.issues.items == 2 and #data.runs.items == 1)
   assert(not tree:select_id("issues:more") and tree:select_id("reviews:more"))
   job_replies.r3 = {error="Offline"}
   tree:handle("open")
-  assert(owner:poll_work() and tree:current().more and #data.reviews.items == 2)
+  assert(settle(owner) and tree:current().more and #data.reviews.items == 2)
   assert(tree:current().error == "Offline")
   job_replies.r3 = {items={final_review}}
   local action_y
@@ -200,14 +201,15 @@ do
   assert(action_y)
   tree:handle("click", action_y, 8)
   tree:handle("click", action_y, 8)
-  assert(owner:poll_work() and tree:current().id == final_review.id)
+  before = started
+  assert(settle(owner) and started == before + 1 and tree:current().id == final_review.id)
   assert(not tree:select_id("reviews:more") and #data.reviews.items == 3)
   assert(tree:select_id("runs"))
   tree:handle("right")
   assert(tree:select_id("runs:more"))
   job_replies.p2 = {items={current}}
   tree:handle("open")
-  assert(owner:poll_work() and tree:current().id == current.id and not tree:select_id("runs:more"))
+  assert(settle(owner) and tree:current().id == current.id and not tree:select_id("runs:more"))
 
   -- A slow page from before a refresh must not append to its replacement group.
   data.reviews.next_cursor = "old"
@@ -218,7 +220,7 @@ do
   host:set_activity({reviews=fresh, issues=data.issues, runs=data.runs})
   tree:update(true)
   job_replies.old = {items={final_review}}
-  assert(owner:poll_work() and #fresh.items == 1 and fresh.next_cursor == "fresh")
+  assert(settle(owner) and #fresh.items == 1 and fresh.next_cursor == "fresh")
 end
 
 -- Visibility affects the review tree and review searches, including later pages.
@@ -245,10 +247,10 @@ for _, name in ipairs({ "GitHub", "GitLab" }) do
   job_replies.filtered = {items={older}, next_cursor="only-closed"}
   job_replies["only-closed"] = {items={closed}, next_cursor="drafts"}
   job_replies.drafts = {items={local_review, fork}}
-  -- The next page is asked for by the answer before it, and starts a turn later.
-  assert(backend_page:poll_work() and not backend_page:poll_work() and started == reads + 2)
-  assert(backend_page:poll_work() and not backend_page:poll_work() and started == reads + 3)
-  assert(backend_page:poll_work() and tree:current().id == local_review.id)
+  -- The next page is asked for by the answer before it.
+  assert(settle(backend_page))
+  settle(backend_page)
+  assert(started == reads + 3 and tree:current().id == local_review.id)
   assert(not tree:select_id(merged.id) and not tree:select_id(closed.id) and tree:select_id("reviews"))
   assert(tree:current().count == "2 of 5")
   local lookups = {}
@@ -295,11 +297,11 @@ for _, name in ipairs({ "GitHub", "GitLab" }) do
   assert(tree:select_id("issues"))
   job_replies.leave = {items={closed}, next_cursor="resume"}
   local pending = started
-  assert(backend_page:poll_work() and started == pending and tree:current().id == "issues")
+  assert(settle(backend_page) and started == pending + 1 and tree:current().id == "issues")
   assert(tree:select_id("reviews:more"))
   tree:handle("open")
   job_replies.resume = {items={older}, next_cursor="resume"}
-  assert(backend_page:poll_work() and not tree:select_id("reviews:more") and tree:current().id == fork.id)
+  assert(settle(backend_page) and not tree:select_id("reviews:more") and tree:current().id == fork.id)
   tree:show_review_state("merged", true)
   assert(tree:select_id(merged.id) and not tree:select_id(closed.id))
   tree:filter("Declined")
@@ -389,7 +391,7 @@ do
   reply = { text = "first line\n\nlast line", approximate = true }
   pane:handle("open")
   local log = assert(pane.pages[1])
-  assert(log:poll_read())
+  assert(settle(log))
   assert(capture(log, 50, 18):find("Approximate"))
   log.focus:handle("click", 1, 1)
   log.focus:handle("drag", 1, 6)
@@ -401,12 +403,11 @@ do
   assert(pane.focus:select_id("job:22/log"))
   pane:handle("open")
   reply = { error = "Log unavailable" }
-  assert(pane.pages[1]:poll_read())
+  assert(settle(pane.pages[1]))
   assert(capture(pane.pages[1], 120, 20):find("Log unavailable"))
   reply = { text = "combined job log" }
   pane:handle("refresh")
-  pane.pages[1]:poll_read() -- a read asked for by a refresh starts from the main loop
-  assert(pane.pages[1]:poll_read())
+  assert(settle(pane.pages[1]))
   assert(capture(pane.pages[1], 120, 20):find("combined job log"))
 end
 -- The API ID, workflow ID and human run sequence are deliberately different.
@@ -443,7 +444,7 @@ do
   reply = { text = "full output\nline two" }
   pane:handle("open")
   local log = assert(pane.pages[1])
-  assert(log:poll_read())
+  assert(settle(log))
   capture(log, 32, 18)
   assert(copy_all(log) == reply.text)
   pane:handle("quit")
