@@ -304,7 +304,7 @@ Set `on_details = function(app, item) ... end` to open a dedicated reader for th
 
 Use `ui.split` for optional inline details. Share a checkbox from `ui.details_toggle` between the footer and split. The toolkit binds **Ctrl+D** while the control is available. The default is off. Hiding the split cancels pending selection updates. Use `on_hide` to cancel any active detail read.
 
-`ui.preferences(plugin)` stores one boolean per key under `${XDG_STATE_HOME:-~/.local/state}/rex/toggles/<plugin>` on the viewer host. Bind a checkbox after defining its change handler and before the first load. `prefs:bind(control, key)` defaults to the control’s action name. Use distinct keys for independent tabs. Restoration sets `checked` without firing the handler. Use `prefs:get(key, default)` and `prefs:set(key, value)` for toggles drawn without a checkbox. For isolated tests, pass a temporary root or `false` as the second argument to `ui.preferences` for in-memory settings.
+`ui.preferences(plugin)` stores one boolean per key under `${XDG_STATE_HOME:-~/.local/state}/rex/toggles/<plugin>` on the viewer host. Bind a checkbox after defining its change handler and before the first load. `prefs:bind(control, key)` defaults to the control’s action name. Use distinct keys for independent tabs. Restoration sets `checked` without firing the handler. Use `prefs:get(key, default)` and `prefs:set(key, value)` for toggles drawn without a checkbox. A choice holds at once and is written in the background, in order. The page on screen says when that fails, so callers have nothing to check. For isolated tests, pass a temporary root or `false` as the second argument to `ui.preferences` for in-memory settings.
 
 ```lua
 local prefs = ui.preferences("notes")

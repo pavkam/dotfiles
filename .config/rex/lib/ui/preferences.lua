@@ -35,24 +35,38 @@ function ui.preferences(plugin, root)
     return values[key]
   end
 
-  function prefs:set(key, checked)
-    values[key] = not not checked
-    if not dir then return true end
-    local path = dir .. "/" .. name(key)
-    local tmp = path .. "." .. (rex and rex.block_id or "local") .. ".tmp"
+  -- The choice holds at once and is written in the background, in the order it
+  -- was made. The page on screen says when that fails, and a viewer that is
+  -- closing waits for it.
+  local writer
+  local function write(exec, input)
+    local tmp = input.path .. "." .. (rex and rex.block_id or "local") .. ".tmp"
     local file, err = io.open(tmp, "wb")
     if not file then
-      local ok, failure = ui.here():mkdir(dir, { parents = true, mode = "700" })
-      if not ok then return nil, failure end
+      local made, problem = exec({ "mkdir", "-p", "-m", "700", dir }, { timeout = 5 })
+      if not made or not made.ok then
+        return nil, (made and made.stderr or problem or ""):match("[^\r\n]+") or "Cannot create " .. dir
+      end
       file, err = io.open(tmp, "wb")
     end
     if not file then return nil, err end
-    local ok, failure = file:write(checked and "1" or "0")
+    local ok, failure = file:write(input.checked and "1" or "0")
     local closed, close_err = file:close()
-    if not ok or not closed then os.remove(tmp) return nil, failure or close_err end
-    local moved, move_err = os.rename(tmp, path)
-    if not moved then os.remove(tmp) end
-    return moved, move_err
+    if ok and closed then ok, failure = os.rename(tmp, input.path) end
+    if ok and closed then return true end
+    os.remove(tmp)
+    return nil, failure or close_err or "Cannot write the file"
+  end
+  function prefs.set(_, key, checked)
+    values[key] = not not checked
+    if not dir then return end
+    writer = writer or ui.mutation({ host = rex }, { scope = "preferences " .. dir, run = function(exec, input)
+      local ok, err = write(exec, input)
+      -- The system names a long path first. The reason is what counts here.
+      if not ok then return nil, "Setting not saved: " .. (err:match(": ([^:]+)$") or err) end
+      return true
+    end })
+    writer:run{ path = dir .. "/" .. name(key), checked = values[key] }
   end
 
   -- Restore before the first render without firing an action or a second load.

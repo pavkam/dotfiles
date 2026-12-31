@@ -51,6 +51,7 @@ do
     "Can't reach 127.0.0.1: authentication failed (key rejected)")
   eq(ui.readable_error("Connection timed out during banner exchange%0D%0AConnection to rigbox port 2299 timed out", "rigbox"),
     "Can't reach rigbox: timed out")
+  eq(ui.readable_error("Setting not saved: Permission denied"), "Setting not saved: Permission denied")
   eq(ui.readable_error("Cannot update Notes: [Errno 13] Permission denied: '/path'"),
     "Access denied. Check file and folder permissions.")
   eq(ui.readable_error("line one\r\nline two"), "line one line two")

@@ -52,7 +52,9 @@ end
 -- Plain words for raw ssh failures, newlines and URL-encoded CR/LF folded into one line.
 -- "alex@rigbox: Permission denied (publickey)." becomes "Can't reach rigbox: key rejected".
 local ssh_reasons = {
-  { "Permission denied", "authentication failed (key rejected)" },
+  -- With its methods, as only ssh says it. The words alone can be about a file.
+  { "Permission denied (", "authentication failed (key rejected)" },
+  { "Permission denied, please try again", "authentication failed (key rejected)" },
   { "Too many authentication failures", "authentication failed (too many keys)" },
   { "Host key verification failed", "host key changed or unknown" },
   { "banner exchange", "timed out" }, { "timed out", "timed out" }, { "Connection refused", "connection refused" },
