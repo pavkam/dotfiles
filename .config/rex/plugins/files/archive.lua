@@ -45,9 +45,11 @@ function M.attach(fs, ops)
     if not called then failure, ok, state = tostring(ok), nil, nil end
     -- A step whose answer got lost can still be reading or writing in there.
     if state then return nil, failure .. ". A private folder remains at " .. fs.format(stage), state end
-    local removed, cleanup = ops.with(work).discard(stage)
+    local removed, cleanup, unanswered = ops.with(work).discard(stage)
     if removed then return ok, failure end
-    local left = "A private folder remains at " .. fs.format(stage) .. " (" .. tostring(cleanup) .. ")"
+    -- A lost answer can hide that the folder is gone.
+    local remains = unanswered and "may remain" or "remains"
+    local left = "A private folder " .. remains .. " at " .. fs.format(stage) .. " (" .. tostring(cleanup) .. ")"
     return ok, failure and failure .. ". " .. left or left
   end
 

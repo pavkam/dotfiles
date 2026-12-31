@@ -274,16 +274,20 @@ describe("Writes of Files", function()
       { name = "move between volumes", publish = full,
         refused = "No space left on device. Original restored. A private folder remains at DIR/PRIVATE",
         lost = "No space left on device. Original restored. A private folder may remain at DIR/PRIVATE" },
+      { name = "extract", refused = "A private folder remains at DIR/to/PRIVATE",
+        lost = "A private folder may remain at DIR/to/PRIVATE", folder = "/.rex-archive." },
     }) do
       for how, reason in pairs(why) do
-        -- Only the first publish and the first cleanup go wrong.
+        -- Only the first publish and the first cleanup of that folder go wrong.
         local first = { publish = case.publish, discard = how == "refused" and refused or how }
-        local result, dir = start(cases[case.name], function(_, step)
+        local result, dir = start(cases[case.name], function(_, step, _, argv)
+          local place = case.folder or "/.rex-files."
+          if step == "discard" and not table.concat(argv, " "):find(place, 1, true) then return nil end
           local what = first[step]
           first[step] = nil
           return what
         end)
-        local said = result.err:gsub(dir, "DIR"):gsub("%.rex%-files%.%w+", "PRIVATE")
+        local said = result.err:gsub(dir, "DIR"):gsub("%.rex%-%l+%.%w+", "PRIVATE")
         assert.equal((case[how] or case.lost) .. " (" .. reason .. ")", said)
         assert.equal(how == "lost", private(dir) == "")
       end
