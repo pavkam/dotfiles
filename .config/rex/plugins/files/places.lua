@@ -25,11 +25,15 @@ function M.new(fs)
     return items
   end
 
-  function places.set(loc, saved)
+  -- exec: that of the mutation. An answer that got lost is not a refusal.
+  function places.set(loc, saved, exec)
     local address, err = fs.format(loc)
     if not address then return nil, err end
-    local result, failure = fs.backend_run(here, { "places", "set", directory(), address, saved and "save" or "forget" })
-    return result and true or nil, failure
+    local result, failure, unsure = fs.backend_run(here,
+      { "places", "set", directory(), address, saved and "save" or "forget" }, nil, exec)
+    if result then return true end
+    if unsure then failure = "Could not confirm the change of the bookmark · " .. (failure or "No answer") end
+    return nil, failure or "Could not change the bookmark"
   end
   return places
 end

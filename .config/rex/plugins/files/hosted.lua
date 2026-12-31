@@ -918,7 +918,7 @@ function M.new(ui, rex, target, place, owner_of)
       on_key = function(_, key)
         if key == "web" then
           local row = current()
-          if row and row.url and row.url ~= "" then message = web(row.url) end
+          if row and row.url and row.url ~= "" then web(row.url, app) end
           return true
         end
       end,

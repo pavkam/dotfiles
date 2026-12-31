@@ -121,7 +121,7 @@ local commands = {
 function M.new(ui, fs, ops, opts)
   local app, published
   local prefs = opts.preferences or ui.preferences("files")
-  local panes, transfer_ui, hotlist = opts.panes, opts.transfer_ui, {}
+  local panes, transfer_ui = opts.panes, opts.transfer_ui
   local pane_label = panes and ("#" .. panes.id:sub(-8)) or "Files"
   local panel = { loc = opts.start, entries = {}, children = {}, history = {}, marks = {}, order = sorts[1],
     hidden = prefs:get("hidden", false),
@@ -659,13 +659,24 @@ function M.new(ui, fs, ops, opts)
     })
   end
 
+  -- A manager without a store keeps its bookmarks for itself.
+  local kept = {}
+  local places = opts.places or {
+    read = function()
+      local items = {}
+      for i, item in ipairs(kept) do items[i] = item end
+      return items
+    end,
+    set = function(loc, saved)
+      for i, item in ipairs(kept) do if same(item.loc, loc) then table.remove(kept, i) break end end
+      if saved then kept[#kept + 1] = { label = fs.format(loc), loc = loc } end
+      return true
+    end,
+  }
   local function show_hotlist()
-    local page
+    local page, wanted
     local list = ui.list{
-      items = hotlist, format = location_label, open_on_click = true,
-      empty = function()
-        return page.readers and page.readers.bookmarks and "Loading…" or "Press F2 to save this directory"
-      end,
+      items = {}, format = location_label, open_on_click = true,
       on_open = function(_, item)
         page:effect("visit", function(exec)
           local found, err = read_folder(item.loc, exec)
@@ -676,23 +687,16 @@ function M.new(ui, fs, ops, opts)
         end)
       end,
     }
-    -- The bookmarks known from last time stay until the saved ones are read.
-    local function read_saved()
-      page:effect("bookmarks", function(exec)
-        local saved, err = opts.places.read(exec)
-        if not saved then
-          return page:notify(err or "Could not read the directory hotlist", "warning")
-        end
-        local selected = list:current()
-        hotlist = {}
-        for i, item in ipairs(saved) do hotlist[i] = item end
-        list:set_items(hotlist)
-        for _, item in ipairs(hotlist) do
-          if selected and same(item.loc, selected.loc) then list:select_id(item) end
-        end
-      end)
+    local function find(loc)
+      for _, item in ipairs(list.items) do if same(item.loc, loc) then return item end end
+    end
+    local function choose(loc)
+      local item = loc and find(loc)
+      if item then list:select_id(item) end
+      return item ~= nil and item ~= false
     end
     page = ui.app{
+      host = app.host,
       body = ui.column{ ui.status{ left = {{"Directory hotlist", "title"}} }, ui.rule(), list },
       focus = list, search = list, keys = { F2 = "add", F8 = "forget" },
       hints = {
@@ -701,43 +705,46 @@ function M.new(ui, fs, ops, opts)
       },
       on_key = function(self, key)
         if key ~= "add" and key ~= "forget" then return false end
-        local pending = self.readers and self.readers.bookmarks
         local adding, selected = key == "add", list:current()
         local loc = adding and panel.loc or selected and selected.loc
-        if not loc then return true end
-        if opts.places then
-          local ok, err = opts.places.set(loc, adding)
-          if not ok then
-            self:notify(err or "Could not update the directory hotlist", "warning")
-            return true
-          end
-          -- A read that began before this change must not undo it on screen.
-          if pending then read_saved() end
-        end
-        if adding then
-          list:filter("")
-          for _, item in ipairs(hotlist) do
-            if same(item.loc, loc) then
-              list:select_id(item)
-              self:notify("Already in the hotlist", "warning")
-              return true
-            end
-          end
-          local item = { label = fs.format(loc), loc = loc }
-          hotlist[#hotlist + 1] = item
-          list:set_items(hotlist)
-          list:select_id(item)
-        else
-          for i, item in ipairs(hotlist) do
-            if item == selected then table.remove(hotlist, i) break end
-          end
-          list:set_items(hotlist)
+        if loc then
+          self.saving:run{ loc = at(loc, loc.path), saved = adding, known = adding and find(loc) ~= nil,
+            query = list.query }
         end
         return true
       end,
     }
+    -- The list shows what is saved. Changes run in the order they were asked for,
+    -- also over a dialog that was opened again, and each one reads the list again.
+    page.saving = page:mutation{
+      scope = "files bookmarks", closing = "Saving the bookmarks…", invalidates = { { "files", "bookmarks" } },
+      run = function(exec, change) return places.set(change.loc, change.saved, exec) end,
+      on_success = function(_, change)
+        if not change.saved then return end
+        if list.query == change.query then list:filter("") end
+        wanted = not choose(change.loc) and change.loc or nil
+        if change.known then page:notify("Already in the hotlist", "warning") end
+      end,
+    }
+    local function show(saved, result)
+      if saved then
+        local selected = wanted or (list:current() or {}).loc
+        list.empty = "Press F2 to save this directory"
+        list:set_items(saved)
+        if choose(selected) then wanted = nil end
+      end
+      if result.error then
+        if not saved then list.empty = "Bookmarks unavailable" end
+        page:notify(result.error, "warning")
+      end
+    end
+    -- What was read last time shows until the answer is there. Another pane may
+    -- have changed them a moment ago, so each dialog asks.
+    page:observe("bookmarks", { key = { "files", "bookmarks" }, keep = 3600, fetch = places.read }, show)
+    ui.refetch(page, "bookmarks")
+    local known = page:observed("bookmarks")
+    if known.data then show(known.data, {}) end
     app:push(page)
-    if opts.places then read_saved() end
   end
 
   -- Keep a prompt open on validation or navigation failure. The following

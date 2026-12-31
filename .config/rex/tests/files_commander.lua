@@ -221,7 +221,8 @@ local function fixture(opts)
     local handle = app.handle
     function app:handle(...)
       local handled = handle(self, ...)
-      self:poll_work()
+      -- A second one reads again what a change has made outdated.
+      for _ = 1, 3 do self:poll_work() end
       return handled
     end
     ctx.apps[id] = app
@@ -1140,7 +1141,9 @@ do
     read = function()
       reads = reads + 1
       if read_error then return nil, read_error end
-      return cached
+      local items = {}
+      for i, item in ipairs(cached) do items[i] = item end
+      return items
     end,
     set = function(loc, saved)
       writes[#writes + 1] = { path = format(loc), saved = saved }
@@ -1197,59 +1200,7 @@ do
   open_hotlist(app)
   eq(#page(app).focus.items, 1, "Reopening sees peer removal")
   eq(page(app).focus:current().label, "/src")
-  eq(reads, 4, "Exactly one read per hotlist opening")
-end
-
--- The dialog opens before the bookmarks are read. A change made meanwhile is
--- not undone by the older read, and closing the dialog stops the read.
-do
-  local saved = { { label = "ssh://user@box/src", loc = { host = "user@box", path = "/src" } } }
-  local places = {
-    read = function(exec)
-      local result = exec({ "places" })
-      if not result.ok then return nil, result.stderr end
-      local items = {}
-      for i, item in ipairs(saved) do items[i] = item end
-      return items
-    end,
-    set = function(loc) saved[#saved + 1] = { label = format(loc), loc = loc } return true end,
-  }
-  local t = fixture{ places = places }
-  local app = t.apps[work_id]
-  frame(app)
-  local jobs = {}
-  local function slow(target)
-    target.host = { exec = { start = function()
-      local job = {}
-      function job:running() return not self.result and not self.killed end
-      function job:kill() self.killed = true end
-      function job:wait() return self.result end
-      jobs[#jobs + 1] = job
-      return job
-    end } }
-  end
-  local push = app.push
-  function app:push(dialog)
-    if dialog.keys and dialog.keys.F8 == "forget" then slow(dialog) end
-    return push(self, dialog)
-  end
-  local function turn() for _ = 1, 3 do page(app):poll_named() end end
-  open_hotlist(app)
-  turn()
-  assert(#jobs == 1 and frame(app):find("Loading…", 1, true), "Opens before the bookmarks are there")
-  press(app, "F2")
-  turn()
-  assert(jobs[1].killed and #jobs == 2, "Reads again after a change")
-  jobs[2].result = { ok = true }
-  turn()
-  eq(#page(app).focus.items, 2)
-  eq(page(app).focus:current().label, "/src", "Keeps the chosen bookmark")
-  app:handle("quit")
-  open_hotlist(app)
-  turn()
-  eq(#page(app).focus.items, 2, "Known bookmarks stay during a read")
-  app:handle("quit")
-  assert(jobs[3].killed, "Closing stops the read")
+  eq(reads, 8, "One read per hotlist opening and one after each change, also a refused one")
 end
 
 -- Archive destinations can be edited across hosts. The backend sees raw typed

@@ -608,10 +608,22 @@ local function hosted_branch(ref)
   if ref:sub(1, #prefix) == prefix then return ref:sub(#prefix + 1) end
 end
 
-local function open_web(url)
-  if not url or url == "" then return "No web page available" end
-  local result = rex.exec({ "rex", "open", url }, { timeout = 5 })
-  if not result or not result.ok then return "Cannot open the web page" end
+-- Opens a web page from a page of this viewer, which shows a failure. Another
+-- press waits for the answer. After a lost one the page may be open, so only the
+-- user asks again.
+local function open_web(url, page)
+  if not url or url == "" then return page:notify("No web page available", "warning") end
+  page.web = page.web or page:mutation{
+    scope = "files web page", closing = "Opening the web page…",
+    run = function(exec, address)
+      local result, err = exec({ "rex", "open", address }, { timeout = 5 })
+      if result and result.ok then return true end
+      local refused = err and err:find("executable file not found", 1, true)
+      if result then refused = not result.timed_out and (result.code or -1) > 0 end
+      return nil, refused and "Cannot open the web page" or "Could not confirm that the web page opened"
+    end,
+  }
+  if not page.web.pending then page.web:run(url) end
 end
 
 local function open_commit(item)
@@ -1825,8 +1837,7 @@ app = ui.app{
     elseif key == "more" and active == "log" then more(view)
     elseif key == "more" and active == "worktrees" and item then open_worktree_log(item)
     elseif key == "web" and active == "hosted" and item and item.url then
-      local err = open_web(item.url)
-      if err then notice(err) end
+      open_web(item.url, app)
     elseif key == "web" and hosted and hosted.project and active ~= "hosted" and item then
       open_related(activity_for(active, item))
     elseif key == "yank" and active == "hosted" then
