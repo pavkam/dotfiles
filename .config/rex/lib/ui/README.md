@@ -255,7 +255,7 @@ The Motion tab in [demo.lua](demo.lua) shows each easing, the spinners, a spring
 ### Eased fills and rolling counters
 
 - `ui.progress`, `ui.meter` and `ui.gauge` ease by default. Set `animate = false` to skip easing. They animate their fill toward each new value over `ui.motion.slow` with eighth-block cells; the label follows the fill. `ui.progress_spans(width, fraction, style, key)` does the same for custom rows when given a stable key.
-- `ui.animate_value(key, target, { monotonic = false })` returns the eased value for any number. The first value shows as is, so static screens never animate. A step backwards, such as a reset to 0 after a transfer, jumps unless `monotonic = false`.
+- `ui.animate_value(key, target, { monotonic = false })` returns the eased value for any number. The key is the widget, or a name for a value without one. A widget holds its value itself, so nothing stays when it goes. The first value shows as is, so static screens never animate. A step backwards, such as a reset to 0 after a transfer, jumps unless `monotonic = false`.
 - `ui.rolling(key, number, fmt)` rolls a counter toward each new number in either direction; `fmt` is a `string.format` pattern or a function.
 - The app redraws every frame while any value is easing and stops when they settle. Reduced motion jumps straight to targets.
 

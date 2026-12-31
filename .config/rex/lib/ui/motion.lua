@@ -217,14 +217,18 @@ end
 -- Values that ease toward each new target, keyed by widget or by any stable
 -- key. The first value shows as is, so a static screen never animates.
 -- Progress is monotonic by default: a step backwards (a reset) jumps.
-local keyed = setmetatable({}, { __mode = "k" })
+-- A widget holds its own value, so both go together: Rex has no weak tables. The
+-- list has only the values that still ease.
+local own, named, moving = {}, {}, {}
 function ui.animate_value(key, target, opts)
   opts = opts or {}
   local now = os.clock()
-  local entry = keyed[key]
+  local holder, name = named, key
+  if type(key) == "table" then holder, name = key, own end
+  local entry = rawget(holder, name)
   if not entry or not enabled then
-    keyed[key] = { tween = ui.tween{ from = target, to = target, duration = 0, start = now },
-      duration = opts.duration or ui.motion.slow }
+    rawset(holder, name, { tween = ui.tween{ from = target, to = target, duration = 0, start = now },
+      duration = opts.duration or ui.motion.slow })
     return target
   end
   local tween = entry.tween
@@ -234,18 +238,23 @@ function ui.animate_value(key, target, opts)
       entry.tween = ui.tween{ from = target, to = target, duration = 0, start = now }
     else
       entry.tween = ui.tween{ from = current, to = target, duration = entry.duration, ease = opts.ease or ui.ease.out_cubic, start = now }
+      if not entry.moving then entry.moving, moving[#moving + 1] = true, entry end
     end
   end
   return entry.tween:value(now)
 end
 
--- True while any keyed value is still easing; settled entries keep their value.
+-- True while any value is still easing. A settled one leaves the list and stays
+-- with its widget.
 function ui.values_moving(now)
+  if #moving == 0 then return false end
   now = now or os.clock()
-  for _, entry in pairs(keyed) do
-    if not entry.tween:settled(now) then return true end
+  local rest = {}
+  for _, entry in ipairs(moving) do
+    if entry.tween:settled(now) then entry.moving = nil else rest[#rest + 1] = entry end
   end
-  return false
+  moving = rest
+  return #rest > 0
 end
 
 -- A counter that rolls toward each new number. fmt is a string.format pattern
