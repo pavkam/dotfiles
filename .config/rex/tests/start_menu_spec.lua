@@ -161,3 +161,316 @@ describe("start menu choice", function()
     assert.same({ kind = "session", agent = "claude", id = "1", cwd = "/home/me/dev/website" }, items.choice(rows[7]))
   end)
 end)
+
+describe("start menu pane", function()
+  local json = require("tests.support.json")
+  local ui = dofile("lib/ui.lua")
+  local saved, clock, jobs, host, path
+
+  -- Each host has a cache and jobs of its own.
+  local function rig()
+    jobs = {}
+    host = { json = json, session_id = "s", block_id = "viewer", block = { call = function() end },
+      session = { list_blocks = function() return { blocks = {} } end }, call = function() return {} end, exec = {} }
+    function host.exec.start(argv, options)
+      assert.equal("start_menu", argv[3])
+      local job = { name = argv[4], words = argv, input = options.stdin and json.decode(options.stdin) }
+      function job:running() return not self.result and not self.killed end
+      function job:kill() self.killed = true end
+      function job:wait()
+        -- Only a write is waited for, when the pane is gone.
+        if not self.result and self.name == "pick" then self.result = { ok = true, stdout = "waited\n" } end
+        assert(self.result and not self.killed, "Only ready work can be collected")
+        return self.result
+      end
+      jobs[#jobs + 1], jobs[job.name] = job, job
+      return job
+    end
+  end
+  before_each(function()
+    saved, clock, path = { rex = _G.rex, ui = _G.ui }, math.ceil(os.clock()), os.tmpname()
+    os.remove(path)
+    rig()
+  end)
+  after_each(function()
+    _G.rex, _G.ui = saved.rex, saved.ui
+    os.remove(path)
+  end)
+
+  local function view(extra)
+    local result = data()
+    for _, part in ipairs({ result.repos, result.repos[1].worktrees }) do
+      for _, row in ipairs(part) do
+        row.icon, row.color, row.time, row.dirty, row.ahead, row.behind = "", "#ffffff", os.time(), 0, 0, 0
+        row.commits, row.files = {}, {}
+      end
+    end
+    for _, session in ipairs(result.sessions) do session.time, session.prompt, session.live = os.time(), "", false end
+    result.title, result.problem, result.icons = "Start", "", false
+    result.agent, result.folder_agents = "claude", { ["/home/me/dev/website"] = "codex" }
+    result.agents = { { name = "shell", icon = "" }, { name = "claude", icon = "" }, { name = "codex", icon = "" } }
+    for name, value in pairs(extra or {}) do result[name] = value end
+    return result
+  end
+  local function launch(auto, reload_state)
+    local app
+    if not reload_state then rig() end
+    host.args = { result = path, auto = auto }
+    local facade = setmetatable({ reload_state = reload_state }, { __index = ui })
+    function facade.plugin_dir() return "plugins/start_menu/" end
+    function facade.preferences() return ui.preferences("start_menu", false) end
+    function facade.app(opts)
+      opts.host = host
+      app = ui.app(opts)
+      function app:run(status) self.status = status end
+      return app
+    end
+    _G.rex, _G.ui = host, facade
+    assert(loadfile("plugins/start_menu/viewer.lua"))()
+    return app
+  end
+  -- One pass of the run loop: collect, draw, then what follows a paint.
+  local function pass(app, seconds)
+    clock = clock + (seconds or 1)
+    app:poll_work(clock)
+    local text = table.concat((app:frame(90, 40)), "\n"):gsub("\27%[[%d;]*m", "")
+    if app.on_paint then app:on_paint() end
+    return text
+  end
+  local function reply(app, name, value)
+    assert(jobs[name]:running(), name .. " is not running")
+    jobs[name].result = { ok = true, stdout = type(value) == "string" and value or json.encode(value) }
+    return pass(app)
+  end
+  local function fail(app, name, why)
+    jobs[name].result = { ok = false, stdout = "", stderr = why }
+    return pass(app)
+  end
+  local function has(text, words) assert(text:find(words, 1, true), "Missing " .. words .. " in\n" .. text) end
+  local function lacks(text, words) assert(not text:find(words, 1, true), words .. " in\n" .. text) end
+  local function ready(auto)
+    local app = launch(auto)
+    pass(app)
+    reply(app, "list", view())
+    pass(app)
+    return app
+  end
+  local function shell()
+    local file = io.open(path)
+    if not file then return nil end
+    local text = file:read("*a")
+    file:close()
+    return text
+  end
+  local function count(name)
+    local n = 0
+    for _, job in ipairs(jobs) do if job.name == name then n = n + 1 end end
+    return n
+  end
+
+  it("paints before it reads anything, then shows the last scan and a fresh one", function()
+    local app = launch()
+    app:frame(90, 40)
+    assert.equal(0, #jobs)
+    has(pass(app), "Loading…")
+    assert.equal("list", jobs[1].name)
+    local text = reply(app, "list", view())
+    has(text, "website")
+    has(text, "Fix the login page")
+    pass(app)
+    assert.equal("scan", jobs[2].name)
+    local fresh = view()
+    fresh.repos[2].name = "website-two"
+    has(reply(app, "scan", fresh), "website-two")
+    assert.equal(1, app.focus.index)
+  end)
+
+  it("keeps the rows when a scan fails, says so and recovers", function()
+    local app = ready()
+    local text = fail(app, "scan", "git is gone\n")
+    has(text, "website")
+    has(text, "Can't scan repositories: git is gone")
+    app:handle("refresh")
+    pass(app)
+    assert.equal(1, count("list"))
+    assert.equal(2, count("scan"))
+    has(pass(app), "website")
+    text = reply(app, "scan", view())
+    lacks(text, "Can't scan")
+    has(text, "website")
+  end)
+
+  it("ends with the reason when there is nothing to list, so the shell opens the other menu", function()
+    host.args = { result = path }
+    local app
+    local facade = setmetatable({}, { __index = ui })
+    function facade.plugin_dir() return "plugins/start_menu/" end
+    function facade.preferences() return ui.preferences("start_menu", false) end
+    function facade.app(opts)
+      opts.host = host
+      app = ui.app(opts)
+      function app:run()
+        pass(self)
+        fail(self, "list", "No start menu settings at menu.yaml\n")
+        assert.is_true(self.closed)
+      end
+      return app
+    end
+    _G.rex, _G.ui = host, facade
+    local ok, why = pcall(assert(loadfile("plugins/start_menu/viewer.lua")))
+    assert.is_false(ok)
+    has(why, "No start menu settings at menu.yaml")
+    assert.is_nil(shell())
+  end)
+
+  it("holds keys pressed before the rows are here, in their order", function()
+    local app = launch()
+    pass(app)
+    app:handle("text", "w")
+    app:handle("text", "e")
+    app:handle("open")
+    app:handle("click", 5, 5)
+    pass(app)
+    assert.equal(0, count("pick"))
+    reply(app, "list", view())
+    pass(app)
+    assert.same({ agent = "codex", choice = { kind = "repo",
+      path = "/home/me/dev/website", repo = "/home/me/dev/website" } }, jobs.pick.input)
+  end)
+
+  it("opens a numbered row pressed at once, and lets Esc or Ctrl+C leave", function()
+    local app = launch()
+    pass(app)
+    app:handle("text", "2")
+    reply(app, "list", view())
+    pass(app)
+    assert.equal("/home/me/dev/website", jobs.pick.input.choice.path)
+    for _, key in ipairs({ "quit", "close" }) do
+      app = launch()
+      pass(app)
+      app:handle(key)
+      assert.is_true(app.closed)
+      app:shutdown()
+      assert.equal(0, count("pick"))
+      assert.is_nil(shell())
+    end
+  end)
+
+  it("tells the shell only once the choice is saved, and only the first choice", function()
+    local app = ready(true)
+    app:handle("open")
+    app:handle("text", "2")
+    app:handle("open")
+    app:handle("quit")
+    pass(app)
+    assert.equal(1, count("pick"))
+    assert.equal("--auto", jobs.pick.words[5])
+    assert.is_nil(app.closed)
+    assert.is_nil(shell())
+    reply(app, "pick", "/home/me/dev/api\nclaude\nclose\n")
+    assert.is_true(app.closed)
+    assert.equal("/home/me/dev/api\nclaude\nclose\n", shell())
+    app:shutdown()
+    assert.equal(1, count("pick"))
+  end)
+
+  it("stays open when the choice can't be saved, and opens on the next try", function()
+    local app = ready()
+    app:handle("open")
+    pass(app)
+    has(fail(app, "pick", "disk full\n"), "Can't open api: disk full")
+    assert.is_nil(app.closed)
+    assert.is_nil(shell())
+    app:handle("open")
+    pass(app)
+    assert.equal(2, count("pick"))
+    reply(app, "pick", "/home/me/dev/api\n\n")
+    assert.is_true(app.closed)
+    assert.equal("/home/me/dev/api\n\n", shell())
+  end)
+
+  it("says when the result file can't be written", function()
+    path = path .. "/missing/choice"
+    local app = ready()
+    app:handle("open")
+    pass(app)
+    has(reply(app, "pick", "/home/me/dev/api\n\n"), "the result file can't be written")
+    assert.is_nil(app.closed)
+  end)
+
+  it("leaves no answer for the shell when the disk is full", function()
+    local full = io.open("/dev/full", "w")
+    if not full then return pending("needs /dev/full") end
+    full:close()
+    local app = ready()
+    app:handle("open")
+    pass(app)
+    os.execute("ln -s /dev/full " .. path)
+    has(reply(app, "pick", "/home/me/dev/api\n\n"), "Can't open api: the result file can't be written")
+    assert.is_nil(app.closed)
+    assert.is_nil(shell())
+    -- Once there is room, the same choice goes through.
+    app:handle("open")
+    pass(app)
+    reply(app, "pick", "/home/me/dev/api\n\n")
+    assert.is_true(app.closed)
+    assert.equal("/home/me/dev/api\n\n", shell())
+  end)
+
+  it("opens with the agent of the repository, or the one chosen for this time", function()
+    local app = ready()
+    app:handle("text", "2")
+    pass(app)
+    assert.equal("codex", jobs.pick.input.agent)
+    app = ready()
+    app:handle("tab")
+    pass(app)
+    app:handle("text", "2")
+    pass(app)
+    assert.equal("codex", jobs.pick.input.agent)
+    app = ready()
+    app:handle("backtab")
+    pass(app)
+    app:handle("text", "2")
+    pass(app)
+    assert.equal("shell", jobs.pick.input.agent)
+  end)
+
+  it("remembers a newly chosen agent when it leaves for the shell, and waits for that", function()
+    local app = ready()
+    app:handle("tab")
+    pass(app)
+    app:handle("quit")
+    assert.is_true(app.closed)
+    app:shutdown()
+    assert.equal(1, count("pick"))
+    assert.same({ agent = "codex" }, jobs.pick.input)
+    assert.is_nil(shell())
+    app = ready()
+    app:handle("quit")
+    app:shutdown()
+    assert.equal(0, count("pick"))
+  end)
+
+  it("finishes a choice when the pane goes away", function()
+    local app = ready()
+    app:handle("open")
+    pass(app)
+    app:shutdown()
+    assert.equal(1, count("pick"))
+    assert.equal("waited\n", shell())
+  end)
+
+  it("keeps its rows and a chosen agent through a reload", function()
+    local app = ready()
+    app:handle("tab")
+    pass(app)
+    local state = app:reload_state()
+    app = launch(nil, state)
+    has(pass(app), "website")
+    assert.equal(1, count("list"))
+    app:handle("open")
+    pass(app)
+    assert.equal("codex", jobs.pick.input.agent)
+  end)
+end)

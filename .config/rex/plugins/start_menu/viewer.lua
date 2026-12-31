@@ -15,9 +15,11 @@ local function read(result, err)
   return nil, ((result and result.stderr ~= "" and result.stderr or err or "The scan gave no answer"):gsub("%s+$", ""))
 end
 
--- The last scan is ready before the first frame; a fresh one follows in the background.
-local data, problem = read(backend.run({}, "start_menu", { "list" }, { timeout = 10 }))
-if not data then error(problem, 0) end
+-- The menu paints at once. The last scan fills it a moment later and a fresh one follows. A reloaded
+-- viewer starts with what the old one showed.
+local empty = { agents = {}, repos = {}, sessions = {}, commands = {}, folder_agents = {}, title = "", home = "",
+  problem = "", icons = false, limits = { repos = { 0, 0 }, sessions = { 0, 0 } } }
+local data = ui.reload_state and ui.reload_state.data or empty
 local icons = data.icons
 ui.set_icons(icons)
 
@@ -157,6 +159,7 @@ list = ui.grouped_list{
   -- items.search has matched and ranked the rows already.
   search_text = function() return list.query end,
   empty = function(_, query)
+    if list.loading then return { title = "Loading…" } end
     return { title = "Nothing matches “" .. ui.fit_head(query, 24) .. "”", short = "No matches" }
   end,
   highlight_changes = function(row)
@@ -270,13 +273,16 @@ end
 local banner = ui.component({ height = cat.height + 1, search_header = true, transitions = false }, {
   build = function()
     local art = cat.rows((cat.step(os.clock())))
-    local found = count(#data.repos, "repository", "repositories")
-    if data.limits.sessions[2] > 0 then
-      found = found .. " and " .. count(#data.sessions, "recent session", "recent sessions")
+    local found = "" -- until the last scan is here
+    if data ~= empty then
+      found = " " .. count(#data.repos, "repository", "repositories")
+      if data.limits.sessions[2] > 0 then
+        found = found .. " and " .. count(#data.sessions, "recent session", "recent sessions")
+      end
     end
     local beside = {
       {}, { { data.title, "title" }, { "  " .. (ui.here():hostname() or ""), "muted" } },
-      { { "Type to search " .. found, "muted" } },
+      { { "Type to search" .. found, "muted" } },
       {},
     }
     local header = ui.column{}
@@ -295,52 +301,30 @@ end
 
 local body, roomy_body = ui.column{ tabs, list, card }, ui.column{ banner, tabs, list, card }
 
-local function scan(reason)
-  app:read_async(backend.command({}, "start_menu", { "scan" }), { timeout = 60 }, function(result, err)
-    -- Until the user moves, the first row stays the selected one as the first scan reorders.
-    local untouched = reason == "initial" and list.index <= 1
-    list.loading = false
-    local fresh, why = read(result, err)
-    if not fresh then
-      app:notify("Can't scan repositories: " .. why .. " · ⌃R to retry", "error")
-      return true
-    end
-    fresh.agents = data.agents -- the tabs stay as they are on screen
-    data = fresh
-    list:set_items(rows(list.query))
-    if untouched then list:select(1) end
-    return true
-  end, true)
-end
-
-local picked = false
-local function remember(agent, choice)
-  local words = { "pick" }
-  if args.auto then words[2] = "--auto" end
-  local result, err = backend.run({}, "start_menu", words, {
-    stdin = rex.json.encode{ agent = agent, choice = choice }, timeout = 5,
-  })
-  if result and result.ok then return result.stdout end
-  return nil, result and result.stderr or err
+local picked, pick = false, nil
+-- A failed write leaves no part of an answer for the shell to act on.
+local function answer_shell(text)
+  local file = io.open(result_path, "w")
+  if not file then return false end
+  local written = file:write(text)
+  if file:close() and written then return true end
+  os.remove(result_path)
+  return false
 end
 
 function list:on_open(row)
-  local answer, reason = remember(agent_for(row), items.choice(row))
-  local file = answer and io.open(result_path, "w")
-  if not file then
-    app:notify("Can't open " .. row.name .. ": " .. (reason or "the result file can't be written"), "error")
-    return
-  end
-  file:write(answer)
-  file:close()
-  picked, app.closed = true, true
+  pick:run{ name = row.name, agent = agent_for(row), choice = items.choice(row) }
 end
 
 app = ui.app{
   icons = icons, body = body, focus = list, search = list, option_strip = tabs,
   keys = { ["\3"] = "close", ["[99;5u"] = "close" },
   counter = function() return list:counter() end,
-  message = function() return data.problem ~= "" and list.query == "" and data.problem or nil end,
+  message = function(self)
+    local scan = self:observed("scan")
+    if scan and scan.error then return "Can't scan repositories: " .. scan.error .. " · ⌃R to retry" end
+    return data.problem ~= "" and list.query == "" and data.problem or nil
+  end,
   hints = function()
     local row = list:current()
     local hints = { { "Tab", "Choose agent", short = "Agent", action = "tab", priority = 1 }, ui.move_hint }
@@ -364,7 +348,6 @@ app = ui.app{
     { "Ctrl+D", "Show or hide the selected row's details in panes with room", short = "Show details" },
     { "Ctrl+R", "Scan repositories and sessions again", short = "Refresh" },
   },
-  on_refresh = function(_, reason) scan(reason) end,
   on_tick = function(_, now) return now % 60 == 0 end, -- ages
   before_frame = function(self, width, height)
     tabs.index = agent_index(agent_for(list:current()))
@@ -403,9 +386,22 @@ function app:on_key(key)
   return false
 end
 
+-- Keys pressed before the menu has rows wait for them, so a quick 1 or Enter opens what it always did.
+local held = {}
+local function hold(key, y, x)
+  if data ~= empty or not key or key == "idle" or key == "close" then return false end
+  if key == "quit" and #held == 0 then return false end
+  if type(x) ~= "number" then held[#held + 1] = { key, y } end -- no mouse: there was nothing to hit
+  return true
+end
+
 local handle = app.handle
 function app:handle(key, y, x)
-  if key and key ~= "idle" then cat.wake(os.clock()) end
+  if key and key ~= "idle" then
+    cat.wake(os.clock())
+    if pick.pending then return false end -- the first choice counts
+  end
+  if hold(key, y, x) then return false end
   if key == "text" and y:find("^[1-9]$") and list.query == "" and not self.filter_prompt and #self.pages == 0 then
     for index, row in ipairs(list.rows) do
       if row.item.key == y then
@@ -418,10 +414,91 @@ function app:handle(key, y, x)
   return handle(self, key, y, x)
 end
 
-function app:reload_state() return { agent = agent_chosen and last_agent } end
--- Leaving for the shell still remembers a newly chosen agent.
-function app:on_exit()
-  if self.closed and not picked and agent_chosen then remember(last_agent) end
+function app:on_paint()
+  if data == empty then return end
+  -- The rows have their numbers and their room now.
+  local keys = held
+  held = {}
+  for _, key in ipairs(keys) do
+    if self:handle(key[1], key[2]) then self.needs_frame = true end
+  end
 end
-app:refresh("initial")
+
+-- Remembers the agent. With a choice, the reply is what the shell does next.
+pick = app:mutation{
+  scope = "start_menu",
+  run = function(exec, input)
+    local words = { "pick" }
+    if args.auto then words[2] = "--auto" end
+    local result, err = exec(backend.command({}, "start_menu", words), {
+      stdin = rex.json.encode{ agent = input.agent, choice = input.choice }, timeout = 5,
+    })
+    if result and result.ok then return result.stdout end
+    return nil, result and result.stderr ~= "" and result.stderr or err or "the choice can't be saved"
+  end,
+  on_success = function(answer, input)
+    if not input.choice then return end
+    if answer_shell(answer) then
+      picked, app.closed = true, true
+    else
+      app:notify("Can't open " .. input.name .. ": the result file can't be written", "error")
+    end
+  end,
+  on_error = function(why, input)
+    if input.choice then app:notify("Can't open " .. input.name .. ": " .. why:gsub("%s+$", ""), "error") end
+  end,
+}
+
+local function scan_query(operation, timeout)
+  return { key = { "start_menu", operation }, stale = math.huge, fetch = function(exec)
+    return read(exec(backend.command({}, "start_menu", { operation }), { timeout = timeout }))
+  end }
+end
+
+local function scan()
+  local first = true
+  app:observe("scan", scan_query("scan", 60), function(found, result)
+    -- Until the user moves, the first row stays the selected one as the first scan reorders.
+    local untouched = first and list.index <= 1
+    first, list.loading = false, false
+    if result.error then return end -- the message says so, and the rows stay
+    local fresh = {}
+    for name, value in pairs(found) do fresh[name] = value end
+    fresh.agents = data.agents -- the tabs stay as they are on screen
+    data = fresh
+    list:set_items(rows(list.query))
+    if untouched then list:select(1) end
+  end)
+end
+
+local failure
+if data ~= empty then scan() else
+  app:observe("list", scan_query("list", 10), function(found, result)
+    app:unobserve("list")
+    -- Without settings there is no menu. The shell opens the one in the terminal, which says why.
+    if not found then
+      failure, app.closed = result.error, true
+      return
+    end
+    data, icons = found, found.icons
+    ui.set_icons(icons)
+    app.icons, list.icons, tabs.icons = icons, icons, icons
+    if not agent_chosen then last_agent, folder_agents = data.agent, data.folder_agents end
+    tabs.items, tabs.index = agent_tabs(), agent_index(last_agent)
+    list.loading = not data.scanned
+    plan = items.plan(data, 0)
+    list:quietly(list.set_items, rows(list.query))
+    list:select(1)
+    scan()
+  end)
+end
+
+function app.reload_state()
+  return { agent = agent_chosen and last_agent, data = data ~= empty and data or nil }
+end
+-- Leaving for the shell still remembers a newly chosen agent. Closing waits for the write.
+function app:on_exit()
+  if self.closed and not picked and agent_chosen and not pick.pending then pick:run{ agent = last_agent } end
+end
 app:run{ id = "start-menu", app = "rex-start-menu" }
+if failure then error(failure, 0) end
