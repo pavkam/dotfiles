@@ -45,6 +45,18 @@ class BrowserTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 normalize(value)
 
+    def test_every_spelling_of_this_machine(self):
+        for value in ("3000", "localhost:8000", "http://LOCALHOST.:8000", "app.localhost", "127.0.0.1", "127.8.9.1:80",
+                      "0.0.0.0:8000", "http://0:8000", "http://127.1:8000", "http://0x7f000001", "http://2130706433",
+                      "[::1]:80", "[::]:8000", "http://[::ffff:127.0.0.1]:8000", "http://[::ffff:0.0.0.0]"):
+            with self.subTest(value):
+                self.assertTrue(browser.address(value)["this_machine"])
+        for value in ("example.org", "localhost.example.org", "notlocalhost", "192.168.1.5:9000", "10.0.0.1", "8.8.8.8",
+                      "[2001:db8::1]:80", "http://[::ffff:8.8.8.8]", "http://1.example:80"):
+            with self.subTest(value):
+                self.assertFalse(browser.address(value)["this_machine"])
+        self.assertEqual(browser.address("0.0.0.0:8000/x"), {"url": "http://0.0.0.0:8000/x", "this_machine": True})
+
     def test_history(self):
         addr = "https://example.org/url"
         history(self.path, "add", addr + "?temporary=yes#fragment")

@@ -24,13 +24,15 @@ flowchart LR
 | Local | here | here | this machine |
 | Rex host | there | there (the backend arrives in the bundle) | that host |
 | Plain SSH | here | here | the SSH host, through a forward on the pane's own connection, cancelled when no tab shows it |
-| Container, or a host behind another one | here | here | refused, since this browser can't reach it |
+| Container on this machine | here | here | refused, since this browser can't reach it |
+
+The picker follows the direct host of the pane, the one its badge shows. It doesn't look for an `ssh` or a container started inside an SSH session. From there localhost means the first SSH host.
 
 ## Opening a page
 
-An open runs in the background, one at a time. For a localhost address the picker looks the work pane up again and opens nothing if it is on another host than the one shown. After making a forward it checks once more, and a page that does not open takes its forward with it. **Esc** stops an open until the page is asked for.
+An open runs in the background, one at a time. For an address that means the machine itself, such as `localhost`, `127.0.0.1` or `0.0.0.0`, the picker looks the work pane up again and opens nothing if it is on another host than the one shown. After making a forward it checks once more, and a page that does not open takes its forward with it. **Esc** stops an open until the page is asked for.
 
-Once the page is open the address is saved. If that fails, the picker stays and **Enter** only saves the address. Without an answer from the browser the page may be open, so the picker says so and leaves it to you to open it again. **Open on this machine** in Actions skips the work pane's host.
+Once the page is open the address is saved. If that fails, the picker stays and **Enter** only saves the address. Without an answer from the browser the page may be open, so the picker says so and leaves it to you to open it again. **Open on** followed by this computer's name in Actions skips the work pane's host. **External browser** refuses the localhost of an SSH pane, because the picker can't tell when that page closes and its forward can go.
 
 A small process ends each forward when no browser tab shows its port. It waits through failed looks and gives up after six in a row.
 

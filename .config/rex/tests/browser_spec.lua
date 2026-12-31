@@ -28,7 +28,10 @@ describe("Browser", function()
     at_local()
     reply = {
       list = function() return { { url = SITE, pinned = false } } end,
-      normalize = function(job) return job.stdin:match("^%d+$") and "http://localhost:" .. job.stdin or job.stdin end,
+      address = function(job)
+        local url = job.stdin:match("^%d+$") and "http://localhost:" .. job.stdin or job.stdin
+        return { url = url, this_machine = (url:find("://localhost", 1, true) or url:find("0.0.0.0", 1, true)) ~= nil }
+      end,
       add = function() return { { url = SITE } } end,
       pin = function(job) return { { url = job.stdin, pinned = true } } end,
       unpin = function(job) return { { url = job.stdin, pinned = false } } end,
@@ -71,7 +74,11 @@ describe("Browser", function()
     elseif job.name == "config" then value = { text = "hostname " .. pane.host .. "\nuser me\nport 22\n" }
     elseif job.name == "check" then value = { code = 255, err = "No master" }
     elseif value == nil then value = { text = "" } end
-    if value.lost then return { ok = false, stdout = "", stderr = "" } end
+    -- The three ways a command ends in Rex: cut off, never started and done.
+    if value.lost then
+      return { ok = false, code = -1, timed_out = true, signal = "SIGTERM", stdout = "", stderr = "" }
+    end
+    if value.missing then return nil, "executable file not found in PATH" end
     if value.code then return { ok = false, code = value.code, stdout = "", stderr = value.err or "" } end
     return { ok = true, code = 0, stdout = value.text or json.encode(value), stderr = "" }
   end
@@ -93,13 +100,17 @@ describe("Browser", function()
       options = options or {}
       local job = { argv = argv, name = name_of(argv), stdin = options.stdin }
       if options.detach then detached[#detached + 1] = argv return job end
-      function job:running() return not self.result and not self.killed end
+      function job:running() return self.result == nil and not self.killed end
       function job:kill() self.killed = true end
       function job:wait()
-        self.result = self.result or answer(self)
-        return self.result
+        if not self.result then self:finish() end
+        return self.result or nil, self.err
       end
-      if not held[job.name] then job.result = answer(job) end
+      function job:finish()
+        local result, err = answer(self)
+        self.result, self.err = result or false, err
+      end
+      if not held[job.name] then job:finish() end
       jobs[#jobs + 1] = job
       return job
     end
@@ -141,7 +152,7 @@ describe("Browser", function()
   local function last(name) local found = all(name) return found[#found] end
   local function release(name)
     held[name] = nil
-    for _, job in ipairs(all(name)) do if job:running() then job.result = answer(job) end end
+    for _, job in ipairs(all(name)) do if job:running() then job:finish() end end
   end
   local function enter(app, text)
     if text then app:handle("insert", text) end
@@ -212,6 +223,14 @@ describe("Browser", function()
       has(pass(app, 40), "The page may be open already. Enter opens it again")
       assert.equal(1, count("new-tab"))
       assert.equal(0, count("add"))
+      reply["new-tab"] = function() return { missing = true } end
+      app:handle("open")
+      local gone_text = pass(app)
+      has(gone_text, "not found in PATH")
+      lacks(gone_text, "may be open")
+      jobs = {}
+      app:handle("open")
+      pass(app)
       reply["new-tab"] = function() return { code = 1, err = "No such browser" } end
       app:handle("open")
       local text = pass(app)
@@ -234,14 +253,14 @@ describe("Browser", function()
     end)
 
     it("opens nothing after Esc, and finishes a page that was asked for", function()
-      held.normalize = true
+      held.address = true
       local app = started(in_tab())
       enter(app, SITE)
       pass(app)
       app:handle("quit")
       pass(app)
       assert.is_false(gone(app))
-      release("normalize")
+      release("address")
       pass(app)
       assert.is_true(gone(app))
       assert.equal(0, count("new-tab"))
@@ -272,7 +291,7 @@ describe("Browser", function()
     end)
 
     it("opens nothing when the pane is closed on the way", function()
-      held.normalize = true
+      held.address = true
       local app = started(in_tab())
       enter(app, SITE)
       pass(app)
@@ -284,7 +303,7 @@ describe("Browser", function()
       installed = false
       local app = started()
       enter(app, SITE)
-      has(pass(app), "Install terminal-browser on desk")
+      has(pass(app), "Install terminal-browser on this machine")
       installed = true
       reply.tabs = function() return { browsers = json.array() } end
       app = started(in_tab())
@@ -306,8 +325,10 @@ describe("Browser", function()
       pass(app)
       assert.equal(1, count("external"))
       assert.is_true(last("external"):running())
-      last("external").result = { ok = false, stdout = "", stderr = "" }
+      reply.external = function() return { lost = true } end
+      release("external")
       has(pass(app), "may be open already")
+      reply.external = nil
       release("external")
       external()
       pass(app)
@@ -345,6 +366,17 @@ describe("Browser", function()
       has(text, "-O cancel -L 127.0.0.1:45001:127.0.0.1:4000 -- one")
     end)
 
+    it("knows 0.0.0.0 as well, and keeps a forward that a page may use", function()
+      at_ssh("one")
+      reply["new-tab"] = function() return { lost = true } end
+      local app = started(in_tab(work))
+      enter(app, "http://0.0.0.0:8000/x?y=1")
+      has(pass(app), "The page may be open already")
+      assert.equal("http://localhost:45001/x?y=1", last("new-tab").argv[5])
+      assert.equal(0, count("cancel"))
+      has(table.concat(detached[1], " "), "-L 127.0.0.1:45001:127.0.0.1:8000 -- one")
+    end)
+
     it("is refused in a container, where only an explicit choice opens this machine's", function()
       at_container()
       local app = started(in_tab(work))
@@ -376,12 +408,12 @@ describe("Browser", function()
     end)
 
     it("opens nothing when the pane has moved, with other addresses unaffected", function()
-      held.normalize = true
+      held.address = true
       local app = started(in_tab(work))
       enter(app, "4000")
       pass(app, 2)
       at_ssh("one")
-      release("normalize")
+      release("address")
       has(pass(app, 4), MOVED)
       assert.equal(0, count("new-tab") + count("forward"))
       app:handle("clear")
@@ -455,7 +487,7 @@ describe("Browser", function()
     it("waits for the host with an address given at the start", function()
       at_ssh("one")
       local app = launch(in_tab{ work_block = "work", url = "4000" })
-      assert.equal(0, count("normalize"))
+      assert.equal(0, count("address"))
       assert.is_false(app:can_reload())
       pass(app, 20)
       assert.equal("http://localhost:45001", last("new-tab").argv[5])
@@ -464,16 +496,12 @@ describe("Browser", function()
       app = launch(in_tab{ work_block = "work", url = "4000" })
       app:handle("insert", "x")
       pass(app, 20)
-      assert.equal(0, count("normalize") + count("new-tab"))
-      -- Another address needs no host.
-      app = launch(in_tab{ work_block = "work", url = SITE })
-      pass(app, 1)
-      assert.equal(1, count("normalize"))
+      assert.equal(0, count("address") + count("new-tab"))
       -- A reload does not open it again.
       jobs = {}
       app = launch(in_tab{ work_block = "work", url = SITE }, {})
       pass(app, 20)
-      assert.equal(0, count("normalize"))
+      assert.equal(0, count("address"))
     end)
 
     it("is refused while the host is unknown or gone", function()
@@ -521,6 +549,24 @@ describe("Browser", function()
       pass(app)
       assert.equal(3, count("pin"))
       assert.equal(1, count("unpin"))
+    end)
+
+    it("never calls the history empty before it was read", function()
+      held.list = true
+      reply.list = function() return { code = 1, err = "database is locked" } end
+      local app = started()
+      local text = pass(app)
+      has(text, "Loading…")
+      has(text, "3000   node") -- the listeners are there already
+      lacks(text, "No recent addresses")
+      release("list")
+      text = pass(app)
+      has(text, "History unavailable")
+      has(text, "database is locked")
+      lacks(text, "No recent addresses")
+      reply.list = function() return json.array() end
+      app:handle("refresh")
+      has(pass(app), "No recent addresses")
     end)
 
     it("says when the address was removed elsewhere", function()

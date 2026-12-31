@@ -1,6 +1,6 @@
 """Browser: the Rex URL picker's address history, listeners and tunnels.
 
-  browser <add|pin|unpin|remove|clear|search|list|normalize|stamp>   value on stdin, JSON reply
+  browser <add|pin|unpin|remove|clear|search|list|normalize|address|stamp>   value on stdin, JSON reply
   browser listening [<ports from the last scan>]               servers listening here (text)
   browser close-tunnel <local port> <argv…>                    runs argv once no browser tab
                                                                shows localhost:<local port>
@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -48,6 +49,28 @@ def normalize(value):
     scheme = parts.scheme or ("http" if local else "https")
     netloc = host + (f":{parts.port}" if parts.port else "")
     return parts._replace(scheme=scheme, netloc=netloc).geturl()
+
+
+def means_this_machine(host):
+    """Whether the browser would open the host on the machine it runs on, however it is written."""
+    host = host.lower().rstrip(".")
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        try:
+            # Browsers also read 0, 127.1 and 0x7f000001 as IPv4 addresses.
+            address = ipaddress.IPv4Address(socket.inet_aton(host))
+        except OSError:
+            return False
+    address = getattr(address, "ipv4_mapped", None) or address
+    return address.is_loopback or address.is_unspecified
+
+
+def address(value):
+    url = normalize(value)
+    return {"url": url, "this_machine": means_this_machine(urlsplit(url).hostname)}
 
 
 def history(path, operation, value=""):
@@ -182,7 +205,8 @@ def main(args):
         if op == "stamp":
             result = stamp(store)
         else:
-            result = normalize(text) if op == "normalize" else history(store, op, text)
+            plain = {"normalize": normalize, "address": address}.get(op)
+            result = plain(text) if plain else history(store, op, text)
         print(json.dumps(result))
     except (ValueError, OSError, sqlite3.Error) as exc:
         sys.stderr.write(str(exc) + "\n")

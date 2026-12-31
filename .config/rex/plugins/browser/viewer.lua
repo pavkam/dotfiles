@@ -24,10 +24,12 @@ local function out_of_reach(where)
   return "localhost is on " .. place_name(where) .. ", which this browser can't reach"
 end
 
--- The third result is true when there was no answer, so nobody knows what happened.
+-- The second result is true when the command was cut off, so nobody knows what it
+-- did. Without a result it never started.
 local function command_error(result, err, failure)
   local text = (result and result.stderr or ""):gsub("%s+$", "")
-  return text ~= "" and text or err or failure, not result or result.code == nil
+  local cut_off = result ~= nil and (result.timed_out or (result.code or -1) < 0)
+  return text ~= "" and text or err or failure, cut_off
 end
 local function history(exec, op, value)
   local result, err = backend.run({ exec = exec }, "browser", { op }, { stdin = value or "", timeout = 4 })
@@ -58,14 +60,9 @@ local function fallback(text)
   local url = scheme and text or ((local_host and "http://" or "https://") .. text)
   return { fallback = true, text = text, url = url, label = "Open " .. text }
 end
-local function loopback(url)
-  local scheme, hostport, rest = url:match("^(https?)://([^/?#]+)(.*)$")
-  if not scheme then return end
-  local name, port = hostport:match("^%[(.-)%]:?(%d*)$")
-  if not name then name, port = hostport:match("^([^:]+):?(%d*)$") end
-  name = name and name:lower()
-  if not name or not (name == "localhost" or name == "::1" or name:match("^127%.") or name:match("%.localhost$")) then return end
-  return scheme, tonumber(port) or (scheme == "https" and 443 or 80), rest
+local function split_url(url)
+  local scheme, site, rest = url:match("^(https?)://([^/?#]+)(.*)$")
+  return scheme, tonumber(site:match(":(%d+)$")) or (scheme == "https" and 443 or 80), rest
 end
 
 -- TCP listeners on the work pane's machine (over its ssh connection for an ssh pane),
@@ -143,26 +140,35 @@ local function parse_listeners(text)
   end)
   return items
 end
-local history_items, listening_items = {}, {}
+local history_items, listening_items = nil, {} -- no history until it was read once
 local history_error, listen_error
 local function merged_items()
   local merged = { fallback(typed) }
   for _, item in ipairs(listening_items) do
     if typed ~= "" or not quiet(item) then merged[#merged + 1] = item end
   end
-  for _, item in ipairs(history_items) do merged[#merged + 1] = item end
+  for _, item in ipairs(history_items or {}) do merged[#merged + 1] = item end
   return merged
 end
 
+local function history_loading() return not history_items and not history_error end
+-- What a list without rows says. A failed read is not an empty history.
+local unread = { title = "History unavailable", key = "Ctrl+R", hint = "Retry" }
+local function unless_unread(state)
+  return function() return history_items and state or unread end
+end
+
 local list = ui.grouped_list{
-  icons = icons, open_on_click = true, center_empty = true, highlight_changes = true, loading = true,
+  icons = icons, open_on_click = true, center_empty = true, highlight_changes = true,
   -- From 120 columns, Pinned, Listening and Recent sit side by side.
   group_columns = 120,
   groups = {
     { id = "open", title = "Open", optional = true },
-    { id = "pinned", title = "Pinned", empty = { title = "No pinned addresses", key = "F2", hint = "Pin selected" } },
+    { id = "pinned", title = "Pinned", loading = history_loading,
+      empty = unless_unread{ title = "No pinned addresses", key = "F2", hint = "Pin selected" } },
     { id = "listening", title = "Listening", optional = true },
-    { id = "recent", title = "Recent", empty = { title = "No recent addresses", hint = "Type a URL or port" } },
+    { id = "recent", title = "Recent", loading = history_loading,
+      empty = unless_unread{ title = "No recent addresses", hint = "Type a URL or port" } },
   },
   -- The field doubles as an address bar, so a filter with no hits can still open.
   empty = function(_, query)
@@ -418,22 +424,22 @@ end
 -- stops it and leaves nothing behind. From there on it runs to its end.
 local function open_page(exec, visit)
   if not visit.opened then
-    local url, err = history(exec, "normalize", visit.text)
-    if not url then return nil, err end
+    local found, err = history(exec, "address", visit.text)
+    if not found then return nil, err end
+    local url = found.url
     visit.url = url
     local browser, address, forward = nil, url, nil
     if not visit.external then
       -- The browser runs on this pane's host, which may be another Rex host.
       if not ui.here():which("terminal-browser") then
-        return nil, "Install terminal-browser on " .. (ui.here():hostname() or "this host")
+        return nil, "Install terminal-browser on this machine"
       end
       if args.target then
         browser, err = find_browser(exec)
         if not browser then return nil, err end
       end
     end
-    local scheme, port, rest = loopback(url)
-    if scheme and args.work_block and not visit.here then
+    if found.this_machine and args.work_block and not visit.here then
       local function agreed()
         local problem = out_of_reach(visit.where)
         if problem then return nil, problem end
@@ -450,6 +456,7 @@ local function open_page(exec, visit)
         -- The forward would end while the page is still open there.
         if visit.external then return nil, "localhost is on " .. place_name(where) .. ". Enter opens it from there" end
         if visit.stop then return false end
+        local scheme, port, rest = split_url(url)
         forward, err = make_forward(exec, where, port)
         if not forward then return nil, err end
         where, err = agreed()
@@ -587,7 +594,7 @@ app.auto_refresh = { every = 1, idle_every = 5, run = function(self)
 end }
 app:observe("history", { key = history_key, fetch = function(exec) return history(exec, "list") end },
   function(items, result)
-    list.loading, history_error = false, result.error
+    history_error = result.error
     if items then history_items = items end
     list:set_items(merged_items())
   end)
@@ -674,13 +681,9 @@ function app:on_key(action, value)
   return true
 end
 
--- An address given at the start needs a known host when it can mean localhost.
+-- An address given at the start may mean localhost, so it waits for the host.
 local function open_start_address()
-  local address = start_address
-  if not address then return end
-  local typed_url = fallback(address)
-  if args.work_block and app.where.kind == "pending" and (not typed_url or loopback(typed_url.url)) then return end
-  open(address)
+  if start_address and not (args.work_block and app.where.kind == "pending") then open(start_address) end
 end
 if not ui.reload_state and args.url and args.url ~= "" then start_address = args.url end
 
