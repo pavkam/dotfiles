@@ -277,13 +277,13 @@ describe("Open History events and attachments", function()
     assert.matches("Claimed task #8", settle())
     board.activity = nil
     local time = os.time
-    os.time = function() return time() + 60 end -- luacheck: ignore
+    local later = stub(os, "time", function() return time() + 60 end)
     page:on_tick(os.time())
     page:handle("quit")
     page:poll_read()
     page:handle("open")
     local screen = settle()
-    os.time = time -- luacheck: ignore
+    later:revert()
     assert.matches("All passed", screen)
     assert.not_matches("Claimed task", screen)
   end)

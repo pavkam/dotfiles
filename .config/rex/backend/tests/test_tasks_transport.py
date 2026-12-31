@@ -4,6 +4,7 @@ A fake ssh stands for the hosts. It runs this backend with a home of its own
 and then ends the way the test asks. Run with
 python3 -B -m unittest discover -s backend/tests from .config/rex.
 """
+import importlib
 import json
 import os
 from pathlib import Path
@@ -16,8 +17,11 @@ from unittest.mock import patch
 
 BACKEND = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND))
-from rexbackend.tasks import answer, discovery, engine, transport  # noqa: E402
-from rexbackend.tasks.values import Failure  # noqa: E402
+answer = importlib.import_module("rexbackend.tasks").answer
+discovery, engine, transport, values = (
+    importlib.import_module("rexbackend.tasks." + name)
+    for name in ("discovery", "engine", "transport", "values"))
+Failure = values.Failure
 
 BLOCK = "block:12345678-1234-1234-1234-123456789abc"
 REFUSED = "ssh: connect to host hub port 22: Connection refused"

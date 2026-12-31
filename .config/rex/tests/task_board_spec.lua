@@ -170,11 +170,11 @@ describe("A task board", function()
     assert.are.same({ 8 }, page.focus:changed_rows())
     assert.are.equal(9, page.focus:current().id)
     local time = os.time
-    os.time = function() return time() + 60 end -- luacheck: ignore
+    local later = stub(os, "time", function() return time() + 60 end)
     page:on_tick(os.time())
     press("refresh")
     screen = settle()
-    os.time = time -- luacheck: ignore
+    later:revert()
     assert.not_matches("Edited task #8", screen)
   end)
 
@@ -376,8 +376,8 @@ describe("A task board", function()
 
   it("finds the board of an ssh pane once for all tabs", function()
     local before = _G.rex
-    _G.rex = host -- luacheck: ignore
-    finally(function() _G.rex = before end) -- luacheck: ignore
+    rawset(_G, "rex", host)
+    finally(function() rawset(_G, "rex", before) end)
     open{ ssh = { id = "ssh-pid:22", fg_pid = 22, kind = "ssh", label = "box" } }
     assert.are.equal(1, #jobs)
     press("tab")

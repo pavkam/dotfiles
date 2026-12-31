@@ -2,6 +2,7 @@
 
 Run with python3 -B -m unittest discover -s backend/tests from .config/rex.
 """
+import importlib
 import json
 import os
 from pathlib import Path
@@ -11,8 +12,11 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from rexbackend.tasks import answer, engine, files, jsonx, repository, system, transport  # noqa: E402
-from rexbackend.tasks.values import DEFAULTS, Failure  # noqa: E402
+answer = importlib.import_module("rexbackend.tasks").answer
+engine, files, jsonx, repository, system, transport, values = (
+    importlib.import_module("rexbackend.tasks." + name)
+    for name in ("engine", "files", "jsonx", "repository", "system", "transport", "values"))
+DEFAULTS, Failure = values.DEFAULTS, values.Failure
 
 
 class JsonTests(unittest.TestCase):

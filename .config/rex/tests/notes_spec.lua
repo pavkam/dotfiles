@@ -485,14 +485,13 @@ describe("Notes", function()
       local app = new_note()
       type_text(app, "New")
       local open = io.open
-      io.open = function(path, mode) -- luacheck: ignore
+      local source = stub(io, "open", function(path, mode)
         if path == "/dev/urandom" then return { read = function() return "short" end, close = function() end } end
         return open(path, mode)
-      end
-      local ok, text = pcall(function() app:handle("save") return pass(app) end)
-      io.open = open -- luacheck: ignore
-      assert(ok, text)
-      has(text, "Cannot make an ID")
+      end)
+      finally(function() source:revert() end)
+      app:handle("save")
+      has(pass(app), "Cannot make an ID")
       assert.equal(0, count("edit"))
     end)
 

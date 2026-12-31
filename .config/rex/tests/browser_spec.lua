@@ -664,13 +664,10 @@ describe("Browser", function()
 
     it("names a problem on this side instead of a silent host", function()
       at_ssh("one")
-      local build = require("dot.backend").blob
-      require("dot.backend").blob = function() -- luacheck: ignore
-        return nil, "Cannot build the Rex backend: no space left"
-      end
-      local ok, text = pcall(function() return pass(started({ work_block = "work" })) end)
-      require("dot.backend").blob = build -- luacheck: ignore
-      assert(ok, text)
+      local broken = stub(require("dot.backend"), "blob",
+        function() return nil, "Cannot build the Rex backend: no space left" end)
+      finally(function() broken:revert() end)
+      local text = pass(started({ work_block = "work" }))
       has(text, "Can't read listeners · Cannot build the Rex backend: no space left")
     end)
 
