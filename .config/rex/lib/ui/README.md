@@ -614,8 +614,17 @@ errors on the terminal through `ui.sys.report`. So `run` must check
 
 `app:confirm(question, nil, { verb = …, run = function(work) … end })` does its
 work in the dialog of the question. Returning nil and a reason shows the reason
-there, and the question cannot be accepted again. Without `run` it closes first and calls the
-function given.
+there, and the question cannot be accepted again. Without `run` it closes first
+and calls the function given.
+
+When a question depends on something that can change, pass `check(exec)` to
+`app:confirm`, `ui.item_prompt` or `ui.transfer_dialog`. The dialog opens at once
+with "Checking…", and its action stays disabled until the check returns. For
+`app:confirm` it returns the lines that replace `detail`, for the others `true`.
+After nil and a reason the reason is shown and the action stays disabled. Keep
+what the check found and let `run` refuse anything else. An item of
+`ui.item_prompt` or `ui.transfer_dialog` can have `note()`, which returns text and
+a style for its right end.
 
 The operation and Tasks share `ui.activity_feed{ heading = fn, render = fn }`.
 `heading(self, width)` returns the options of `ui.heading` or a node, and

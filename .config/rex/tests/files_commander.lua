@@ -63,6 +63,19 @@ local function fixture(opts)
     for i, item in ipairs(items) do listing[i] = snapshot(item) end
     return listing, nil, key == "/alias" and { path = src } or nil
   end
+  function fs.identify(locs)
+    local found = {}
+    for i, loc in ipairs(locs) do
+      found[i] = { missing = true }
+      for _, item in ipairs(dirs[format{ host = loc.host, path = loc.path:match("^(.+)/") or "/" }] or {}) do
+        if item.path == loc.path then
+          found[i] = snapshot(item)
+          found[i].identity = "identity of " .. loc.path
+        end
+      end
+    end
+    return found
+  end
   function fs.search(loc, query, hidden)
     ctx.search = { format(loc), query, hidden }
     return { dirs["/src/sub"][1] }

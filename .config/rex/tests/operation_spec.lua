@@ -17,6 +17,8 @@ describe("an operation", function()
         ran[#ran + 1] = argv[1]
         return { ok = true, code = 0, stdout = "", stderr = "" }
       end
+      -- Only a look is ever stopped, never a step of an operation.
+      function job:kill() self.done = argv[1] == "look" or error("Killed " .. argv[1]) end
       jobs[#jobs + 1] = job
       return job
     end } }
@@ -283,6 +285,86 @@ describe("an operation", function()
       step()
       step()
       assert.truthy(draw(30, 6):find("Permission denied", 1, true))
+    end)
+
+    describe("that looks first", function()
+      local answered
+      local function check(exec)
+        exec({ "look" })
+        if type(answered) == "function" then return answered() end
+        return answered, "Gone"
+      end
+      local function confirm(ran_with)
+        app:confirm("Delete?", nil, { verb = "Delete", detail = { "old size" }, check = check,
+          run = function() ran_with[1] = true return "Deleted" end })
+      end
+
+      it("starts nothing before the answer, which replaces the detail", function()
+        local started = {}
+        confirm(started)
+        assert.truthy(draw():find("Checking…", 1, true))
+        app:handle("accelerator", "d")
+        assert.is_nil(started[1])
+        answered = { "new size" }
+        step()
+        assert.truthy(draw():find("new size", 1, true))
+        assert.falsy(draw():find("old size", 1, true))
+        assert.falsy(draw():find("Checking…", 1, true))
+        app:handle("accelerator", "d")
+        assert.is_true(started[1])
+      end)
+
+      it("shows the reason and never starts after a refusal or an error", function()
+        for _, case in ipairs({ { nil, "Gone" }, { function() error("Broken look", 0) end, "Broken look" } }) do
+          local started = {}
+          answered = case[1]
+          confirm(started)
+          draw()
+          step()
+          assert.truthy(draw():find(case[2], 1, true))
+          assert.truthy(draw(30, 6):find(case[2], 1, true))
+          app:handle("accelerator", "d")
+          assert.is_nil(started[1])
+          app:handle("quit")
+        end
+      end)
+
+      it("drops an answer that comes after the dialog has closed", function()
+        confirm({})
+        draw()
+        app:handle("quit")
+        assert.equal(0, #app.pages)
+        jobs[#jobs].done = true
+        pass()
+        assert.equal(0, #app.pages)
+      end)
+
+      it("holds the button of a batch and shows what it found beside each item", function()
+        local note, started
+        ui.transfer_dialog(app, { title = "Move files", verb = "&Move", source = "/a", value = "/b", icons = false,
+          items = { { name = "one", note = function() return note, "warning" end } }, check = check,
+          run = function() started = true return "Moved" end })
+        assert.truthy(draw(90):find("Checking…", 1, true))
+        app:handle("open")
+        assert.is_nil(started)
+        note, answered = "Changed", true
+        step()
+        assert.truthy(draw(90):find("one +Changed"))
+        app:handle("open")
+        assert.is_true(started)
+      end)
+
+      it("keeps the button of a batch disabled after a refusal", function()
+        local started
+        ui.transfer_dialog(app, { title = "Move files", verb = "&Move", source = "/a", value = "/b", icons = false,
+          items = { { name = "one" } }, check = check, run = function() started = true return "Moved" end })
+        answered = nil
+        step()
+        assert.truthy(draw(90):find("Gone", 1, true))
+        app:handle("open")
+        app:handle("accelerator", "m")
+        assert.is_nil(started)
+      end)
     end)
 
     it("closes first and calls accepted without run, as before", function()

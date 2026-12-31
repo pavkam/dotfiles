@@ -853,9 +853,10 @@ function M.new(ui, fs, ops, opts)
     end, here, enter_path and "E&nter path" or nil)
   end
 
-  local function refresh_after_write(jobs, method, exec)
+  local function refresh_after_write(jobs, method, work)
     local errors = {}
-    local err = load(exec)
+    -- A viewer that is shutting down shows nothing more.
+    local err = not work.finishing and load(work.exec) or nil
     if err then errors[#errors + 1] = fs.format(panel.loc) .. " · " .. err end
     if not panes then return errors end
     local targets, list_error = panes.list()
@@ -943,17 +944,6 @@ function M.new(ui, fs, ops, opts)
     return true
   end
 
-  local function report(summary, errors)
-    if #errors == 0 then
-      app:notify(summary, "success")
-    else
-      app:push(ui.app{
-        body = ui.column{ ui.status{ left = {{summary, "warning"}} }, ui.rule(), ui.text_view{ text = errors } },
-        hints = { { "Esc", "Back", "muted", action = "quit" } },
-      })
-    end
-  end
-
   local function clear_marks(path, recursive)
     panel.marks[path] = nil
     if recursive then
@@ -964,55 +954,113 @@ function M.new(ui, fs, ops, opts)
     end
   end
 
+  local kinds = { file = "a file", directory = "a folder", link = "a symbolic link" }
+  local steps = { move = "Moving", copy = "Copying", remove = "Deleting", replace = "Replacing", chmod = "Changing",
+    extract = "Extracting", mkdir = "Creating", touch = "Creating", symlink = "Creating" }
+  local results = { move = "moved", copy = "copied", remove = "deleted", replace = "replaced", chmod = "changed",
+    extract = "extracted", mkdir = "created", touch = "created", symlink = "created" }
+
+  -- Looks at the items that a write changes or removes, and binds the write to
+  -- what the question then shows. Something else at that path later is refused.
+  local function look_at(jobs, method)
+    local side = method == "replace" and "to" or "from"
+    return function(exec)
+      local locs, reason, usable = {}, nil, false
+      for i, job in ipairs(jobs) do locs[i] = job[side] end
+      local found, err = fs.identify(locs, exec)
+      if not found then return nil, err or "Could not check the items" end
+      for i, job in ipairs(jobs) do
+        local now, was = found[i], side == "from" and job.entry or nil
+        job.now, job.problem, job.changed, job.replaces = now, now.problem, nil, side == "to"
+        if now.missing then job.problem = side == "to" and "Nothing to replace there" or "No longer exists"
+        elseif not job.problem and side == "to" and now.kind ~= "file" and now.kind ~= "link" then
+          job.problem = "Not a regular file or symbolic link"
+        elseif not job.problem and was and was.kind ~= now.kind then
+          job.problem = "Is now " .. (kinds[now.kind] or "a special file")
+        end
+        if job.problem then
+          reason = reason or job[side].path:match("[^/]+$") .. " · " .. job.problem
+        else
+          usable, job[side].identity = true, now.identity
+          job.changed = was and (was.mode ~= now.mode
+            or now.kind ~= "directory" and (was.size ~= now.size or was.mtime ~= now.mtime)) or nil
+        end
+      end
+      if not usable then return nil, reason end
+      return true
+    end
+  end
+
+  -- What the look found: a problem, or size and time as they are now.
+  local function present(job)
+    if job.problem then return job.problem, "warning" end
+    if not job.now then return nil end
+    local text = (ui.timestamp(job.now.mtime, { days = true, width = 10 }))
+    if job.now.kind == "file" then text = ui.file_size(job.now.size) .. " · " .. text end
+    if job.changed then return "Changed · " .. text, "warning" end
+    if job.replaces then return "Replaces " .. text, "muted" end
+    return text, "muted"
+  end
+
   -- Snapshot the exact source and destination of every item in the question.
   -- Only successful items lose their marks, so a retry targets the remainder.
   local function confirm_jobs(title, method, jobs, select_after, transfer, progress)
     if transfer and not progress and not current_target(transfer.source, transfer.destination) then return end
+    local source = transfer and transfer.source.loc or at(panel.loc, panel.loc.path)
     local function execute(work)
       if transfer and not current_target(transfer.source, transfer.destination) then
         return "Destination unavailable or changed. Choose again.", { "Select the destination again." }
+      elseif not same(panel.loc, source) then
+        return nil, "Files shows another folder now. Close this and ask again."
       end
-      local errors, completed, first_failed = {}, 0, nil
-      local step = method == "move" and "Moving  " or "Copying  "
+      local errors, completed, unsure, first_failed = {}, 0, 0, nil
+      local function add(job, text)
+        errors[#errors + 1] = ui.display(fs.format(job.from)) .. " · " .. ui.display(text)
+      end
+      local step = steps[method] .. "  "
       for i, job in ipairs(jobs) do
+        if work.cancelled then break end
         local name = ui.display(job.from.path:match("[^/]+$"))
-        if work then
-          if work.cancelled then break end
-          work:step(step .. name, i - 1, #jobs)
-        end
-        local ok, err = ops[method](job.from, job.mode or job.to, work)
-        if work then
-          if not ok and err == "Cancelled" and work.cancelled then break end
-          work:step(step .. name, i, #jobs)
-          work:log(name, not ok)
-        end
+        work:step(step .. name, i - 1, #jobs)
+        local ok, err, state
+        if job.problem then err = job.problem
+        else ok, err, state = ops[method](job.from, job.mode or job.to, work) end
+        if not ok and err == "Cancelled" and work.cancelled then break end
+        work:step(step .. name, i, #jobs)
+        work:log(name, not ok)
         if ok then
           completed = completed + 1
+          -- Done, but something needs attention, such as a folder left behind.
+          if err then add(job, err) end
           if method ~= "symlink" then
             clear_marks(job.from.path, job.directory and method ~= "chmod")
           end
         else
           first_failed = first_failed or job.from.path
+          if state == "unsure" then unsure = unsure + 1 end
           if method == "copy" and err and err:find("already exists", 1, true) then
             err = err .. ". Use Copy As or Replace file in Ctrl+P Actions."
           end
-          errors[#errors + 1] = ui.display(fs.format(job.from)) .. " · " .. ui.display(err or "Operation failed")
+          add(job, err or "Operation failed")
         end
       end
       local summary = ("%s · %d of %d completed"):format(title, completed, #jobs)
-      if work and work.cancelled then
-        summary = "Cancelled · " .. completed .. " of " .. #jobs .. (method == "move" and " moved" or " copied")
+      if work.cancelled then
+        summary = "Cancelled · " .. completed .. " of " .. #jobs .. " " .. results[method]
       end
-      local refresh_errors = refresh_after_write(jobs, method, work and work.exec)
+      if unsure > 0 then summary = summary .. " · " .. unsure .. " not confirmed" end
+      local refresh_errors = refresh_after_write(jobs, method, work)
       if first_failed or select_after then panel.list:select_id(first_failed or select_after) end
       for _, err in ipairs(refresh_errors) do errors[#errors + 1] = "Refresh · " .. ui.display(err) end
-      if work then return summary, errors end
-      report(summary, errors)
+      return summary, errors
     end
     if progress then return execute(progress) end
-    if transfer and (method == "copy" or method == "move" or method == "replace" or method == "extract") then
-      transfer_ui.confirm(app, { title = title, source = transfer.source, destination = transfer.destination,
-        jobs = jobs, icons = opts.icons, members = method == "extract" and ops.members or nil }, execute)
+    local check = (method == "move" or method == "remove" or method == "replace" or method == "chmod")
+      and look_at(jobs, method) or nil
+    if transfer or method == "remove" then
+      transfer_ui.confirm(app, { title = title, source = transfer and transfer.source or { loc = source },
+        destination = transfer and transfer.destination, jobs = jobs, icons = opts.icons, check = check,
+        note = check and present, members = method == "extract" and ops.members or nil }, execute)
       return
     end
     local count = #jobs .. (#jobs == 1 and " item" or " items")
@@ -1020,23 +1068,30 @@ function M.new(ui, fs, ops, opts)
     if method == "chmod" then question[1] = "Set mode " .. jobs[1].mode .. " on " .. count .. "?" end
     if method == "symlink" then question[1] = "Create this symbolic link?" end
     local verbs = { chmod = "Apply", symlink = "Create" }
-    local confirm_opts = { verb = verbs[method] or title }
-    if method == "remove" then
-      transfer_ui.confirm(app, { title = title, source = { loc = panel.loc }, jobs = jobs, icons = opts.icons }, execute)
-      return
-    end
-    for _, job in ipairs(jobs) do
-      local line = ui.display(fs.format(job.from))
-      if method == "chmod" then line = job.previous .. " → " .. job.mode .. "  " .. line end
-      if method == "symlink" then
-        question[#question + 1] = "New link  " .. ui.display(fs.format(job.to))
-        line = "Target    " .. line
-      elseif job.to then
-        line = line .. "  →  " .. ui.display(fs.format(job.to))
+    local function detail()
+      local lines = {}
+      for _, job in ipairs(jobs) do
+        local line = ui.display(fs.format(job.from))
+        if method == "chmod" then
+          line = (job.now and job.now.mode or job.entry.mode) .. " → " .. job.mode .. "  " .. line
+        elseif method == "symlink" then
+          lines[#lines + 1] = "New link  " .. ui.display(fs.format(job.to))
+          line = "Target    " .. line
+        elseif job.to then
+          line = line .. "  →  " .. ui.display(fs.format(job.to))
+        end
+        lines[#lines + 1] = job.directory and "Directory · " .. line or line
+        local note, style = present(job)
+        if note then lines[#lines + 1] = { { "  " .. note, style } } end
       end
-      question[#question + 1] = job.directory and "Directory · " .. line or line
+      return lines
     end
-    app:confirm(question, execute, confirm_opts)
+    app:confirm(question, nil, { verb = verbs[method] or title, detail = detail(), run = execute,
+      check = check and function(exec)
+        local ok, reason = check(exec)
+        if not ok then return nil, reason end
+        return detail()
+      end })
   end
 
   local function marked_or_current()
@@ -1070,7 +1125,8 @@ function M.new(ui, fs, ops, opts)
     return selected
   end
 
-  local function batch(method, title, transfer, work, entries)
+  -- checked: the jobs of a prompt that has looked at the same entries.
+  local function batch(method, title, transfer, work, entries, checked)
     entries = entries or recursive_selection()
     if not entries then return nil, "Select an item first" end
     local function reject(message)
@@ -1078,7 +1134,7 @@ function M.new(ui, fs, ops, opts)
       return nil, message
     end
     local jobs, names = {}, {}
-    for _, e in ipairs(entries) do
+    for i, e in ipairs(entries) do
       if transfer then
         if same(parent(at(panel.loc, e.path)), transfer.destination.loc) then
           return reject("Source and destination are the same directory. Choose another path or use Copy As.")
@@ -1091,7 +1147,9 @@ function M.new(ui, fs, ops, opts)
         app:notify("Choose regular files or symbolic links to replace", "warning")
         return
       end
-      jobs[#jobs + 1] = { from = at(panel.loc, e.path), directory = e.kind == "directory",
+      local known = checked and checked[i] or {}
+      jobs[#jobs + 1] = { from = known.from or at(panel.loc, e.path), directory = e.kind == "directory", entry = e,
+        problem = known.problem,
         to = transfer and child(transfer.destination.loc, e.name) or nil }
     end
     return confirm_jobs(title, method, jobs, nil, transfer, work)
@@ -1102,9 +1160,10 @@ function M.new(ui, fs, ops, opts)
     if not entries then return end
     local source, jobs = transfer.source, {}
     for i, e in ipairs(entries) do
-      jobs[i] = { from = at(source.loc, e.path), directory = e.kind == "directory" }
+      jobs[i] = { from = at(source.loc, e.path), directory = e.kind == "directory", entry = e }
     end
-    transfer_ui.prompt(app, { move = method == "move", source = source, jobs = jobs,
+    transfer_ui.prompt(app, { move = method == "move", source = source, jobs = jobs, note = present,
+      check = method == "move" and look_at(jobs, method) or nil,
       complete = completion(source.loc, choices, true) },
       function(work, text)
         local loc, err = fs.parse(text, source.loc, work.exec)
@@ -1113,7 +1172,7 @@ function M.new(ui, fs, ops, opts)
         if work.cancelled then return title .. " cancelled" end
         if not listing then return nil, failure or "Cannot read directory" end
         transfer.destination.loc = resolved or loc
-        return batch(method, title, transfer, work, entries)
+        return batch(method, title, transfer, work, entries, jobs)
       end)
   end
 
@@ -1130,7 +1189,7 @@ function M.new(ui, fs, ops, opts)
     end, function(mode)
       local jobs = {}
       for i, e in ipairs(entries) do
-        jobs[i] = { from = at(panel.loc, e.path), directory = e.kind == "directory", mode = mode, previous = e.mode }
+        jobs[i] = { from = at(panel.loc, e.path), directory = e.kind == "directory", mode = mode, entry = e }
       end
       confirm_jobs("Permissions", "chmod", jobs)
     end, details, { placeholder = "0640" })
@@ -1141,15 +1200,15 @@ function M.new(ui, fs, ops, opts)
     if not entry then app:notify("Select a target for the link", "warning") return end
     local target = at(panel.loc, entry.path)
     local base, name = parent(target), entry.name .. ".link"
-    prompt("Create symlink", fs.format(child(base, name)), "New link path", function(text)
-      local link, err = fs.parse(text, base)
+    prompt("Create symlink", fs.format(child(base, name)), "New link path", function(exec, text)
+      local link, err = fs.parse(text, base, exec)
       if not link then return nil, err end
       if link.host ~= target.host then return nil, "Choose a link path on the target’s host" end
       if link.path == "/" or same(link, target) then return nil, "Choose a new name for the link" end
       return link
     end, function(link)
       confirm_jobs("Create symlink", "symlink", { { from = target, to = link } })
-    end, { { label = "Target", value = fs.format(target) } }, { base = base })
+    end, { { label = "Target", value = fs.format(target) } }, { base = base, read = true })
   end
 
   local function copy_as(transfer, choices)
@@ -1191,8 +1250,8 @@ function M.new(ui, fs, ops, opts)
       name = (#entries == 1 and first.name or panel.loc.path:match("[^/]+$") or "archive") .. ".tar.gz"
     end
     local base = transfer.destination.loc
-    local function validate(text)
-      local dest, err = fs.parse(text, base)
+    local function validate(exec, text)
+      local dest, err = fs.parse(text, base, exec)
       if not dest then return nil, err end
       if dest.path == "/" then return nil, "Enter a new destination name" end
       if not extracting and not dest.path:match("%.tar%.gz$") and not dest.path:match("%.tgz$") then
@@ -1211,18 +1270,24 @@ function M.new(ui, fs, ops, opts)
         jobs[i] = { from = src, to = dest, directory = entries[i].kind == "directory" }
       end
       transfer_ui.confirm(app, { title = "Archive", source = transfer.source, destination = transfer.destination,
-        jobs = jobs, icons = opts.icons }, function()
-        if not current_target(transfer.source, transfer.destination) then return end
-        local ok, err = ops.archive(sources, dest)
+        jobs = jobs, icons = opts.icons }, function(work)
+        if not current_target(transfer.source, transfer.destination) then
+          return nil, "The source or the destination changed. Close this and ask again."
+        end
+        work:step("Packing  " .. ui.display(dest.path:match("[^/]+$")), 0, 1)
+        local ok, err, state = ops.archive(sources, dest, work)
+        work:step("Packing  " .. ui.display(dest.path:match("[^/]+$")), 1, 1)
         if ok then
           for _, e in ipairs(entries) do clear_marks(e.path, e.kind == "directory") end
         end
-        local errors = refresh_after_write({ { to = dest } }, "archive")
-        if not ok then table.insert(errors, 1, ui.display(err or "Could not create archive")) end
-        report(ok and "Created " .. fs.format(dest) or "Create archive failed", errors)
+        local errors = refresh_after_write({ { to = dest } }, "archive", work)
+        if err and not (err == "Cancelled" and work.cancelled) then table.insert(errors, 1, ui.display(err)) end
+        if ok then return "Created " .. ui.display(fs.format(dest)), errors end
+        if #errors == 0 then return "Cancelled · No archive created", errors end
+        return state == "unsure" and "Create archive · not confirmed" or "Create archive failed", errors
       end)
     end, extracting and "Enter a new directory for the extracted files." or "Enter a new .tar.gz or .tgz archive path.",
-      { base = base, directories = extracting })
+      { base = base, directories = extracting, read = true })
   end
 
   local function name_prompt(method, title, entry)
@@ -1237,7 +1302,7 @@ function M.new(ui, fs, ops, opts)
       return child(base, name)
     end
     prompt(title, entry and entry.name or "", "Name", validate, function(dest)
-      local job = entry and { from = at(panel.loc, entry.path), to = dest } or { from = dest }
+      local job = entry and { from = at(panel.loc, entry.path), to = dest, entry = entry } or { from = dest }
       confirm_jobs(title, method, { job }, dest.path)
     end, { { label = "In", value = fs.format(base) }, entry and { label = "Current item", value = entry.name } or nil })
   end

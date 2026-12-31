@@ -341,7 +341,7 @@ describe("Files manager reads", function()
       owner:push(ui.app{ body = ui.label{ text = "Delete?" }, on_key = function(_, key)
         if key ~= "open" then return false end
         owner:pop()
-        execute()
+        execute{ exec = rex.exec, step = function() end, log = function() end }
         return true
       end })
     end

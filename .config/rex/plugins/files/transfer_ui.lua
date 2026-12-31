@@ -183,7 +183,8 @@ function M.new(ui, fs, icons)
     local root = copy_root(spec.source.loc, spec.jobs)
     local items = {}
     for i, job in ipairs(spec.jobs) do
-      items[i] = { id = i, job = job, name = relative(job.from, root), directory = job.directory }
+      items[i] = { id = i, job = job, name = relative(job.from, root), directory = job.directory,
+        note = spec.note and function() return spec.note(job) end }
     end
     local src = fs.format(root)
     local home = not root.host and os.getenv("HOME")
@@ -202,11 +203,13 @@ function M.new(ui, fs, icons)
       source = src, source_detail = from, items = items, inspect = spec.inspect, icons = icons,
       detail = to, read_only = spec.destination ~= nil,
       value = spec.destination and fs.format(spec.destination.loc) or spec.value,
-      complete = spec.complete, run = run,
+      complete = spec.complete, run = run, check = spec.check,
     })
   end
 
-  function transfer.confirm(app, spec, accept)
+  -- run(work) does the job in the dialog. spec.check(exec) looks at the items
+  -- first, spec.note(job) returns what it found and its style.
+  function transfer.confirm(app, spec, run)
     local title, jobs = spec.title, spec.jobs
     local themed_icons = spec.icons
     if themed_icons == nil then themed_icons = icons end
@@ -235,24 +238,31 @@ function M.new(ui, fs, icons)
     local function inspect(loc, directory)
       local view
       if directory then
-        local entries, err = fs.list(loc)
         view = ui.list{
-          items = entries or {}, empty = err or "Empty folder",
+          items = {}, empty = "Reading…",
           format = function(e) return ui.display(e.name) .. (e.kind == "directory" and "/" or "") end,
           on_open = function(_, e) inspect({ host = loc.host, path = e.path }, e.kind == "directory") end,
         }
       else
         view = ui.rich_text{ paragraphs = { fs.format(loc) } }
       end
-      app:push(ui.app{
-        body = ui.column{ ui.section{ title = directory and "Folder contents" or "Delete path" },
+      local page = ui.app{
+        host = app.host, body = ui.column{ ui.section{ title = directory and "Folder contents" or "Delete path" },
           ui.label{ text = fs.format(loc), style = "muted", hidden = not directory }, view },
         focus = view, selection_value = function()
           local entry = directory and view:current()
           return fs.format(entry and { host = loc.host, path = entry.path } or loc)
         end,
         hints = directory and { { "↵", "Inspect", action = "open" }, ui.close_hint } or { ui.close_hint },
-      })
+      }
+      app:push(page)
+      if directory then
+        page:effect("contents", function(exec)
+          local entries, err = fs.list(loc, exec)
+          view.empty = err and ui.readable_error(err) or "Empty folder"
+          view:set_items(entries or {})
+        end)
+      end
     end
     local function exact_paths(_, item)
       if removing then return inspect(item.job.from, item.job.directory) end
@@ -272,7 +282,7 @@ function M.new(ui, fs, icons)
 
     if title == "Copy" or title == "Move" then
       return transfer.prompt(app, { move = title == "Move", source = spec.source, destination = spec.destination,
-        jobs = jobs, inspect = exact_paths }, accept)
+        jobs = jobs, inspect = exact_paths, check = spec.check, note = spec.note }, run)
     end
 
     local rows, recursive = {}, false
@@ -294,7 +304,12 @@ function M.new(ui, fs, icons)
       render = function(item, w, selected)
         local parts = {}
         if themed_icons then parts[#parts + 1] = {item.file_style.icon .. " ", item.file_style.color} end
-        parts[#parts + 1] = {ui.fit_tail(item.name, w - ui.measure(parts)), selected and "selected" or "text"}
+        local note, style
+        if spec.note and not item.renamed then note, style = spec.note(item.job) end
+        local name
+        name, note = ui.name_and_note(item.name, note, w - ui.measure(parts))
+        parts[#parts + 1] = {name, selected and "selected" or "text"}
+        if note ~= "" then parts[#parts + 1] = {note, style or "muted"} end
         if split_name(item, w) then
           return {parts, {{"→ ", "muted"}, {ui.fit_tail(item.renamed, w - 2), "accent"}}}
         elseif item.renamed then
@@ -306,21 +321,30 @@ function M.new(ui, fs, icons)
     }
 
     local function show_members()
-      local text, err = spec.members(jobs[1].from)
-      local lines = {}
-      for line in (text or ""):gmatch("[^\r\n]+") do lines[#lines + 1] = ui.display(line) end
-      local reader = ui.rich_text{ paragraphs = #lines > 0 and lines or { err or "Empty archive" } }
-      app:push(ui.app{ body = ui.column{ ui.section{ title = "Archive members" }, reader },
-        focus = reader, hints = { ui.close_hint }, shortcuts = ui.reader_shortcuts{ title = "Archive members" } })
+      local reader = ui.rich_text{ paragraphs = { "Reading…" } }
+      local page = ui.app{ host = app.host, body = ui.column{ ui.section{ title = "Archive members" }, reader },
+        focus = reader, hints = { ui.close_hint }, shortcuts = ui.reader_shortcuts{ title = "Archive members" } }
+      app:push(page)
+      page:effect("members", function(exec)
+        local text, err = spec.members(jobs[1].from, exec)
+        local lines = {}
+        for line in (text or ""):gmatch("[^\r\n]+") do lines[#lines + 1] = ui.display(line) end
+        reader:set_content(#lines > 0 and lines or { err and ui.readable_error(err) or "Empty archive" })
+      end)
     end
+    local work = ui.operation{ once = true }
+    local page
+    -- What to say while the items are looked at, and why nothing can be done.
+    local checking = spec.check and { "Checking…", "muted" }
     local cancel = ui.button{ label = "&Cancel", width = 10, on_press = function() app:pop() end }
-    local commit = ui.button{ label = "&" .. title, width = ui.width(title) + 4,
-      style = danger and "danger" or "success", disabled = danger or #jobs == 0,
-      on_press = function() app:pop() accept() end }
+    local commit
+    commit = ui.button{ label = "&" .. title, width = ui.width(title) + 4,
+      style = danger and "danger" or "success", disabled = danger or #jobs == 0 or checking ~= nil,
+      on_press = function() work:start(app, page, cancel, commit, nil, run) end }
     local heading = ui.section{ title = title .. " " .. #jobs .. (#jobs == 1 and " item" or " items")
       .. (removing and recursive and " including folder contents" or "") }
     local manifest = ui.section{ title = "Items" }
-    local warning = ui.label{ style = "warning", hidden = not danger }
+    local warning = ui.label{ style = "warning", height = 1 }
     local function overwrite_notice(w)
       local prefix = "Overwrite " .. #jobs .. " · "
       local room = w - ui.width(prefix) - 3
@@ -329,33 +353,45 @@ function M.new(ui, fs, icons)
       local left = math.min(ui.width(source), math.max(math.floor(room / 2), room - ui.width(destination)))
       return prefix .. ui.fit_head(source, left) .. " → " .. ui.fit_tail(destination, room - left)
     end
-    return app:push(ui.app{
-      body = ui.column{ heading, peers, warning, manifest, items, ui.row{ height = 1, gap = 1, cancel, commit } },
+    page = ui.app{
+      host = app.host,
+      body = ui.column{ heading, peers, warning, manifest, items, work, ui.row{ height = 1, gap = 1, cancel, commit } },
       focus = cancel, keys = spec.members and { F3 = "members" } or nil,
-      hints = function(page)
+      hints = function(view)
+        if not work.hidden then return {} end
         if spec.members then return { { "F3", "Members", action = "members" }, { "Esc", "Cancel", action = "quit" } } end
-        if page.height >= 10 then return { { "Esc", "Cancel", "muted", action = "quit" } } end
+        if view.height >= 10 then return { { "Esc", "Cancel", "muted", action = "quit" } } end
       end,
-      on_layout = function(page, w, h)
-        if removing then
+      on_layout = function(_, w, h)
+        local running = not work.hidden
+        warning.hidden = running or not danger and not checking
+        warning.style = checking and checking[2] or "warning"
+        if checking then
+          warning.text = ui.fit_head(checking[1], w)
+        elseif removing then
           local prefix = "Permanent · " .. #jobs .. " · "
           warning.text = prefix .. ui.fit_tail(host_name(spec.source.loc), w - ui.width(prefix))
         elseif replace then
           warning.text = h >= 6 and w >= 35 and "Overwrites existing files or links." or overwrite_notice(w)
         end
-        if danger then
-          -- Never leave an invisible destructive accelerator armed after a resize.
-          commit.disabled = #jobs == 0 or h < 3 or w < cancel.width + commit.width + 1
-          if commit.disabled and page.focus == commit then page.focus = cancel end
-        end
+        -- Never leave an invisible destructive accelerator armed after a resize.
+        commit.disabled = running or checking ~= nil or #jobs == 0
+          or danger and (h < 3 or w < cancel.width + commit.width + 1)
+        if commit.disabled and page.focus == commit then page.focus = cancel end
         if layout_peers then layout_peers(w, h - (warning.hidden and 0 or 1)) end
         heading.hidden, peers.hidden = h < (danger and 6 or 5), h < (danger and 5 or 4)
-        manifest.hidden, items.hidden = h < 7, h < (danger and 3 or 2)
+        manifest.hidden, items.hidden = running or h < 7, h < (danger and 3 or 2)
+        -- One item stays in view beside the progress, or the reason of a failure.
+        work.height = running and math.max(1, math.min(work:rows(), h - 1)) or 0
+        if running then
+          heading.hidden, peers.hidden = h < work.height + 4, h < work.height + 7
+          items.hidden = h < work.height + 2
+        end
         local hint = page.focus == items and (removing and "Enter to inspect" or "Enter for paths") or "↑↓ to review"
         manifest.detail = #jobs > 1 and items:counter() .. " · " .. hint or hint
         -- Let the column collapse heading gaps before clipping the list.
         local fixed = 1 + (heading.hidden and 0 or heading.compact_height) + (peers.hidden and 0 or peers.height)
-          + (warning.hidden and 0 or 1) + (manifest.hidden and 0 or manifest.compact_height)
+          + (warning.hidden and 0 or 1) + (manifest.hidden and 0 or manifest.compact_height) + work.height
         local available = math.max(1, math.min(10, h - fixed))
         local count = 0
         for _, item in ipairs(rows) do
@@ -364,7 +400,8 @@ function M.new(ui, fs, icons)
         end
         items.height = math.max(1, math.min(count, available))
       end,
-      on_key = function(page, key)
+      on_key = function(_, key)
+        if not work.hidden then return work:handle(key) end
         if key == "members" and spec.members then show_members() return true end
         if key == "left" or key == "right" then
           page.focus = page.focus == cancel and not commit.disabled and commit or cancel
@@ -376,7 +413,14 @@ function M.new(ui, fs, icons)
           return items:handle(key)
         end
       end,
-    })
+    }
+    app:push(page)
+    if checking then
+      ui.check_first(page, spec.check, function(ok, reason)
+        checking = not ok and { reason, "warning" } or nil
+      end)
+    end
+    return page
   end
   return transfer
 end

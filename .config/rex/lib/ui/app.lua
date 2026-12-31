@@ -1751,6 +1751,9 @@ function app:confirm(question, accepted, opts)
   for _, line in ipairs(opts.detail or {}) do detail[#detail + 1] = line end
   local verb = dialog_verb(opts.verb)
   local cancel_button = ui.button { label = "&Cancel", width = 10, on_press = function() owner:pop() end }
+  -- opts.check(exec) looks first. The action stays disabled until it returns the
+  -- lines that replace the detail, or shows the reason it returns after nil.
+  local checking = opts.check and { "Checking…", "muted" }
   -- opts.run(progress) works in the dialog, which then shows progress and the result.
   local dialog
   local work = opts.run and ui.operation{ invalidates = opts.invalidates, once = true }
@@ -1795,7 +1798,7 @@ function app:confirm(question, accepted, opts)
     end,
     body = ui.column { copy, gap, work or ui.label{ hidden = true }, ui.dialog_buttons(cancel_button, verb_button) },
   }
-  return as_card(self, dialog, function(_, cw, h, _, min_h)
+  local card = as_card(self, dialog, function(_, cw, h, _, min_h)
     -- Drop the border before the buttons stop fitting side by side.
     local border = h >= (#detail > 0 and 7 or 5) and cw - 4 >= cancel_button.width + verb_button.width + 1
     local inset = border and 2 or 0
@@ -1820,6 +1823,9 @@ function app:confirm(question, accepted, opts)
         for _, part in ipairs(parts) do body[#body + 1] = { { part, "muted" } } end
       end
     end
+    if checking then
+      for _, part in ipairs(ui.wrap_words(checking[1], iw)) do body[#body + 1] = { { part, checking[2] } } end
+    end
     if not border and #body > 0 then rows[#rows + 1] = {} end
     for _, row in ipairs(body) do rows[#rows + 1] = row end
     gap.hidden = #rows == 0 or h < (#body > 0 and 5 or 3)
@@ -1832,8 +1838,14 @@ function app:confirm(question, accepted, opts)
     end
     copy.rows, copy.height = rows, math.max(1, math.min(math.max(#rows, min_h - inset - actions), h - inset - actions))
     copy.offset = math.max(0, math.min(copy.offset or 0, #rows - copy.height))
-    verb_button.disabled = running or h < 2 or iw < cancel_button.width + verb_button.width + 1
+    verb_button.disabled = running or checking ~= nil or h < 2 or iw < cancel_button.width + verb_button.width + 1
     if verb_button.disabled then dialog.focus = cancel_button end
     return cw, copy.height + actions, border
   end, opts, 60)
+  if checking then
+    ui.check_first(dialog, opts.check, function(checked, reason)
+      if checked then detail, checking = checked, nil else checking = { reason, "warning" } end
+    end)
+  end
+  return card
 end

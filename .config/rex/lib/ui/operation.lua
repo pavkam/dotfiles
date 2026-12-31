@@ -160,6 +160,7 @@ function ui.operation(opts)
   function work:finish()
     if not self.thread then return end
     self:cancel()
+    self.finishing = true
     local ok, summary, errors
     repeat ok, summary, errors = coroutine.resume(self.thread) until coroutine.status(self.thread) == "dead"
     summary, errors = settle(ok, summary, errors)
@@ -225,8 +226,31 @@ function ui.operation(opts)
   return work
 end
 
+-- A name with a note at the right end of w cells. The note gives way first.
+-- Returns both, the note with the space before it.
+function ui.name_and_note(name, note, w)
+  local kept = math.min(ui.width(name), math.max(8, math.floor(w / 2)))
+  local room = w - kept - 2
+  if not note or room < 4 then return ui.fit_tail(name, w), "" end
+  note = ui.fit_head(note, room)
+  name = ui.fit_tail(name, w - ui.width(note) - 2)
+  return name, (" "):rep(w - ui.width(name) - ui.width(note)) .. note
+end
+
+-- The look at the present state that a question makes before its action can be
+-- used. done(result) or done(nil, reason) follows, also after an error.
+function ui.check_first(page, check, done)
+  page:effect("check", function(exec)
+    local result, reason = check(exec)
+    if not result then return done(nil, ui.readable_error(reason or "Could not check this")) end
+    done(result)
+  end, { on_error = function(err) done(nil, ui.readable_error(tostring(err))) end })
+end
+
 -- The same items stay in view from selection through completion. The source
 -- list follows the running item while the field's matches give way to progress.
+-- opts.check(exec) looks at the items first. The action stays disabled until it
+-- returns true, or shows the reason it returns after nil.
 function ui.item_prompt(owner, opts)
   local work = ui.operation{ track_items = true, invalidates = opts.invalidates }
   local count = #opts.items
@@ -240,7 +264,7 @@ function ui.item_prompt(owner, opts)
     end)
   end
   local verb = ui.caption(opts.verb)
-  primary = ui.button{ label = opts.verb, width = ui.width(verb) + 4, disabled = count == 0,
+  primary = ui.button{ label = opts.verb, width = ui.width(verb) + 4, disabled = count == 0 or opts.check ~= nil,
     primary = function() return page.focus == form.input or page.focus == primary end, on_press = submit }
   form = ui.form_field{ label = opts.label, detail = opts.detail, value = opts.value,
     placeholder = opts.placeholder, complete = opts.complete, on_submit = submit }
@@ -248,7 +272,8 @@ function ui.item_prompt(owner, opts)
   if opts.value and not opts.read_only then form.input:handle("select_all") end
 
   local detail = count .. (count == 1 and " item" or " items")
-  local heading = ui.status{ left = { { opts.title, "title" } }, right = { { detail, "muted" } } }
+  local function caption() return opts.check and "Checking…" or detail end
+  local heading = ui.status{ left = { { opts.title, "title" } }, right = { { caption(), "muted" } } }
   local from = ui.status{ left = { { opts.source_label, "muted" } }, right = opts.source_detail }
   local source = ui.label{ text = opts.source, tail = true, style = "title" }
   local items = ui.list{
@@ -261,9 +286,13 @@ function ui.item_prompt(owner, opts)
         mark, style = result.failed and "×" or "✓", result.failed and "danger" or "success"
       elseif active then mark, style = "›", "accent" end
       local prefix = mark ~= "" and mark .. " " or ""
-      local name = ui.fit_tail(item.label, w - ui.width(prefix))
+      local note, note_style
+      if item.note then note, note_style = item.note() end
+      local name
+      name, note = ui.name_and_note(item.label, note, w - ui.width(prefix))
       local color = active and "title" or (not result and item.style) or "text"
-      return ui.label{ spans = { { prefix, style }, { name, color } },
+      return ui.label{ spans = { { prefix, style }, { name, color },
+          { note, note_style or "muted" } },
         background = selected and focus and "selection" or nil,
         glow = result and ui.motion_enabled() and os.clock() - result.at or nil }
     end,
@@ -300,7 +329,7 @@ function ui.item_prompt(owner, opts)
   local buttons = ui.dialog_buttons(cancel, primary)
   local body = ui.column{ heading, split, below, buttons }
   page = ui.app{
-    host = owner.host, body = body, card_title = opts.title, card_detail = detail,
+    host = owner.host, body = body, card_title = opts.title, card_detail = caption(),
     focus = opts.read_only and cancel or form.input,
     close_hint = false, bracketed_paste = true,
     on_layout = function(_, w, h)
@@ -341,7 +370,7 @@ function ui.item_prompt(owner, opts)
       end
     end,
   }
-  return owner:card(page, function(_, w, h)
+  local card = owner:card(page, function(_, w, h)
     local width = opts.max_width and w or math.min(w, math.max(64, opts.min_width or 0))
     local border = h >= 10 and width >= math.max(24, cancel.width + primary.width + 5)
     page.bordered = border
@@ -357,6 +386,14 @@ function ui.item_prompt(owner, opts)
     local rows = wide and math.max(base, fields + work:rows()) or base + matches + work:rows()
     return width, math.min(h - (border and 2 or 0), rows + (border and 2 or 3)), border, rows - base
   end, opts)
+  if opts.check then
+    ui.check_first(page, opts.check, function(ok, reason)
+      opts.check, primary.disabled = nil, count == 0 or not ok
+      page.card_detail, heading.right = detail, { { detail, "muted" } }
+      if not ok then page:notify(reason, "warning") end
+    end)
+  end
+  return card
 end
 
 -- File transfers have one layout for editable paths, locked pane targets and
@@ -367,7 +404,7 @@ function ui.transfer_dialog(owner, opts)
     local style = ui.file_style{ name = entry.name, file = not entry.directory }
     items[i] = { id = i, label = entry.name .. (entry.directory and "/" or ""), data = entry,
       icon = opts.icons ~= false and style.icon or nil, icon_style = style.color,
-      style = #opts.items > 1 and "warning" or entry.directory and "accent" or "text" }
+      style = #opts.items > 1 and "warning" or entry.directory and "accent" or "text", note = entry.note }
   end
   return ui.item_prompt(owner, {
     title = opts.title, verb = opts.verb, items = items, source = opts.source,
@@ -375,7 +412,7 @@ function ui.transfer_dialog(owner, opts)
     source_detail = opts.source_detail, label = "Destination", detail = opts.detail,
     value = opts.value, read_only = opts.read_only, placeholder = "Path or ssh://host/path",
     inspect = opts.inspect and function(list, item) opts.inspect(list, item.data, item.id) end,
-    complete = opts.complete, run = opts.run, invalidates = opts.invalidates,
+    complete = opts.complete, run = opts.run, check = opts.check, invalidates = opts.invalidates,
     min_width = opts.min_width or 50, min_height = opts.min_height or 30,
     max_width = opts.max_width or 100, max_height = opts.max_height or 70,
   })
