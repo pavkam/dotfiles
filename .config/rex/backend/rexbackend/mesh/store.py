@@ -198,13 +198,15 @@ class Store:
 
     def unnoticed(self):
         return [r[0] for r in self.db.execute("""SELECT DISTINCT agent FROM inbox
-                    WHERE kind='message' AND ack=0 AND noticed IS NULL""")]
+                    WHERE kind='message' AND ack=0 AND noticed IS NULL
+                    AND agent IN (SELECT id FROM agents WHERE owner LIKE 'openclaw/%')""")]
 
     def overdue(self, after, again):
         """The agents with mail that is this many seconds old and unacknowledged, and when they were told about it
         already, that many seconds after."""
         now = time.time()
         return [row[0] for row in self.db.execute("""SELECT DISTINCT agent FROM inbox WHERE kind='message' AND ack=0
+                                                     AND agent NOT IN (SELECT id FROM agents WHERE owner LIKE 'openclaw/%')
                                                      AND created<=? AND (noticed IS NULL OR noticed<=?)""",
                                                   (now - after, now - again))]
 

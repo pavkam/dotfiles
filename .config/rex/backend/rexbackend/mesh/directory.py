@@ -723,9 +723,7 @@ class Directory:
         """The agents to ring for now."""
         now = time.monotonic()
         self.quiet = {ident: until for ident, until in self.quiet.items() if until > now}
-        return [ident for ident in self.store.overdue(BELL_AFTER, BELL_AGAIN)
-                if ident not in self.quiet and ident not in self.openclaw.ids
-                and (member := self.registered(ident)) is not None and not standing(member)]
+        return [ident for ident in self.store.overdue(BELL_AFTER, BELL_AGAIN) if ident not in self.quiet]
 
     async def deliver(self):
         while not self.stopping.is_set():
