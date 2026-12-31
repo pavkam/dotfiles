@@ -6,6 +6,7 @@ local commander = assert(loadfile(root .. "/plugins/files/commander.lua"))()
 
 describe("Files manager reads", function()
   local app, panel, jobs, dirs, notices, changed, writes, watch, old_rex, ops, transfer, blocking, later
+  local searches, opened
 
   local function entry(path, kind)
     return { path = path, name = path:match("[^/]+$"), kind = kind or "file", is_dir = kind == "directory",
@@ -50,6 +51,7 @@ describe("Files manager reads", function()
     old_rex = rawget(_G, "rex")
     ui.set_motion(false)
     jobs, notices, changed, writes, later = {}, {}, nil, 0, 0
+    searches, opened = {}, {}
     dirs = {
       ["/a"] = { entry("/a/b", "directory"), entry("/a/one") },
       ["/a/b"] = { entry("/a/b/two") },
@@ -78,6 +80,9 @@ describe("Files manager reads", function()
         for i, e in ipairs(rows) do copy[i] = entry(e.path, e.kind) end
         return copy, nil, loc
       end,
+      search_async = function(_, loc, query, _, done)
+        searches[#searches + 1] = { loc = loc, query = query, done = done }
+      end,
     }
     transfer, blocking = {}, false
     ops = setmetatable({}, { __index = function() return function() writes = writes + 1 return true end end })
@@ -85,7 +90,7 @@ describe("Files manager reads", function()
       poll = function() local out = changed changed = nil return out end }
     app, panel = commander.new(ui, fs, ops, { start = { path = "/a" }, icons = false, watch = watch,
       preferences = ui.preferences("files", false), transfer_ui = transfer, host = host,
-      open = function() return true end })
+      open = function(_, loc) opened[#opened + 1] = loc return true end })
     local notify = app.notify
     function app:notify(text, ...)
       if text then notices[#notices + 1] = tostring(text) end
@@ -93,6 +98,65 @@ describe("Files manager reads", function()
     end
   end)
   after_each(function() _G.rex = old_rex end)
+
+  describe("an open search", function()
+    local function find(text)
+      app:handle("text", "/")
+      app:handle("insert", text)
+      app:poll_source(assert(app.source.due))
+      return searches[#searches]
+    end
+
+    for name, place in pairs({ host = { host = "box", path = "/a" }, folder = { path = "/c" } }) do
+      it("ends when the " .. name .. " changes", function()
+        answer("/a")
+        local search = find("two")
+        search.done({ entry("/a/b/two") })
+        assert.equal("/a/b/two", app:selected_value())
+        panel.visit(place)
+        -- The folder that is left stays on screen until the next one answers.
+        assert.equal("/a/b/two", app:selected_value())
+        answer(place.path)
+        assert.is_nil(app.source)
+        assert.falsy(draw():find("b/two", 1, true))
+        app:handle("open")
+        app:handle("preview")
+        for _, loc in ipairs(opened) do assert.not_equal("/a/b/two", loc.path) end
+      end)
+
+      it("takes no answer that was on its way when the " .. name .. " changed", function()
+        answer("/a")
+        local search = find("two")
+        panel.visit(place)
+        answer(place.path)
+        assert.is_false(search.done({ entry("/a/b/two") }))
+        find("two")
+        assert.is_false(search.done({ entry("/a/b/two") }))
+        assert.is_nil(app:selected_value())
+      end)
+    end
+
+    it("stays while the same folder is read again", function()
+      answer("/a")
+      find("two").done({ entry("/a/b/two") })
+      panel.visit({ path = "/a" })
+      answer("/a")
+      assert.equal("/a/b/two", app:selected_value())
+      app:handle("open")
+      assert.same({ { path = "/a/b/two" } }, opened)
+    end)
+
+    it("gives no result of another place, whatever has changed it", function()
+      answer("/a")
+      find("two").done({ entry("/a/b/two") })
+      panel.loc = { host = "box", path = "/a" }
+      assert.is_nil(app:selected_value())
+      app:handle("preview")
+      app:handle("open")
+      assert.same({}, opened)
+      assert.truthy(draw():find("another folder now", 1, true))
+    end)
+  end)
 
   it("draws before the first folder has answered", function()
     assert.truthy(draw():find("Loading", 1, true))

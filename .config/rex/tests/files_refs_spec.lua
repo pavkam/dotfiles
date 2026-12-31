@@ -104,6 +104,81 @@ describe("Files Git lists", function()
   end)
   after_each(function() _G.rex, _G.ui = old_rex, old_ui end)
 
+  describe("an open search", function()
+    local function find(text)
+      app:handle("text", "/")
+      app:handle("insert", text)
+      app:poll_source(assert(app.source.due))
+      draw()
+    end
+    local function folder(path, name)
+      return ok({ status = "ok", path = path, entries = { { name = name } } })
+    end
+    -- A query that is asked again by itself, as after a while.
+    local function again(name)
+      ui.queries(app.host):invalidate{ "files", name }
+      poll()
+    end
+
+    it("ends when the folder on screen changes", function()
+      launch{}
+      answer("rex", folder("/r", "sub"))
+      app.focus:visit("/r/sub")
+      find("two")
+      poll()
+      assert.truthy(app.source)
+      app.needs_frame = nil
+      answer("rex", folder("/r/sub", "deep"))
+      -- The frame that takes the answer asks for the next one, which ends it.
+      -- Nothing can be done with a result that arrives in between.
+      assert.is_true(app.needs_frame)
+      local reads = open("python3")
+      reads[#reads].done = true
+      reads[#reads].result = ok({ items = { { id = "/r/two", path = "/r/two", name = "two", file = true } } })
+      poll()
+      assert.equal("/r/two", app.source:current().path)
+      assert.is_nil(app:selected_value())
+      app:handle("open")
+      assert.equal("Files shows another folder now", app.edit_notice)
+      draw()
+      assert.is_true(app.source == nil)
+      assert.truthy(draw():find("deep", 1, true))
+    end)
+
+    it("ends when the Git tabs belong to another repository", function()
+      open_tabs()
+      press("tab")
+      answer("log", commits(50, 1))
+      find("Commit")
+      again("repo")
+      answer("rev-parse", ok("/r\ntrue\n"))
+      answer("symbolic-ref", ok("main\n"))
+      assert.truthy(app.source, "The same repository keeps it")
+      again("repo")
+      answer("rev-parse", ok("/r/nested\ntrue\n"))
+      answer("symbolic-ref", ok("main\n"))
+      assert.is_true(app.source == nil)
+    end)
+
+    it("ends when the provider shows another project", function()
+      open_tabs()
+      local function project(path)
+        return ok({ provider = "GitHub", host = "github.com", path = path, remote = "origin" })
+      end
+      answer("detect", project("org/one"))
+      press("backtab")
+      assert.truthy(draw():find("GitHub", 1, true))
+      find("bug")
+      assert.truthy(app.source)
+      again("provider")
+      answer("detect", project("org/one"))
+      assert.truthy(app.source, "The same project keeps it")
+      again("provider")
+      answer("detect", project("org/two"))
+      assert.is_true(app.source == nil)
+    end)
+  end)
+
   it("keeps the selected commit when newer ones arrive", function()
     open_log()
     assert.truthy(draw():find("Loading", 1, true))

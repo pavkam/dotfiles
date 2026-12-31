@@ -413,6 +413,7 @@ local function show_provider(project)
     hosted.head = repo.head
     return
   end
+  if active == "hosted" and app then app:end_source() end
   if hosted then hosted:cancel() end
   hosted, pages.hosted = new_host(), nil
   if hosted and project then hosted.project, hosted.head = project, repo.head end
@@ -448,6 +449,8 @@ local function show_repo(found, result)
   end
   local had, same = repo ~= nil, found and repo and repo.host == ssh_host and repo.root == found.root
   if not same then
+    -- What a search in a Git tab found belongs to the repository that is left.
+    if active ~= "files" then app:end_source() end
     pages, badges = {}, {}
     if hosted then hosted:cancel() end
     hosted = nil
@@ -475,6 +478,8 @@ local function follow_folder()
   if not path or path == "" or directory == path and ssh_host == host then return end
   local inside = repo and repo.host == host
     and (path == repo.root or path:sub(1, #repo.root + 1) == repo.root:gsub("/$", "") .. "/")
+  -- The manager ends its own search when its folder changes.
+  if directory and not manager then app:end_source() end
   directory, ssh_host = path, host
   if not inside then show_repo(false) end
   for _, page in ipairs(facts_pages()) do page:observe("files.repo", repo_query(path), show_repo) end
@@ -1201,11 +1206,14 @@ else
       if app.source then app.source:schedule() end
     end }) }
 
+  -- The folder that was searched. Its results are of no use anywhere else.
+  local searched
+  local function found_here() return searched ~= nil and searched == files:directory() end
   files.source_search = {
     hints = { view_hint },
     on_key = function(source, key)
       if key ~= "preview" then return false end
-      local item = source:current()
+      local item = found_here() and source:current()
       if item and item.file then preview(files, item) end
       return true
     end,
@@ -1213,13 +1221,17 @@ else
     title = "Find paths", placeholder = "Search",
     run = function(page, query, cursor, done)
       -- The Files backend searches where the files are, here or over SSH.
-      local args = { "find", files:directory(), query, tostring(cursor or 0) }
+      searched = files:directory()
+      local args = { "find", searched, query, tostring(cursor or 0) }
       if not files.show_hidden then args[#args + 1] = "--hide-hidden" end
-      local find = require("dot.backend").request(files_backend(files:directory()), "files", args, { timeout = 30 })
+      local find = require("dot.backend").request(files_backend(searched), "files", args, { timeout = 30 })
       ui.read_search_json(page, find, nil, done)
     end,
-    copy = function(item) return ssh_host and fs.format(location(item.path)) or item.path end,
+    copy = function(item)
+      if found_here() then return ssh_host and fs.format(location(item.path)) or item.path end
+    end,
     open = function(item)
+      if not found_here() then return nil, "Files shows another folder now" end
       if item.file then return preview(files, item) end
       if files:visit(item.path) then app:end_source() end
     end,

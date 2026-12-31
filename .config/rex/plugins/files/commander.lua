@@ -272,6 +272,8 @@ function M.new(ui, fs, ops, opts)
   local function show_listing(found)
     local loc, changed = found.loc, not same(panel.loc, found.loc)
     if changed then
+      -- What a search found belongs to the folder that is left.
+      app:end_source()
       panel.following = nil
       forget_folders()
       panel.marks, panel.children, panel.opening = {}, {}, {}
@@ -573,12 +575,23 @@ function M.new(ui, fs, ops, opts)
     options.format = function(e) return item_label(e, true) end
     return ui.list(options)
   end
+  -- The place that was searched. Its results are of no use anywhere else.
+  local searched
+  local function found_here(entry)
+    if entry and searched and same(searched, panel.loc) then return entry end
+    return nil, "Files shows another folder now"
+  end
   panel.list.source_search = {
     open_label = function(e) return e.is_dir and "Open folder here" or "View file" end,
     title = "Find recursively", placeholder = "Search",
-    copy = function(e) return fs.format(at(panel.loc, e.path)) end,
-    open = function(e) return open_entry(e) end,
+    copy = function(e) return found_here(e) and fs.format(at(searched, e.path)) end,
+    open = function(e)
+      local entry, moved = found_here(e)
+      if not entry then return nil, moved end
+      return open_entry(entry)
+    end,
     run = function(page, query, cursor, done)
+      searched = panel.loc
       if fs.search_async then return fs.search_async(page, panel.loc, query, panel.hidden, done) end
       local rows, err = fs.search(panel.loc, query, panel.hidden)
       return done(rows, err)
@@ -1271,7 +1284,7 @@ function M.new(ui, fs, ops, opts)
 
   panel.list.source_search.hints = { view_hint }
   function panel.list.source_search.on_key(source, key)
-    if key == "preview" then view_entry(source:current())
+    if key == "preview" then view_entry((found_here(source:current())))
     else return false end
     return true
   end
