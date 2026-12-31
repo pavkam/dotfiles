@@ -48,44 +48,72 @@ Set `on_refresh` to refresh the active tab on **Ctrl+R**. If the view binds that
 
 ```lua
 local view = ui.text_view{ text = "" }
+local changes = ui.component({}, {
+  focusable = true,
+  handle = function(_, ...) return view:handle(...) end,
+  build = function()
+    local q = ui.query{
+      key = { "git", "status" }, every = 5,
+      fetch = function(exec)
+        local result, err = exec({ "git", "--no-optional-locks", "status", "--short" }, { timeout = 3 })
+        if not result or not result.ok then return nil, err or "Cannot read the working tree" end
+        return result.stdout
+      end,
+    }
+    if q.status == "loading" then return ui.column{ ui.loading_label() } end
+    view.text = q.data == "" and "No changes" or q.data or ""
+    return ui.column{ ui.label{ text = q.error, style = "danger", hidden = not q.error }, view }, view
+  end,
+})
 local screen = ui.app{
-  body = view,
+  body = changes,
   hints = { ui.refresh_hint, ui.close_hint },
   shortcuts = { { "Ctrl+R", "Refresh working tree status" } },
-  on_refresh = function(self, reason)
-    local result, err = self:exec({ "git", "--no-optional-locks", "status", "--short" }, { timeout = 3 })
-    view.text = result and result.ok and result.stdout or err or "Status unavailable"
-  end,
 }
-screen:refresh("initial")
 screen:run()
 ```
 
-- `screen:refresh()` invokes the same callback as **Ctrl+R**, with reason `"manual"`. Use `self:refresh("auto")` from `on_tick` for periodic refreshes. Return true to redraw after updating data.
+The page opens at once. The [query](#queries) reads after the first frame, again every five seconds and on **Ctrl+R**, and keeps the last answer on screen meanwhile. Use this for all data that a component shows.
+
+`on_refresh` and the calls below are for work that no component is bound to:
+
+- `screen:refresh()` invokes the same callback as **Ctrl+R**, with reason `"manual"`. Return true to redraw after updating data. For a periodic refresh, use `every` on a query.
 - In the callback, use `self:exec(argv, options)` for external commands. The callback suspends while each command runs. Input, painting and independent reads continue. A new refresh cancels the previous refresh. Hosts without background execution run the callback inline.
-- For a slow read, use `self:read_async(argv, options, done, foreground)` with `foreground = true` to animate the divider. Navigation stays live. A new read supersedes the previous one on this page. Closing the page cancels it. The application calls `done(result, err)` on completion. Return true to redraw. A read of several steps passes a `function(exec)` that returns a result, or nil and an error, in place of `argv`. Use this only for replaceable reads, since cancelling a process cannot undo a write.
+- For a slow read of the page itself, use `self:read_async(argv, options, done, foreground)` with `foreground = true` to animate the divider. Navigation stays live. A new read supersedes the previous one on this page. Closing the page cancels it. The application calls `done(result, err)` on completion. Return true to redraw. A read of several steps passes a `function(exec)` that returns a result, or nil and an error, in place of `argv`. Use this only for replaceable reads, since cancelling a process cannot undo a write.
 - Use `self:effect(key, function(exec) ... end)` for a chain of related reads and `self:read_named(key, argv, options, done)` for one command. A new request replaces only that key. Use `self:cancel_named(key)` when the result is no longer relevant. Keep edits, saves and transfers on their ordered operation paths.
 - Keep existing content visible when refreshing the same tab. A first read can leave the content area blank. Plugins that manage concurrent requests can set `busy = function() return pending end` on the app to drive the same divider for active work.
-- For quiet polling, omit `foreground` and skip a scheduled poll while `self.pending_read` is set. The divider moves once the read has taken 0.15 s. Returning true from `done` pulses it. A synchronous change detector can call `self:pulse()` when it sees new data.
+- For polling, use `every` on a query. A `read_async` without `foreground` is quiet: the divider moves once the read has taken 0.15 s. Returning true from `done` pulses it. A synchronous change detector can call `self:pulse()` when it sees new data.
 
 ### Queries
 
 Data that a component binds to comes from a query: a keyed value with one fetch, one cached answer and any number of readers. The code is in [query.lua](query.lua). Draw what you know at once and let the answer update it.
 
 ```lua
-local function agent_line(host, id, name)
-  local q = ui.query{
-    key = { "agents", host }, stale = 60, every = 60,
-    select = function(all) return all[id] or false end,
-    fetch = function(exec)
-      local result, err = exec({ "mesh", "inspect", host }, { timeout = 8 })
-      if not result or not result.ok then return nil, err or result.stderr end
-      return parse(result.stdout)
+-- agent_row{ agent = { name = "inbox-dev", block = id }, folder = "/srv/inbox" }
+local function agent_row(opts)
+  return ui.component(opts, {
+    height = 1,
+    build = function(self)
+      local folder = self.folder
+      local branch = ui.query{
+        key = { "git", "branch", folder }, stale = 5, every = 30,
+        fetch = function(exec)
+          local result, err = exec({ "git", "-C", folder, "branch", "--show-current" }, { timeout = 3 })
+          if not result or not result.ok then return nil, err or "Cannot read the branch" end
+          return result.stdout:match("%S+") or "No branch"
+        end,
+      }
+      return ui.row{
+        ui.label{ spans = { ui.agent(self.agent, { style = "title" }) } },
+        ui.label{ text = branch.data or branch.error or "…", width = 24, align = "right",
+          style = branch.error and "warning" or "muted" },
+      }
     end,
-  }
-  return q.data and q.data.icon .. " " .. name or name
+  })
 end
 ```
+
+The row is built from components that load by themselves. [`ui.agent`](#agents) finds the harness icon with a query of its own, so the row only asks for the branch.
 
 - Call `ui.query(def)` anywhere inside a frame: `draw`, a cell or row renderer, a label's `text` function, `before_frame`. It never runs a command. The fetch starts after the paint, and the page redraws when the data changes.
 - The page observes the query for as long as each frame asks for it. When nothing asks any more, a running fetch is cancelled and the answer stays cached. A renderer that keeps its own lines must still ask on every draw. Outside a frame the call returns what is cached and observes nothing.
@@ -150,29 +178,29 @@ save:run{ id = 12, title = "New title" }
 `page:work()` lists everything under way on the page and on the pages and dialogs above and below it: queries, mutations, reads, effects, operations, source searches and `busy`. The divider moves while there is any. When a dialog has no divider, the one on the page behind it moves. Next to a notice, only the spinner at the right end shows.
 
 - First loads, refreshes and writes show at once. A scheduled poll or a quiet `read_async` shows after 0.15 s, and pulses the divider when it brings a change.
-- A long poll or a subscription that only waits for news is not work. Set `page.pending_read.waiting = true` after `read_async`.
+- A long poll or a subscription that only waits for news is not work. Make it a query and call `context.wait()` in its fetch, as described under [Queries](#queries).
 - For a sampler of your own, set `busy = function() return sampler.readers end`.
 - In tests, `page:poll_work(now)` runs one pass with your clock, and a fake `host` has a cache of its own. See [ui_query.lua](../../tests/ui_query.lua).
 
 ### Component effects
 
-Use a query for data. An effect suits a read that belongs to one widget and is worth no cache.
+Use a query for data. An effect is only for one-off work that belongs to one widget and is worth no cache, such as measuring the selected folder.
 
 Keep rendering local. Supply a widget with data, an optional dependency and a read that publishes the next value. The toolkit schedules the first read after drawing and cancels pending work when the dependency changes, the component is hidden or disabled, or its page closes. A repaint with the same dependency keeps the current read. This also applies inside cards.
 
 ```lua
 local summary = ui.label{
   text = "Loading…",
-  effect_key = function() return selected_id end,
+  effect_key = function() return selected_folder end,
   debounce = 0.1,
-  effect = function(node, exec, id, page)
-    local result, err = exec({ "git", "show", "-s", "--format=%s", id }, { timeout = 3 })
-    node.text = result and result.ok and result.stdout or err or "Unavailable"
+  effect = function(node, exec, folder, page)
+    local result, err = exec({ "du", "-sh", folder }, { timeout = 20 })
+    node.text = result and result.ok and result.stdout:match("%S+") or err or "Unavailable"
   end,
 }
 ```
 
-Use a stable value for `effect_key`. Keep intermediate results local until the last read completes. A completed effect redraws the page unless it returns false. Use `ui.effects(host)` for a data source shared across pages, poll it with `:poll_named()` and cancel it with `:cancel_effects()` on exit.
+Use a stable value for `effect_key`. Keep intermediate results local until the last read completes. A completed effect redraws the page unless it returns false. Data shared across pages belongs in a query.
 
 ### Animation
 
@@ -208,18 +236,19 @@ The Motion tab in [demo.lua](demo.lua) shows each easing, the spinners, a spring
 
 ### Loading states
 
-- `ui.loader{ label = "Loading…" }` is the body for a first read: one still, muted line. Nothing in the content area moves; the divider spinner already says work is under way. Swap it for the real view when the data arrives.
+- A component that is bound to a query returns `ui.loading_label()` while `q.status == "loading"`: one still, muted line. Nothing in the content area moves; the divider spinner already says work is under way. A refresh keeps the last data on screen.
+- `ui.loader{ label = "Loading…" }` is the same line as a whole body, for a page that reads without a query. Swap it for the real view when the data arrives.
 - To show loading only in the footer, use `ui.loader{ label = "" }` or set `loading_label = ""` on a list or table. Tables keep their column headings.
 - A list, table or tree with no rows draws the same line under its real headings while its page's foreground read runs (`read_async(..., true)` sets `app.loading`), or while `view.loading` is true. Content replaces it in place.
 - A grouped list that is filled from several reads gives each group `loading`, a value or a function. While it holds, the group shows the line under its heading, also with `hide_empty_groups`, and the list never claims to be empty. Call `set_items` after each answer.
 - While there is [work](#work-and-the-divider), the divider shows a spinner at its right end; the sweep crosses the whole divider with an eased six-cell head.
-- Reduced motion holds the spinner on a fixed glyph. `ui.loading_label(text)` is the placeholder row for custom views.
+- Reduced motion holds the spinner on a fixed glyph.
 
 ### Navigation motion
 
 - Tabs: switching tabs slides an accent segment along the rule from the old tab to the new one over `ui.motion.fast`. The rule is unchanged at rest, and a resize mid-slide drops the slide.
 - Lists, tables and single-line trees ease the viewport over `ui.motion.fast` on Page Up/Down, Home/End and wheel jumps of more than one row. The selection and `view.top` (and so mouse hits) land at the final position at once; only the drawn rows move. Single-row moves never animate.
-- `ui.splice(line, first, last, text)` replaces cells of a styled line for overlays that draw over part of a row. It never makes a line wider.
+- To animate cells over finished rows, give the component an `overlay(self, lines, now, box)` that puts a node there with `ui.place(lines, node, x, y, width, height)`. It never makes a row wider.
 - Both turn off with reduced motion. Tests that compare frames right after a tab switch or page jump should call `ui.set_motion(false)` for that comparison.
 
 ### Eased fills and rolling counters
@@ -240,14 +269,14 @@ Set `highlight_changes = true` on a list, table, tree or records view, or pass a
 
 ### Auto-refresh
 
-Declare a cadence instead of counting seconds in `on_tick`:
+Data refreshes with `every` on its [query](#queries). For periodic work that is no read of data, declare a cadence instead of counting seconds in `on_tick`:
 
 ```lua
-ui.app{ ..., auto_refresh = { every = 2, run = function(app, reason) return start_or_apply_read(app) end } }
+ui.app{ ..., auto_refresh = { every = 2, run = function(app, reason) return check_watcher(app) end } }
 ```
 
 - `run(app, "auto")` defaults to `on_refresh`. Return true only when data changed; the divider then pulses once. When `run` only starts a `read_async`, return false and let `done` return true.
-- It never overlaps `app.pending_read` or a running refresh, and waits until 0.5 s (`defer`) after the last key so input never queues behind a read.
+- It never overlaps a `read_async` of the page or a running refresh, and waits until 0.5 s (`defer`) after the last key so input never queues behind a read.
 - After `idle_after` (60) seconds without input the interval becomes `idle_every`, or `every × idle_factor` (5). While the pane's window is not the one its session shows, it is `hidden_every` (30); visibility is checked every 5 s, and every second while hidden. A key or regaining visibility after a backoff refreshes at once.
 - The run loop checks it on every pass, so fractional intervals work. `ui.refresh_interval(app, clock)` returns the interval in force and `"active"`, `"idle"` or `"hidden"`.
 - A modal or an `on_key` handler that consumes `"refresh"` takes precedence. Return false to let the application handle it.
@@ -257,11 +286,11 @@ ui.app{ ..., auto_refresh = { every = 2, run = function(app, reason) return star
 
 Every plugin view should get these from the toolkit rather than its own code:
 
-- **First load:** `ui.loader{}` or an empty view while the page's foreground read runs. "Loading…" shows only on a view's first read; refreshes keep what was on screen.
+- **First load:** `ui.loading_label()` while a query has no answer yet, or an empty list, which shows the same line by itself. "Loading…" shows only on a view's first read; refreshes keep what was on screen.
 - **Live lists and tables:** `highlight_changes = true` or a signature of the fields the row displays, so new and changed rows glow once. Key rows by string IDs (`id_of`).
 - **Data:** `ui.query` or `page:observe` for what a view shows, `page:mutation` for writes.
-- **Polling:** `every` on a query, or `auto_refresh = { every = … }` instead of counting seconds in `on_tick`. Return true from `run` only when data changed, and let a `read_async` `done` do the redraw. Use `on_tick` only for clock-driven text such as "5m ago".
-- **Background reads:** `read_async`, never a blocking `rex.exec` in a key handler or tick. The divider spins while one runs.
+- **Polling:** `every` on a query. Never fetch from `on_tick`. Use it only for clock-driven text such as "5m ago".
+- **Commands:** in the `fetch` of a query or the `run` of a mutation, never a blocking `rex.exec` in a key handler or tick. The divider spins while one runs.
 - **Counts and meters:** `ui.progress`, `ui.meter`, `ui.gauge` and `ui.rolling` for numbers that move. Show "Scanning…" or "Loading…" instead of a zero before the first result.
 - **Actions:** every key that does something answers with `app:notify` (success, error with the recovery key, or progress).
 - **Navigation:** tabs, page scrolling and refresh animate by themselves. Don't add motion that loops forever, except content that is itself live.
@@ -694,7 +723,7 @@ end,
 - Set `counter = true` when the root widget provides `:counter()`. A wrapped text view counts visible-width lines and updates its position after a resize. For a composite screen, supply a counter function.
 - Set `wheel_select = true` on a list or table to move the selection as the wheel scrolls. By default the wheel only scrolls the viewport.
 - A table column accepts `min_columns` to hide it and all following columns below a total table width. A formatter receives `(value, item, cell_width, selected)` and may return text or an array of styled spans. A style function receives `(item, value, selected)`. Set `row_bold(item, selected)` on the table to emphasize an entire row while preserving each cell’s colors.
-- Activity’s [Processes tab](../../plugins/activity/processes.lua) uses multiline records and a shared CPU chart to keep a process and its details together. Its [Ports tab](../../plugins/activity/ports.lua) combines shared search and an editable table. [Notes](../../plugins/notes/viewer.lua) uses `ui:viewer_panes(rex)` to open a multiline editor below the list. The editor starts a draft or reads the note by ID, and the list refreshes independently. [Activity](../../plugins/activity/viewer.lua) builds a dashboard from cards, chip grids and plots, and samples with `ui.effects` so slow commands never block input.
+- Activity’s [Processes tab](../../plugins/activity/processes.lua) uses multiline records and a shared CPU chart to keep a process and its details together. Its [Ports tab](../../plugins/activity/ports.lua) combines shared search and an editable table. [Notes](../../plugins/notes/viewer.lua) uses `ui:viewer_panes(rex)` to open a multiline editor below the list. The editor starts a draft or reads the note by ID, and the list refreshes independently. [Activity](../../plugins/activity/viewer.lua) builds a dashboard from cards, chip grids and plots, and samples with queries, so slow commands never block input.
 
 ## Find the work pane's machine
 
@@ -729,7 +758,7 @@ header.segments = function(_, w) return { ui.host.segment(app.where, w), { text 
 - `ui.host.route(where, width, opts)` adds where the viewer runs, as Tasks shows its board: `Local › SSH → rigbox`. `opts.name` names this machine, `opts.alias` follows an SSH destination in parentheses and `opts.origin = false` leaves the origin out. Narrow widths drop the origin first.
 - Data that does not follow a pane uses `ui.host.here()` (this machine, or the Rex host of a bundled viewer) or `ui.host.remote_place(dest [, arrow])` (an SSH destination the plugin reaches itself, or another way there such as `"Mesh → "`), as Files does for a browsed location and Notes for its store.
 - `ui.status` passes its room to a `segments` function as the second argument.
-- `ui.host.follow(app, opts)` sets `app.where` and looks the pane up again in the background every `opts.interval` seconds (1). Pages that follow the same pane share the lookup. `idle_every`, `idle_after` and `hidden_every` slow it down as in a query. By default it only slows down while the pane is hidden. The first lookup still waits. With `opts.pending = true` it doesn't: `app.where` starts as a `pending` place and `on_change` delivers the first one. When the machine changes, the divider pulses, a 3 second notice says "Now on rigbox" or "Back on Local", and `on_change(app, where, previous)` reloads the data. `on_cwd` handles a changed directory on the same machine. `app.host` remains the Rex host table. Following skips the nested-layer scan unless `opts.layers = true`.
+- `ui.host.follow(app, opts)` sets `app.where` and looks the pane up again in the background every `opts.interval` seconds (1). Pages that follow the same pane share the lookup. `idle_every`, `idle_after` and `hidden_every` slow it down as in a query. By default it only slows down while the pane is hidden. Nothing waits for the first lookup: `app.where` starts as the place another page has found, or as a `pending` one, and `on_change` delivers the first answer. `ui.host.where` looks the pane up at once and holds up its caller, so use it in an `init.lua`, or in a fetch or mutation with that one's `exec`. When the machine changes, the divider pulses, a 3 second notice says "Now on rigbox" or "Back on Local", and `on_change(app, where, previous)` reloads the data. `on_cwd` handles a changed directory on the same machine. `app.host` remains the Rex host table. Following skips the nested-layer scan unless `opts.layers = true`.
 - A place can be unknown: `pending` before the first lookup has answered, `unreachable` when the pane can't be read. Neither ever stands for this machine. `ui.host.known(where)` tells, and `ui.host.command` returns nil and a reason for them. Pass such a place on instead of turning it into nil, since no place means this machine.
 - `ui.host.ready(app)` says whether an action may be offered now. When a pane is lost, `app.where` keeps the last place for display and `ready` is false.
 - `ui.host.verify(exec, app, id)` is the first step of an action that changes something. Call it in the mutation with the `where.id` the user agreed to. It looks the pane up again without any cache and returns the place, or nil and a reason. Use the returned place for every further step, and send nothing on nil. A page that follows no pane keeps its own place.
@@ -747,16 +776,22 @@ header.segments = function(_, w) return { ui.host.segment(app.where, w), { text 
 ### Run commands there
 
 ```lua
-local argv = ui.host.command(where, { "git", "-C", where.cwd or ".", "status", "--short" })
-app:read_async(argv, { timeout = 8 }, function(result, err)
-  local reason, message = ui.host.classify(result, err) -- "auth", "refused", …
-end, true)
+local status = {
+  key = { "git", "status", where.id, where.cwd or "." }, every = 5,
+  fetch = function(exec)
+    local result, err = ui.host.exec(where, { "git", "-C", where.cwd or ".", "status", "--short" },
+      { exec = exec, timeout = 8 })
+    if result and result.ok then return result.stdout end
+    return nil, result and result.message or err or "Cannot read the working tree"
+  end,
+}
 ```
 
+- `ui.host.exec(where, argv, opts)` runs a command there. In a query or mutation pass its `exec`, as above, so that nothing waits. A failed result has a `reason`, such as `"auth"` or `"timeout"`, and a `message` for the user.
 - `ui.host.command(where, argv, opts)` returns argv unchanged for a local pane. Over SSH it replays the pane's options, sets `BatchMode` and a 5 s `ConnectTimeout`, and quotes each word for the remote shell. NUL bytes are rejected. `opts.interactive` allocates a terminal and allows prompts, for an editor pane. `opts.mux = false` opens a plain connection.
 - Reads reuse one connection. When `ssh -O check` finds a live master in the user's own configuration (checked once a minute), commands ride it, so hosts that need a password or a security key work after the user signs in once in the pane. Otherwise the toolkit keeps a private master for 10 minutes in `$XDG_RUNTIME_DIR/rex-ssh-<uid>`. On the rig a second call takes about a tenth of the first.
 - A master serves every login to the same user, host and port, whatever key the pane used.
-- `ui.host.exec` and `ui.host.start` wrap `rex.exec` and `rex.exec.start`. Work on the far side runs through the plugins' Python backend (`require("dot.backend")`, see `docs/backend.md`), not inline scripts.
+- Without `opts.exec`, `ui.host.exec` wraps `rex.exec` and holds up its caller. `ui.host.start` wraps `rex.exec.start`. Work on the far side runs through the plugins' Python backend (`require("dot.backend")`, see `docs/backend.md`), not inline scripts.
 - Preparing a remote command can take as long as the command: the look for a master, the build and the first upload. In a viewer pass `backend.request(target, plugin, args, opts)` to `page:read_async` or `ui.read_search_json` in place of an argv, or run `backend.run(backend.through(target, exec), …)` in a query, effect or mutation. `backend.command` with `rex.exec` holds up the input loop.
 - `ui.host.classify(result, err)` names an SSH failure: `auth`, `hostkey`, `timeout`, `refused`, `resolve`, `unreachable` or `missing-tool`, plus a short message for the footer. `ui.host.exec` stores both on the result. `ui.host.destination(authority)` validates a URI authority, and `ui.host.quote(word)` quotes one shell word.
 
@@ -894,7 +929,7 @@ ui.status{ icons = icons, segments = {
 } }
 ```
 
-The first two segments use the active tab and selection fills. Solid Powerline arrows join their colors. Further segments use thin chevrons. Put the most important label first. Narrow panes drop padding and icons before clipping labels. Set `tail = true` to keep the end of a long path, or `icons = false` for standard Unicode separators. A custom widget can draw the same row with `ui.statusline(width, segments, icons)`.
+The first two segments use the active tab and selection fills. Solid Powerline arrows join their colors. Further segments use thin chevrons. Put the most important label first. Narrow panes drop padding and icons before clipping labels. Set `tail = true` to keep the end of a long path, or `icons = false` for standard Unicode separators. Inside a component, return the same `ui.status{ segments = … }` from `build`.
 
 ### Editing text
 
@@ -1135,9 +1170,9 @@ local badge = ui.style { fg = "black", bg = "bright_cyan", bold = true }
 
 Use `ui.set_theme(overrides)` for shared role overrides. Call `ui.set_theme()` to restore terminal palette defaults. See [theme.lua](theme.lua) for all roles. Draw text with `ui.label` or `ui.cells`, never with escape codes of your own. They sanitize control bytes, clip before styling and pad the row to its width. Use `ui.measure` for spans, `ui.width` for plain text. Width is approximate for complex emoji sequences. Editing moves by UTF-8 code point.
 
-A custom widget supplies `widget:draw(width, height, focused)` returning at most that many lines, each exactly the requested cell width. Add `focusable = true` and `widget:handle(action, value, column)` for input. Mouse coordinates are relative to the widget. Return true when something changed. Use `app:frame(width, height)` followed by `app:handle(...)` to test without a terminal.
+Make a custom widget with `ui.component` and return labels, rows and columns from its `build`, as in [Leaves and components](#leaves-and-components). Add `focusable = true` and `handle(self, action, value, column)` for input. Mouse coordinates are relative to the widget. Return true when something changed. Use `app:frame(width, height)` followed by `app:handle(...)` to test without a terminal.
 
-To show the terminal cursor, return `lines, row, column` from the focused widget's `:draw`. Coordinates are 1-based cells within the widget. For mouse selection, set `draggable = true` and return true from the initial `click` handler. The app sends `drag` events to that widget until release, even outside its bounds.
+To show the terminal cursor, return the focused field as the second value of `build`. Its caret is placed for you. For mouse selection, set `draggable = true` and return true from the initial `click` handler. The app sends `drag` events to that widget until release, even outside its bounds.
 
 ## Parsing command output
 
