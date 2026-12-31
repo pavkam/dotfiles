@@ -358,7 +358,7 @@ local function provider_query(root, head)
     end }
 end
 
-local switch, update_tabs, tabs_index
+local switch, update_tabs, tabs_index, refs_moved
 local opening -- a pane that starts on the Git Log waits for its repository
 local function facts_pages() return manager and { manager, app } or { app } end
 
@@ -378,6 +378,10 @@ local function show_provider(project)
   if hosted then hosted:cancel() end
   hosted, pages.hosted = new_host(), nil
   if hosted and project then hosted.project, hosted.head = project, repo.head end
+  -- Branches and worktrees name the branch on the provider.
+  for _, tab in ipairs({ "branches", "worktrees" }) do
+    if pages[tab] and pages[tab].answer then pages[tab]:show(pages[tab].answer) end
+  end
   update_tabs()
   if active == "hosted" then switch(tabs_index())
   elseif active ~= "files" and project then hosted:activity() end
@@ -410,7 +414,9 @@ local function show_repo(found, result)
     if hosted then hosted:cancel() end
     hosted = nil
   end
+  local moved = same and repo.head ~= found.head
   repo = found and { root = found.root, host = ssh_host, head = found.head, detached = found.detached } or nil
+  if moved then refs_moved() end
   observe_facts()
   if opening and result then
     opening = nil
@@ -932,11 +938,43 @@ local function layout_summary(page, tab, view, w, h)
   summary:set(w, h, ui.metric_spans(metrics, w, icons), git_selection(tab, item, w))
 end
 
-local function merged_option(view, tab, reload)
+-- The log, branches and worktrees as Git printed them. Every view builds its own
+-- rows from that, so none changes what another one shows.
+local function refs_key(...) return { "files", "refs", ssh_host or false, repo.root, ... } end
+
+local function observe_refs(view)
+  app:observe("files.refs", view:refs_query(), function(answer, result)
+    view.failed = result.error
+    if result.error then notice(result.error) end
+    if answer and answer ~= view.answer then
+      view.answer = answer
+      view:show(answer)
+      view.loaded = true
+    end
+  end)
+end
+
+-- A log this long takes a while to read again, so only Ctrl+R does.
+local long_log = 1000
+
+-- Another branch was checked out. A long log waits for Ctrl+R.
+function refs_moved()
+  local cache = ui.queries(app.host)
+  cache:invalidate(refs_key("branches"))
+  cache:invalidate(refs_key("worktrees"))
+  if not pages.log or pages.log.limit <= long_log then cache:invalidate(refs_key("log")) end
+end
+
+-- What a list says beside its name while its last read failed.
+local function refs_label(view)
+  return view.failed and view.loaded and "Not up to date · " .. view.failed or view.label
+end
+
+local function merged_option(view, tab)
   local option = ui.checkbox{ label = tab == "log" and "Merge commits" or "Show merged",
     footer_short = tab == "log" and "Merges" or "Merged", shortcut = tab == "log" and "F7" or "Ctrl+M",
     action = "toggle_merged", checked = true, on_change = function()
-      reload(view)
+      observe_refs(view)
       if app.source and app.source.view == view then app.source:schedule() end
     end }
   view.merged, view.tab_options = prefs:bind(option, tab .. "_merged"), { option }
@@ -946,40 +984,40 @@ local function log_parents(view)
   return view.merged.checked and "--no-max-parents" or "--no-merges"
 end
 
-local function load_log(view, limit)
-  limit = limit or view.limit
-  local read_log = git_read(20, repo.root, "log", "--graph", "--topo-order", "--no-color", "--decorate=short",
-    log_format, log_parents(view), "-n", tostring(limit + 1), view.ref or "--all", "--")
-  view.loading = true
-  app:effect("log", function(exec)
-    local result, err = read_log(exec)
-    view.loading = false
-    if not result or not result.ok then
-      view.failed = true
-      notice(err or (result and (result.stderr or ""):match("[^\r\n]+")) or "Cannot read Git log")
-      return true
-    end
-    local selected = view:current()
-    local first_new = selected and selected.more and #view.items
-    view.loaded, view.failed, view.limit = true, false, limit
-    view:set_items(parse_log(result.stdout, limit))
-    if first_new and view.query == "" then view:select(math.min(first_new, #view.items)) end
-    return true
-  end)
+-- The number of commits is not part of the key: a longer list is the same list.
+local function log_query(view)
+  local root, ref, parents = repo.root, view.ref or "--all", log_parents(view)
+  return { key = refs_key("log", ref, parents), retry = 0, keep = math.huge,
+    stale = view.limit > long_log and math.huge or 30, fetch = function(exec, context)
+      local limit = math.max(view.limit, context.data and context.data.limit or 0)
+      local result, err = git_read(20, root, "log", "--graph", "--topo-order", "--no-color", "--decorate=short",
+        log_format, parents, "-n", tostring(limit + 1), ref, "--")(exec)
+      if not result or not result.ok then
+        return nil, err or (result and (result.stderr or ""):match("[^\r\n]+")) or "Cannot read Git log"
+      end
+      return { raw = result.stdout, limit = limit }
+    end }
 end
 
+-- Read the list again with 100 more commits. The rows stay until it is there.
 local function more(view)
   local last = view.items[#view.items]
-  if last and last.more and not view.loading then load_log(view, view.limit + 100) end
+  if not last or not last.more then return end
+  local state = ui.observed(app, "files.refs")
+  if state and state.fetching and view.limit > view.shown then return end
+  view.limit = view.shown + 100
+  observe_refs(view)
+  -- A refresh that began with fewer commits must not answer for the longer list.
+  ui.queries(app.host):invalidate(view:refs_query().key)
 end
 
 local function new_log_view(ref, label, limit)
   local view
   view = ui.records{
-    ref = ref, label = label or "All refs", limit = limit or 100,
+    ref = ref, label = label or "All refs", limit = limit or 100, shown = 0, refs_query = log_query,
     empty = function(self)
-      if self.loading and #self.items == 0 then return "Loading…" end
       if self.failed and #self.items == 0 then return "Cannot read Git log" end
+      if not self.loaded then return "Loading…" end
       if self.query == "" then return "No commits yet" end
     end,
     search_text = function(item) return item.search or "" end,
@@ -988,7 +1026,14 @@ local function new_log_view(ref, label, limit)
       if item.more then more(self) else return open_commit(item) end
     end,
   }
-  merged_option(view, "log", load_log)
+  function view:show(answer)
+    local selected = self:current()
+    local first_new = selected and selected.more and answer.limit > self.shown and #self.items
+    self.limit, self.shown = math.max(self.limit, answer.limit), answer.limit
+    self:set_items(parse_log(answer.raw, answer.limit))
+    if first_new and self.query == "" then self:select(math.min(first_new, #self.items)) end
+  end
+  merged_option(view, "log")
   view.source_search = {
     title = "Commit messages · " .. view.label, placeholder = "Search", more_label = "More matches",
     copy = function(item) return item.id end,
@@ -1012,8 +1057,9 @@ end
 if rex.args.log_ref then
   repo = { root = assert(rex.args.path) }
   local view = new_log_view(rex.args.log_ref, rex.args.log_label)
-  local heading = ui.status{ icons = icons, segments = {
-    { text = "Git Log", icon = "" }, { text = view.label, tail = true } } }
+  local heading = ui.status{ icons = icons, segments = function()
+    return { { text = "Git Log", icon = "" }, { text = refs_label(view), tail = true } }
+  end }
   app = ui.app{
     compact_max = compact_max, navigation_hints = false,
     footer_order = git_footer, option_strip = ui.option_strip(view.tab_options),
@@ -1037,7 +1083,6 @@ if rex.args.log_ref then
       { "F7", "Merge commits across logs", short = "Merge commits" },
       { "Ctrl+L", "Load 100 older commits", short = "100 older" }, { "Ctrl+Y", "Copy the commit ID" },
       { "Ctrl+R", "Refresh the log" }, { "Esc", "Close Git Log" } },
-    on_refresh = function() load_log(view) end,
     on_key = function(_, key)
       if key == "more" then more(view)
       elseif key == "web" and hosted and hosted.project then open_related(activity_for("log", view:current()))
@@ -1056,7 +1101,7 @@ if rex.args.log_ref then
       hosted:activity()
     end, { quiet = true })
   end
-  load_log(view)
+  observe_refs(view)
   return app:run{ id = "git-log-view", app = "rex-git-log" }
 end
 
@@ -1225,23 +1270,38 @@ end
 
 -- Only ask Git for reachability when hiding merged branches. Keep HEAD
 -- visible for orientation and keep detached worktrees, which have no branch.
-local function merged_refs(exec, tab)
+local function read_merged(exec, root)
+  return run_git(exec, root, "for-each-ref", "--merged=HEAD", "--format=%(refname)", "refs/heads", "refs/remotes")
+end
+
+local function merged_refs(answer)
   local merged = {}
-  if not prefs:get(tab .. "_merged", true) then
-    local refs = read(exec, "for-each-ref", "--merged=HEAD", "--format=%(refname)", "refs/heads", "refs/remotes")
-    for ref in (refs or ""):gmatch("[^\n]+") do merged[ref] = true end
-  end
+  for ref in (answer.merged or ""):gmatch("[^\n]+") do merged[ref] = true end
   return merged
 end
 
-local function read_worktrees(exec)
-  local items, item, head = {}
-  local data = read(exec, "worktree", "list", "--porcelain", "-z")
-  if not data then return nil, message end
-  for field in data:gmatch("([^%z]+)%z") do
+local function worktrees_query(view)
+  local root, all = repo.root, view.merged.checked
+  return { key = refs_key("worktrees", all), stale = 30, retry = 0, fetch = function(exec)
+    local answer, err = { root = root }
+    answer.raw, err = run_git(exec, root, "worktree", "list", "--porcelain", "-z")
+    if not answer.raw then return nil, err end
+    answer.upstreams, err = run_git(exec, root, "for-each-ref", "--format=%(refname)%00%(upstream:short)", "refs/heads")
+    if not answer.upstreams then return nil, err end
+    if not all then
+      answer.merged, err = read_merged(exec, root)
+      if not answer.merged then return nil, err end
+    end
+    return answer
+  end }
+end
+
+local function parse_worktrees(answer)
+  local items, item, head = {}, nil, nil
+  for field in answer.raw:gmatch("([^%z]+)%z") do
     local key, value = field:match("^(%S+) ?(.*)$")
     if key == "worktree" then
-      item = { id = value, path = value, current = value == repo.root, main = #items == 0 }
+      item = { id = value, path = value, current = value == answer.root, main = #items == 0 }
       items[#items + 1] = item
     elseif item and key == "HEAD" then
       if not value:match("^0+$") then item.HEAD = value end
@@ -1251,11 +1311,8 @@ local function read_worktrees(exec)
     end
   end
   local upstreams = {}
-  if hosted and hosted.project then
-    local refs = read(exec, "for-each-ref", "--format=%(refname)%00%(upstream:short)", "refs/heads") or ""
-    for ref, upstream in refs:gmatch("([^%z\n]+)%z([^\n]*)\n") do upstreams[ref] = hosted_branch(upstream) end
-  end
-  local merged, visible = merged_refs(exec, "worktrees"), {}
+  for ref, upstream in answer.upstreams:gmatch("([^%z\n]+)%z([^\n]*)\n") do upstreams[ref] = hosted_branch(upstream) end
+  local merged, visible = merged_refs(answer), {}
   for _, tree in ipairs(items) do
     if tree.HEAD then tree.commit_label = tree.HEAD == head and "HEAD" or tree.HEAD:sub(1, 8) end
     tree.host_branch = upstreams[tree.branch]
@@ -1264,17 +1321,10 @@ local function read_worktrees(exec)
   return visible
 end
 
-local function refresh_refs(view)
-  view.loading = true
-  app:effect("refs", function(exec)
-    view:load_refs(exec)
-    view.loading = false
-  end)
-end
-
 local function worktree_view()
   local view = ui.records{
-    items = {}, empty = "No worktrees",
+    items = {}, refs_query = worktrees_query,
+    empty = function(self) return self.failed or self.loaded and "No worktrees" or "Loading…" end,
     search_text = function(t)
       return table.concat({ t.path, files:display_path(t.path), t.branch or "", t.HEAD or "", t.commit_label or "" }, " ")
     end,
@@ -1308,30 +1358,42 @@ local function worktree_view()
     return open_viewer(ui.pane_title("🌳 Worktree", t.path:match("[^/]+$") or t.path, ssh_host),
       { file_detail = "info", location = location(t.path), worktree_fields = fields })
   end
-  function view:load_refs(exec)
-    local rows = read_worktrees(exec)
-    if rows then
-      self:set_items(rows)
-      if not self.loaded then self:select_id(repo.root) end
-      self.loaded = true
-    end
+  function view:show(answer)
+    self:set_items(parse_worktrees(answer))
+    if not self.loaded then self:select_id(answer.root) end
   end
-  merged_option(view, "worktrees", refresh_refs)
+  merged_option(view, "worktrees")
   view.source_search = {
     title = "Git worktrees", placeholder = "Search", open_label = function() return "Open files" end,
     copy = function(t) return ssh_host and fs.format(location(t.path)) or t.path end,
     open = function(t) return view:on_open(t) end,
     run = function(page, query, _, done)
       return page:effect("search", function(exec)
-        local rows, err = read_worktrees(exec)
-        return done(rows and ui.match_items(rows, query, view.search_text), err)
+        local answer, err = view:refs_query().fetch(exec)
+        return done(answer and ui.match_items(parse_worktrees(answer), query, view.search_text), err)
       end)
     end,
   }
   return view
 end
 
-local function read_branches(exec)
+local function branches_query(view)
+  local root, all = repo.root, view.merged.checked
+  return { key = refs_key("branches", all), stale = 30, retry = 0, fetch = function(exec)
+    local answer, err = {}
+    answer.raw, err = run_git(exec, root, "for-each-ref", "--sort=refname",
+      "--format=%(refname)%00%(objectname)%00%(HEAD)%00%(upstream:short)%00%(upstream:track,nobracket)%00%(subject)%00%(symref)",
+      "refs/heads", "refs/remotes")
+    if not answer.raw then return nil, err end
+    if not all then
+      answer.merged, err = read_merged(exec, root)
+      if not answer.merged then return nil, err end
+    end
+    return answer
+  end }
+end
+
+local function parse_branches(answer)
   local roots, folders, branches, current = {}, {}, {}, nil
   local function group(parent, name)
     local id = (parent and parent.id or "") .. "/" .. name
@@ -1342,12 +1404,8 @@ local function read_branches(exec)
     end
     return folders[id]
   end
-  local data = read(exec, "for-each-ref", "--sort=refname",
-    "--format=%(refname)%00%(objectname)%00%(HEAD)%00%(upstream:short)%00%(upstream:track,nobracket)%00%(subject)%00%(symref)",
-    "refs/heads", "refs/remotes")
-  if not data then return nil, message end
-  local merged = merged_refs(exec, "branches")
-  for line in data:gmatch("[^\n]+") do
+  local merged = merged_refs(answer)
+  for line in answer.raw:gmatch("[^\n]+") do
     local ref, hash, head, upstream, tracking, subject =
       line:match("^([^%z]+)%z(%x+)%z(.)%z([^%z]*)%z([^%z]*)%z([^%z]*)%z$")
     if ref and (head == "*" or not merged[ref]) then
@@ -1364,7 +1422,7 @@ local function read_branches(exec)
       branches[#branches + 1] = branch
     end
   end
-  return branches, nil, roots, current
+  return branches, roots, current
 end
 
 local function branch_view()
@@ -1388,14 +1446,14 @@ local function branch_view()
   end
   local view
   view = ui.tree{
-    roots = {}, locals = 0, remotes = 0, empty = "No branches yet",
+    roots = {}, locals = 0, remotes = 0, refs_query = branches_query,
+    empty = function(self) return self.failed or self.loaded and "No branches yet" or "Loading…" end,
     search_text = function(b) return table.concat({ b.name, b.hash, b.upstream, b.subject }, " ") end,
     render = function(b, _, selected, height, flat) return branch_rows(b, selected, flat or view.query ~= "") end,
     on_open = function(_, b) open_log(b.id, b.name) end,
   }
-  function view:load_refs(exec)
-    local branches, _, roots, current = read_branches(exec)
-    if not branches then return end
+  function view:show(answer)
+    local branches, roots, current = parse_branches(answer)
     local remotes = 0
     for _, branch in ipairs(branches) do
       if branch.id:match("^refs/remotes/") then remotes = remotes + 1 end
@@ -1404,17 +1462,16 @@ local function branch_view()
     self.locals, self.remotes = #branches - remotes, remotes
     self:set_roots(roots)
     if not self.loaded and current then self:select_id(current) end
-    self.loaded = true
   end
-  merged_option(view, "branches", refresh_refs)
+  merged_option(view, "branches")
   view.source_search = {
     title = "Git branches", placeholder = "Search", open_label = function() return "View log" end,
     label = function(b) return b.name end,
     open = function(b) return open_log(b.id, b.name) end,
     run = function(page, query, _, done)
       return page:effect("search", function(exec)
-        local rows, err = read_branches(exec)
-        return done(rows and ui.match_items(rows, query, view.search_text), err)
+        local answer, err = view:refs_query().fetch(exec)
+        return done(answer and ui.match_items((parse_branches(answer)), query, view.search_text), err)
       end)
     end,
   }
@@ -1452,17 +1509,21 @@ end
 local header = ui.status{
   icons = icons,
   segments = function(_, w)
-    if active == "worktrees" then return {} end
+    if active == "worktrees" then
+      local view = pages.worktrees
+      return view.failed and view.loaded and { { text = refs_label(view), tail = true } } or {}
+    end
     if active == "hosted" then
       local state = hosted.failed and hosted.data and "Not up to date · " .. hosted.failed
       return { { text = hosted.project.path, tail = true },
         { text = state or app.source and "All activity" or "Reviews · 30 per page" } }
     end
     if active == "branches" then
-      return { { text = repo.head, icon = branch_icon }, { text = pages.branches.label } }
+      return { { text = repo.head, icon = branch_icon }, { text = refs_label(pages.branches) } }
     end
     local list = { { text = repo.head .. (repo.detached and " (detached)" or ""), icon = branch_icon },
-      { text = pages.log.label, tail = true }, { text = files:display_path(repo.root), icon = folder_icon, tail = true } }
+      { text = refs_label(pages.log), tail = true },
+      { text = files:display_path(repo.root), icon = folder_icon, tail = true } }
     if ui.compact() then list[3] = nil end
     -- Lead with the shared route badge (Local, SSH → host, Rex → host) when it fits.
     local place = ui.host and (ssh_host and ui.host.remote_place(ssh_host) or ui.host.here(rex))
@@ -1532,6 +1593,7 @@ function switch(index)
     app:end_source()
     if manager then manager:end_source() end
     if hosted then hosted:cancel() end
+    app:unobserve("files.refs")
     app.pulse_start = nil
   end
   active = next_tab
@@ -1542,16 +1604,9 @@ function switch(index)
   end
   if active ~= "files" and not pages[active] then pages[active] = factories[active]() end
   local view = pages[active] or files
-  if view.load_refs and (not view.loaded or view.loading) then refresh_refs(view) end
-  if active == "log" then
-    if not view.loaded or view.failed then view.loading = true end
-    -- Mounting the list schedules Git only after the tab is visible.
-    local function start()
-      if view.loading and not (app.readers and app.readers.log) then load_log(view) end
-      if provider then hosted:activity() end
-    end
-    if type(rex.exec) == "table" and rex.exec.start then view.effect = start else start() end
-  elseif active == "hosted" then view:refresh(false)
+  -- The tab is painted before its first read starts.
+  if view.refs_query then observe_refs(view) end
+  if active == "hosted" then view:refresh(false)
   elseif active ~= "files" and provider then hosted:activity() end
   app.focus = view
   local browsing = active == "files"
@@ -1583,9 +1638,7 @@ local function refresh()
   if opening then return end
   local view = pages[active]
   if active == "files" then files:refresh()
-  elseif active == "hosted" then view:refresh(true)
-  elseif active == "log" then load_log(view)
-  elseif view.load_refs then refresh_refs(view) end
+  elseif active == "hosted" then view:refresh(true) end
 end
 
 local function hints()
@@ -1659,7 +1712,8 @@ app = ui.app{
   on_layout = function(self, w, height)
     tabs.hidden = height <= 2
     tabs.height = height >= 4 and 2 or 1
-    header.hidden = height <= 4 or active == "worktrees"
+    -- Worktrees need no heading, except to say that the list is old.
+    header.hidden = height <= 4 or active == "worktrees" and #header.segments(header, w) == 0
     if active ~= "files" then
       local available = height - (tabs.hidden and 0 or tabs.height) - (header.hidden and 0 or 1)
       layout_summary(self, active, pages[active], w, available)

@@ -74,6 +74,9 @@ describe("Files Git facts", function()
     _G.ui = ui
     ui.set_motion(false)
     ui.reload_state = nil
+    -- Never the settings of whoever runs this.
+    local preferences = ui.preferences
+    ui.preferences = function(plugin) return preferences(plugin, false) end
     -- The spec says where the work pane is.
     ui.host.follow = function(_, opts) follow = opts end
     local real = loadfile

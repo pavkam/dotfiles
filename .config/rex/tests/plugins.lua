@@ -934,7 +934,7 @@ do
       end
       check(git or argv[5] == "activity" or argv[5] == "commit")
       count(git and argv[12] or argv[5])
-      local job = {}
+      local job = { git = git }
       function job:running() return not self.done end
       function job:kill() self.killed = true end
       function job:wait()
@@ -956,18 +956,19 @@ do
   hosted_host.preferences = ui.preferences("files", false)
   local hosted = launch("files", hosted_host, nil, { source_block = "fixture", ui_path = root .. "/lib/ui.lua" })
   local function settle() for _ = 1, 8 do hosted:poll_work() end end
+  -- One list may take several commands. Provider reads wait for the test.
+  local function finish_git()
+    for _ = 1, 4 do
+      settle()
+      for _, job in ipairs(jobs) do job.done = job.done or job.git end
+    end
+    settle()
+  end
   local function refresh_reads(expected)
+    finish_git() -- a refresh joins a first read that is still under way
     reads = {}
     key(hosted, hosted:binding("\18"))
-    if expected.status then settle() end
-    for _ = 1, 4 do
-      if not (hosted.readers and hosted.readers.refs) then break end
-      if hosted.readers.refs.job then jobs[#jobs].done = true end
-      hosted:poll_named()
-    end
-    -- A read asked for by the refresh starts from the loop.
-    hosted:poll_named()
-    settle()
+    finish_git()
     for name, n in pairs(expected) do check(reads[name] == n, "Expected active read: " .. name) end
     for name in pairs(reads) do check(expected[name], "Refreshed an inactive source: " .. name) end
   end
@@ -1062,27 +1063,25 @@ do
   refresh_reads({ list_dir = 1, status = 1 })
   local before = #jobs
   local tabs = hosted.body[1]
-  local loading_log = key(hosted, "click", 1, tabs.hits[2][1])
+  local log_tab = tabs.hits[2][1]
+  hosted:handle("click", 1, log_tab)
+  hosted:handle("release", 1, log_tab)
+  -- key() would run the loop before it draws.
+  local loading_log = table.concat(hosted:frame(80, 18), "\n"):gsub("\27%[[%d;]*m", "")
   has(loading_log, "All refs")
   has(loading_log, "Loading…")
   check(#jobs == before, "Git Log paints before starting the history read")
-  hosted:poll_named()
-  hosted:poll_named() -- the list's own effect asks for the read, which starts a turn later
+  settle()
   local slow = jobs[#jobs]
   local log_view = hosted.focus
-  check(hosted.readers.log and slow and not slow.done)
+  check(hosted:working() and #jobs == before + 1 and slow.git and not slow.done)
   key(hosted, "backtab")
-  check(slow.killed and not hosted.readers)
+  check(slow.killed and not hosted:working())
   key(hosted, "tab")
-  hosted:poll_named()
-  hosted:poll_named()
-  jobs[#jobs].done = true
-  check(hosted:poll_named())
+  finish_git()
   has(screen(hosted), "Commit 1")
   refresh_reads({ log = 1 })
   has(screen(hosted), "Commit 1")
-  jobs[#jobs].done = true
-  check(hosted:poll_named())
   key(hosted, "tab")
   refresh_reads({ worktree = 1, ["for-each-ref"] = 1 })
   key(hosted, "tab")
@@ -1100,7 +1099,7 @@ do
   key(hosted, "tab")
   key(hosted, "tab")
   before = #jobs
-  hosted:poll_named()
+  settle()
   check(hosted.focus == log_view and #jobs == before, "Reuse the loaded log on return")
 
   -- Follow PR rows through the real detail, split and diff controllers.
