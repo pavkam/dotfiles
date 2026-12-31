@@ -668,10 +668,21 @@ function ui.resolve_invalidates(invalidates, ...)
   return invalidates or {}
 end
 
--- Writes that were asked for and have not ended. The run loop stays open for them.
+-- Writes that were asked for and have not ended. The run loop stays open for
+-- them. The second result says what they do, for a viewer that is closing: the
+-- closing text of a mutation, unless a real save is among them.
 function ui.saving(page)
   local cache = client_of(page)
-  return cache ~= nil and cache.saves > 0
+  if not cache or cache.saves == 0 then return false end
+  local text
+  for _, queue in pairs(cache.scopes) do
+    for _, save in ipairs(queue) do
+      local closing = save.mutation.def.closing
+      if not closing then return true, "Saving…" end
+      text = closing
+    end
+  end
+  return true, text or "Saving…"
 end
 
 function ui.poll_queries(page, now, visible, pages)

@@ -2430,6 +2430,7 @@ decision_editor:watch(app, function() load_page{ keep_content = true } end)
 -- there, and nothing launches twice by itself. app.handoff is the change that
 -- is under way. Another board in this pane drops it, and a late reply with it.
 app.launch = app:mutation{
+  closing = "Opening board…",
   run = function(exec, input)
     local result, err = exec(input.argv, { timeout = 15 })
     if result and result.timed_out then return nil, "No answer in time, the new board may still open" end
@@ -2451,7 +2452,7 @@ app.launch = app:mutation{
         if not answer or not answer.ok then
           local problem = (answer and answer.stderr or err or ""):match("[^\r\n]+") or "No answer"
           -- Any other failure says nothing about the board, so it is asked again.
-          if problem:find("not found", 1, true) then return { gone = true } end
+          if problem:find("block target .+ not found") then return { gone = true } end
           return nil, problem
         end
         local ok, status = pcall(rex.json.decode, answer.stdout)

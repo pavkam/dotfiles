@@ -142,7 +142,7 @@ save:run{ id = 12, title = "New title" }
 - `on_success` runs even if the page that asked has closed, and a notice on that page is then not seen. A dialog that closes at once should notify the page beneath it.
 - There are no optimistic values. Show `save.pending`, and `:set` the reply in `on_success` when a new read would take long.
 - A command without a `timeout` gets 60 s, in a query too, so a hung write can't hold a closing viewer.
-- A viewer that is closed during a write keeps drawing "Saving…" and closes when the write ends. If it fails, the viewer stays open with the error.
+- A viewer that is closed during a write keeps drawing "Saving…" and closes when the write ends. If it fails, the viewer stays open with the error. For a mutation that saves nothing, such as a launch, set `closing = "Opening board…"` to say what runs.
 
 ### Work and the divider
 

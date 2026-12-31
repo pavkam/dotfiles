@@ -1101,10 +1101,11 @@ end
 -- A closed viewer stays on screen until its writes are done, and stays open
 -- when one fails, so nothing typed is lost.
 function app:holds_close()
-  if ui.saving(self) then
+  local saving, work = ui.saving(self)
+  if saving then
     if not self.closing then
       self.closing, self.close_failed = true, nil
-      self:notify("Saving… Closes when done", "progress")
+      self:notify(work .. " Closes when done", "progress")
       self.needs_frame = true
     end
     return true

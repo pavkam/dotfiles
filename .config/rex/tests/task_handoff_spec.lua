@@ -162,7 +162,7 @@ describe("The Tasks board and other panes", function()
       remote()
       launched()
       for i = 1, 3 do -- each failure doubles the rest
-        fail(open("status"), "Rex is busy")
+        fail(open("status"), i == 1 and 'exec: "rex": executable file not found in $PATH' or "Rex is busy")
         pass(2, 2 ^ i + 1)
       end
       assert.falsy(app.closed)
@@ -261,6 +261,7 @@ describe("The Tasks board and other panes", function()
       pass()
       app.closed = true
       assert.is_true(app:holds_close()) -- the launch has not ended
+      has(pass(), "Opening board… Closes when done")
       reply(launches[1], { block_id = "other" })
       pass()
       assert.is_false(app:holds_close())
