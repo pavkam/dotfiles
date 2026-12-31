@@ -1523,7 +1523,7 @@ function app:palette(opts)
   owner.palette_recent = owner.palette_recent or {}
   local rank = {}
   for i, id in ipairs(owner.palette_recent) do rank[id] = i end
-  local groups, known, entries, send = {}, {}, {}, nil
+  local groups, known, entries, send, send_row = {}, {}, {}, nil, nil
   local function group(name)
     if not known[name] then
       known[name] = true
@@ -1543,7 +1543,7 @@ function app:palette(opts)
       section = rank[item.id] and "Recent" or item.section or "Current view",
     }
     group(entry.section)
-    if item.action == "paste_work" then send = item end
+    if item.action == "paste_work" then send, send_row = item, entry end
     entries[#entries + 1] = entry
   end
   table.sort(entries, function(a, b)
@@ -1559,7 +1559,7 @@ function app:palette(opts)
     id_of = function(entry) return entry.item.id end,
     search_text = function(entry)
       local item = entry.item
-      return table.concat({ entry.label, item.short or "", item.key or "", item.alias or "", entry.keys,
+      return table.concat({ item.label, item.short or "", item.key or "", item.alias or "", entry.keys,
         item.section, item.topic or "", item.description or "" }, " ")
     end,
     on_open = function(_, entry)
@@ -1610,6 +1610,13 @@ function app:palette(opts)
       end
       local entry = list:current()
       description.hidden = h < 5
+      if send then
+        -- Without room for the description, the row itself says who gets the text.
+        local row = send_row
+        local used = 4 + (row.icon and ui.width(row.icon) + 1 or 0) + ui.width(row.detail)
+        row.label = description.hidden and send.target and not send.disabled
+          and ui.send_label(owner, send.target, w - used) or send.label
+      end
       if description.hidden then return end
       description.text = entry and (entry.item.description or entry.label) or ""
       description:prepare(w)

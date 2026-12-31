@@ -172,9 +172,16 @@ local function targets(host, only)
 end
 
 -- The name of a pane that can receive text. Agents look as they do everywhere.
-local function target_name(app, item)
-  if item.agent then return ui.agent({ name = item.label, program = item.agent, icons = app.icons })[1] end
-  return ui.identity(item.label, item.program, app.icons)
+-- In a narrow width the name matters more than its icon.
+local function target_name(app, item, width)
+  if item.agent then
+    return ui.agent({ name = item.label, program = item.agent, icons = app.icons }, { width = width })[1]
+  end
+  local name = ui.identity(item.label, item.program, app.icons)
+  if not width or ui.width(name) <= width then return name end
+  local label = ui.text(item.label)
+  local icon = ui.width(name) - ui.width(label)
+  return ui.fit_head(width - icon < math.min(6, ui.width(label)) and label or name, width)
 end
 
 -- The one pane that a send goes to, or nil when there is none or a choice.
@@ -191,9 +198,12 @@ function ui.send_target_query(host)
     fetch = function() return { target = ui.send_target(host) } end }
 end
 
-function ui.send_label(app, target)
-  if target then return "Send to " .. ui.fit_head(target_name(app, target), 28) end
-  return "Send to work pane"
+-- With a width the label keeps as much of the name as fits.
+function ui.send_label(app, target, width)
+  if not target then return "Send to work pane" end
+  local label = "Send to " .. ui.fit_head(target_name(app, target), 28)
+  if not width or ui.width(label) <= width then return label end
+  return "To " .. target_name(app, target, math.max(1, width - 3))
 end
 
 local function paste(host, id, text)

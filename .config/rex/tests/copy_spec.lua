@@ -488,6 +488,59 @@ describe("The clipboard", function()
       assert.are.equal(2, #pasted)
     end)
 
+    it("name the pane in the row of a small Actions card, and keep to it", function()
+      local work = pane("work", "claude")
+      work.label = "inbox-development"
+      local function card(w, h) return (table.concat(page:frame(w, h), "\n"):gsub("\27%[[%d;]*m", "")) end
+      page:handle("palette")
+      page:handle("text", "send")
+      local pending = card(24, 9)
+      assert.is_truthy(pending:find("Send to", 1, true))
+      assert.is_nil(pending:find("inbox", 1, true))
+      pass()
+      local named = card(24, 9)
+      assert.is_truthy(named:find("To " .. ui.identity_glyph("claude") .. " inbox-", 1, true), named)
+      assert.is_truthy(named:find("⌃V", 1, true) and named:find("❯", 1, true))
+      assert.is_nil(named:find("work pane", 1, true))
+      assert.is_truthy(card(60, 9):find("Send to " .. ui.identity_glyph("claude") .. " inbox-development", 1, true))
+      -- With room for the description the row keeps the name of the command.
+      local roomy = card(100, 40)
+      assert.is_truthy(roomy:find("Send to work pane", 1, true))
+      assert.is_truthy(roomy:find("Send to " .. ui.identity_glyph("claude") .. " inbox-development", 1, true))
+      assert.are.equal(named, card(24, 9))
+      -- The row is found by the same words as before.
+      page:handle("text", " to work pane")
+      assert.is_truthy(card(24, 9):find("inbox-", 1, true))
+      work.pid = 999
+      page:handle("open")
+      pass()
+      finish()
+      assert.are.same({}, pasted, "The agent that was named is another one now")
+    end)
+
+    it("name no pane in a small Actions card when nothing can be sent", function()
+      pane("work", "zsh")
+      value = nil
+      page:handle("palette")
+      page:handle("text", "send")
+      page:frame(46, 9)
+      pass()
+      local text = table.concat(page:frame(46, 9), "\n"):gsub("\27%[[%d;]*m", "")
+      assert.is_truthy(text:find("Send to work", 1, true) and text:find("Nothing selected", 1, true), text)
+    end)
+
+    it("name a shell in a small Actions card, without its icon where that takes the name's place", function()
+      pane("development", "zsh")
+      local target = ui.send_target(host)
+      local icon = ui.icon("shell")
+      assert.are.equal("Send to " .. icon .. "development", ui.send_label(page, target))
+      for width, label in pairs({ [40] = "Send to " .. icon .. "development", [16] = "To " .. icon .. "development",
+        [12] = "To " .. icon .. "develo…", [9] = "To devel…", [3] = "To …" }) do
+        assert.are.equal(label, ui.send_label(page, target, width))
+        assert.is_true(ui.width(label) <= math.max(width, 4))
+      end
+    end)
+
     it("refuse control characters and several lines without bracketed paste", function()
       pane("work", "zsh")
       for _, text in ipairs({ "a\27[2J", "a\nb" }) do
