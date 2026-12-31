@@ -320,6 +320,11 @@ function M.new(ui, fs, ops, opts)
         return err or "Could not publish this Files pane’s directory"
       end
       published, panel.published_marks = loc, 0
+      -- A later folder replaces this, and closing does not wait for it.
+      app:effect("pane-label", function(exec)
+        panes.relabel(loc, exec)
+        return false
+      end, { quiet = true })
     end
     return found.warning
   end
@@ -760,21 +765,21 @@ function M.new(ui, fs, ops, opts)
     return id
   end
 
-  -- A picker or confirmation may stay open while another pane navigates.
-  local function current_target(source, destination)
-    if not same(panel.loc, source.loc) then
-      app:notify("Source directory changed. Choose the Files pane again.", "warning")
-      return
-    end
+  -- A picker or confirmation may stay open while another pane navigates. found is
+  -- the destination when it has just been looked up. Returns it as it is now, or
+  -- nil and the reason why it cannot be used.
+  local function current_target(source, destination, exec, found)
+    local moved = "Source directory changed. Choose the Files pane again."
+    if not same(panel.loc, source.loc) then return nil, moved end
     if destination.custom then return destination end
-    local target, err = panes.get(destination.id)
-    if not target then
-      app:notify(err or "The selected Files pane is unavailable", "warning")
-    elseif target.id ~= destination.id or not same(target.loc, destination.loc) then
-      app:notify("The selected Files pane changed directory. Choose a pane again.", "warning")
-    else
-      return target
+    local target, err = found, nil
+    if not target then target, err = panes.get(destination.id, exec) end
+    if not target then return nil, err or "The selected Files pane is unavailable" end
+    if target.id ~= destination.id or not same(target.loc, destination.loc) then
+      return nil, "The selected Files pane changed directory. Choose a pane again."
     end
+    if not same(panel.loc, source.loc) then return nil, moved end
+    return target
   end
 
   local function snapshot_target(target)
@@ -785,15 +790,27 @@ function M.new(ui, fs, ops, opts)
   end
 
   -- The native split can return before its viewer has read the directory over SSH.
+  -- Looks twice a second, one look at a time. ready(destination, exec, close, found)
+  -- goes on.
   local function await_directory(id, loc, ready)
-    local destination = { id = id, loc = loc }
-    if panes.get(id) then ready(destination) return end
+    local destination, problem = { id = id, loc = loc }, nil
+    local page
     local function cancel()
       app:pop()
       app:notify("Cancelled · New Files pane stays open", "info")
     end
+    local function look(delay)
+      page:effect("look", function(exec)
+        local found, err = panes.get(id, exec)
+        problem = err
+        if found then return ready(destination, exec, function() app:pop() end, found) end
+        look(0.5)
+        return false
+      end, { delay = delay })
+    end
     local deadline = os.time() + 60
-    app:push(ui.app{
+    page = ui.app{
+      host = app.host,
       body = ui.column{
         ui.status{ left = {{"Opening Files pane", "title"}} },
         ui.label{ text = fs.format(loc) },
@@ -802,38 +819,36 @@ function M.new(ui, fs, ops, opts)
       hints = { { "Esc", "Cancel", "muted", action = "quit" } },
       on_key = function(_, key) if key == "quit" then cancel() return true end end,
       on_tick = function(_, now)
-        local target, err = panes.get(id)
-        if target then
-          app:pop()
-          ready(destination)
-          return true
-        elseif now >= deadline then
-          app:pop()
-          app:notify(err or "The new Files pane did not publish its directory", "warning")
-          return true
-        end
-        return false
+        if now < deadline then return false end
+        app:pop()
+        app:notify(problem or "The new Files pane did not publish its directory", "warning")
+        return true
       end,
-    })
+    }
+    app:push(page)
+    look()
   end
 
   local function choose_pane(title, picked, focus_new, enter_path)
     if not panes then app:notify("Files pane registry unavailable", "warning") return end
-    local targets, err = panes.list()
-    if not targets then app:notify(err or "Could not list Files panes", "warning") return end
-    local own = panes.get(panes.id)
-    local source = { id = panes.id, label = own and own.label or panes.label or "Files",
-      loc = at(panel.loc, panel.loc.path) }
+    local source = { id = panes.id, label = panes.label or "Files", loc = at(panel.loc, panel.loc.path) }
     -- Preserve the exact ID and location the user saw, including when the
     -- registry updates its own target records in place while a dialog is open.
     local choices = {}
-    for i, target in ipairs(targets) do choices[i] = snapshot_target(target) end
-    local function select_target(destination)
-      local target = current_target(source, destination)
-      if target then picked({ source = source, destination = snapshot_target(target) }) end
+    local function load_panes(exec)
+      local targets, err, own = panes.list(exec, true)
+      if not targets then return nil, err end
+      source.label = own and own.label or source.label
+      for i, target in ipairs(targets) do choices[i] = snapshot_target(target) end
+      return choices, nil, own
     end
-    local here = own and { window_id = own.window_id, session_id = own.session_id } or nil
-    transfer_ui.pick(app, title, choices, select_target, function()
+    local function select_target(destination, exec, close, found)
+      local target, why = current_target(source, destination, exec, found)
+      close()
+      if not target then return app:notify(why, "warning") end
+      picked({ source = source, destination = snapshot_target(target) })
+    end
+    transfer_ui.pick(app, title, load_panes, select_target, function()
       if enter_path then
         return enter_path({ source = source, destination = { custom = true, loc = source.loc } }, choices)
       end
@@ -850,16 +865,17 @@ function M.new(ui, fs, ops, opts)
       end, { { icon = "↗", label = "From", value = fs.format(source.loc) } },
         { base = source.loc, directories = true, panes = choices, placeholder = "Path or ssh://host/path",
           read = true, verb = "&Open pane" })
-    end, here, enter_path and "E&nter path" or nil)
+    end, enter_path and "E&nter path" or nil)
   end
 
   local function refresh_after_write(jobs, method, work)
     local errors = {}
+    panel.wrote = (panel.wrote or 0) + 1
     -- A viewer that is shutting down shows nothing more.
     local err = not work.finishing and load(work.exec) or nil
     if err then errors[#errors + 1] = fs.format(panel.loc) .. " · " .. err end
     if not panes then return errors end
-    local targets, list_error = panes.list()
+    local targets, list_error = panes.list(work.exec)
     if not targets then
       errors[#errors + 1] = list_error or "Could not list Files panes for refresh"
       return errors
@@ -886,32 +902,42 @@ function M.new(ui, fs, ops, opts)
     return errors
   end
 
-  local function compare(other_id, other, notify, expected)
-    -- Read both snapshots before touching the local listing or its marks.
-    local found, err = read_folder(panel.loc)
-    if not found then
-      app:notify(fs.format(panel.loc) .. " · " .. (err or "Cannot compare directory"), "warning")
+  -- Marks what differs from the folder of another pane. told: the other pane asks
+  -- for it, and expected is the number of marks it saw here. Otherwise this pane
+  -- asks, and expected is what it saw there. Returns false when it has to wait.
+  local function compare(other_id, other, expected, exec, told)
+    local loc, count, shown, wrote = at(panel.loc, panel.loc.path), mark_count(), panel.shown, panel.wrote
+    if told and count ~= expected then
+      app:notify("Marks changed. Compare again.", "warning")
       return true
     end
-    local theirs, failure = fs.list(other)
+    local found, err = read_folder(loc, exec)
+    if not found then
+      app:notify(fs.format(loc) .. " · " .. (err or "Cannot compare directory"), "warning")
+      return true
+    end
+    local theirs, failure = fs.list(other, exec)
     if not theirs then
       app:notify(fs.format(other) .. " · " .. (failure or "Cannot compare directory"), "warning")
       return true
     end
-    -- A directory read can wait on SSH long enough for the chosen pane to move.
-    local current = panes.get(other_id)
-    if not current or current.id ~= other_id or not same(current.loc, other) then
-      if notify then app:notify("The selected Files pane changed. Choose a pane again.", "warning") end
-      return notify
+    local current = panes.get(other_id, exec)
+    -- Decide here, after the last wait. Marks belong to a question while one is
+    -- open, and a write since the start may have changed what was read.
+    if #app.pages > 0 or panel.wrote ~= wrote then return false end
+    if not current or current.id ~= other_id or not same(current.loc, other) or not same(panel.loc, loc) then
+      if not told then app:notify("The selected Files pane changed. Choose a pane again.", "warning") end
+      return true
     end
-    if expected ~= nil and (notify and (current.marks or 0) or mark_count()) ~= expected then
+    if mark_count() ~= count or not told and (current.marks or 0) ~= expected then
       app:notify("Marks changed. Compare again.", "warning")
       return true
     end
     local neighbors = {}
     for _, entry in ipairs(theirs) do neighbors[entry.name] = entry end
-    local warning = show_listing(found)
-    local count = 0
+    -- Rows that a refresh has brought meanwhile are newer.
+    local warning = panel.shown == shown and show_listing(found) or nil
+    count = 0
     panel.marks, panel.list.marked = {}, {}
     for _, row in ipairs(panel.list.rows) do
       local e = row.item
@@ -922,26 +948,60 @@ function M.new(ui, fs, ops, opts)
       end
     end
     publish_marks()
-    if notify then
-      local ok, err = panes.notify(other_id, "compare", panel.loc, other, expected)
-      if not ok then warning = err or "Could not notify the selected Files pane" end
+    if not told then
+      local ok, problem = panes.notify(other_id, "compare", loc, other, expected)
+      if not ok then warning = problem or "Could not notify the selected Files pane" end
     end
     app:notify(warning or ("Differences marked · %d · Metadata only"):format(count), "info")
     return true
   end
 
+  -- Does what other panes ask for, one after the other. All of it waits while a
+  -- question, a prompt or a write is open here, and what waits keeps its file.
+  local function take_events(exec)
+    local events, changed = panes.events(exec), false
+    for _, event in ipairs(events or {}) do
+      if #app.pages > 0 then
+        panes.later()
+        break
+      end
+      if event.kind == "refresh" then
+        refresh()
+        changed = true
+      elseif same(panel.loc, event.to) then
+        -- Either pane may have navigated while this request waited in the queue.
+        local sender = panes.get(event.source_id, exec)
+        local wait = #app.pages > 0
+        if not wait and sender and sender.id == event.source_id and same(sender.loc, event.from) then
+          wait = not compare(event.source_id, event.from, event.marks or 0, exec, true)
+          changed = true
+        end
+        if wait then
+          panes.later()
+          break
+        end
+      end
+      panes.done(event)
+    end
+    return changed
+  end
   local function poll_panes()
-    local event = panes and panes.poll()
-    if not event then return false end
-    if event.kind == "refresh" then
-      refresh()
-    elseif event.kind == "compare" and same(panel.loc, event.to) then
-      -- Either pane may have navigated while this request waited in the queue.
-      local sender = panes.get(event.source_id)
-      if not sender or sender.id ~= event.source_id or not same(sender.loc, event.from) then return false end
-      return compare(event.source_id, event.from, false, event.marks or 0)
-    else return false end
-    return true
+    if not panes then return end
+    local readers = app.readers or {}
+    if #app.pages > 0 then
+      -- This page stands still under another one, and its answers would be old
+      -- when it goes on. Events start over then. A comparison is asked for again.
+      if readers["pane-events"] then
+        app:cancel_named("pane-events")
+        panes.later()
+      end
+      if readers.compare then
+        app:cancel_named("compare")
+        app:notify("Compare stopped, because something else was opened. Compare again.", "warning")
+      end
+    elseif not readers["pane-events"] and panes.waiting() then
+      app:effect("pane-events", take_events)
+    end
   end
 
   local function clear_marks(path, recursive)
@@ -1005,11 +1065,11 @@ function M.new(ui, fs, ops, opts)
   -- Snapshot the exact source and destination of every item in the question.
   -- Only successful items lose their marks, so a retry targets the remainder.
   local function confirm_jobs(title, method, jobs, select_after, transfer, progress)
-    if transfer and not progress and not current_target(transfer.source, transfer.destination) then return end
     local source = transfer and transfer.source.loc or at(panel.loc, panel.loc.path)
     local function execute(work)
-      if transfer and not current_target(transfer.source, transfer.destination) then
-        return "Destination unavailable or changed. Choose again.", { "Select the destination again." }
+      if transfer then
+        local target, why = current_target(transfer.source, transfer.destination, work.exec)
+        if not target then return "Destination unavailable or changed. Choose again.", { why } end
       elseif not same(panel.loc, source) then
         return nil, "Files shows another folder now. Close this and ask again."
       end
@@ -1264,16 +1324,14 @@ function M.new(ui, fs, ops, opts)
         confirm_jobs(title, "extract", { { from = sources[1], to = dest } }, nil, transfer)
         return
       end
-      if not current_target(transfer.source, transfer.destination) then return end
       local jobs = {}
       for i, src in ipairs(sources) do
         jobs[i] = { from = src, to = dest, directory = entries[i].kind == "directory" }
       end
       transfer_ui.confirm(app, { title = "Archive", source = transfer.source, destination = transfer.destination,
         jobs = jobs, icons = opts.icons }, function(work)
-        if not current_target(transfer.source, transfer.destination) then
-          return nil, "The source or the destination changed. Close this and ask again."
-        end
+        local target, why = current_target(transfer.source, transfer.destination, work.exec)
+        if not target then return nil, why end
         work:step("Packing  " .. ui.display(dest.path:match("[^/]+$")), 0, 1)
         local ok, err, state = ops.archive(sources, dest, work)
         work:step("Packing  " .. ui.display(dest.path:match("[^/]+$")), 1, 1)
@@ -1390,13 +1448,18 @@ function M.new(ui, fs, ops, opts)
     local old = out_of_date(key, entry)
     if old then
       self:notify(old .. " could not be read again. Refresh it before changing files.", "warning")
+    elseif key == "quit" and self.readers and self.readers.compare then
+      self:cancel_named("compare")
+      self:notify("Compare cancelled", "info")
     elseif key == "quit" and next(panel.marks) then
       panel.marks, panel.list.marked, panel.list.mark_range = {}, {}, nil
       publish_marks()
     elseif key == "switch_pane" then
       choose_pane("Switch to Files pane", function(transfer)
-        local ok, err = panes.focus(transfer.destination.id)
-        if not ok then self:notify(err or "Could not focus the selected Files pane", "warning") end
+        self:effect("focus", function(exec)
+          local ok, err = panes.focus(transfer.destination.id, exec)
+          if not ok then self:notify(err or "Could not focus the selected Files pane", "warning") end
+        end)
       end, true)
     elseif key == "new_pane" then open_files(panel.loc, true)
     elseif key == "parent" or key == "backspace" then
@@ -1422,9 +1485,16 @@ function M.new(ui, fs, ops, opts)
       choose_pane("Compare with Files pane", function(transfer)
         local dest, count = transfer.destination, mark_count()
         local function apply()
-          if not current_target(transfer.source, dest) then return end
+          if not same(panel.loc, transfer.source.loc) then
+            return self:notify("Source directory changed. Choose the Files pane again.", "warning")
+          end
           if mark_count() ~= count then self:notify("Marks changed. Compare again.", "warning") return end
-          compare(dest.id, dest.loc, true, dest.marks or 0)
+          self:notify("Comparing…", "info")
+          self:effect("compare", function(exec)
+            if not compare(dest.id, dest.loc, dest.marks or 0, exec) then
+              self:notify("Not compared, because files changed meanwhile. Compare again.", "warning")
+            end
+          end)
         end
         if count + (dest.marks or 0) == 0 then apply() return end
         self:confirm({ ("Replace marks? Here %d · There %d"):format(count, dest.marks or 0),
@@ -1498,7 +1568,8 @@ function M.new(ui, fs, ops, opts)
     on_key = handle,
     on_tick = function(_, now)
       if panel.holding and not held() then resume_reads(true) end
-      return poll_panes() or (panel.next_age ~= nil and (now or os.time()) >= panel.next_age)
+      poll_panes()
+      return (panel.next_age ~= nil and (now or os.time()) >= panel.next_age)
     end,
     -- Check the directory watcher about five times a second; the scheduler
     -- backs off when idle or hidden. Re-list in place when something changed.

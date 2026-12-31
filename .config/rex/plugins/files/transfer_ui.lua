@@ -58,19 +58,12 @@ function M.new(ui, fs, icons)
     return pane.session_name or "Other session", 3
   end
 
-  function transfer.pick(app, title, targets, on_pick, on_new, here, path_label)
-    local ids = pane_ids(targets)
+  -- load(exec) returns the panes, or nil and a reason, and the pane asking. The
+  -- picker is there at once. on_pick(pane, exec, close) looks at the choice again
+  -- and closes the picker, which until then takes the keys.
+  function transfer.pick(app, title, load, on_pick, on_new, path_label)
+    local ids, here, picker = {}, nil, nil
     picked_ids[app] = nil
-    if #targets == 0 then return on_new() end
-    local ordered = {}
-    for i, pane in ipairs(targets) do ordered[i] = pane end
-    table.sort(ordered, function(a, b)
-      local _, ra = where(a, here)
-      local _, rb = where(b, here)
-      if ra ~= rb then return ra < rb end
-      return (a.loc.path or "") < (b.loc.path or "")
-    end)
-    targets = ordered
     local columns = {
       { title = "Directory", min = 6, tail = true, style = "title", value = function(pane) return path_text(pane.loc) end },
       { title = "Host", min = 5, fit = 22, value = function(pane)
@@ -87,21 +80,21 @@ function M.new(ui, fs, icons)
         style = function(pane) return select(2, where(pane, here)) == 1 and "success" or "muted" end },
     }
     local panes = ui.table{
-      items = targets, columns = columns, center_empty = true, open_on_click = true,
+      items = {}, columns = columns, center_empty = true, open_on_click = true, empty = "Reading…",
       search_text = function(pane)
         return table.concat({ pane.id, ids[pane.id], pane.label, host_name(pane.loc),
           pane.loc.path, fs.format(pane.loc), (where(pane, here)) }, " ")
       end,
       on_open = function(_, pane)
         picked_ids[app] = { [pane.id] = ids[pane.id] }
-        app:pop()
-        on_pick(pane)
+        picker:effect("choice", function(exec) on_pick(pane, exec, function() app:pop() end) end)
       end,
     }
     local heading = ui.status{ segments = { { text = title } }, icons = icons }
     local new_pane = ui.button{ label = path_label or "Open &new Files pane", width = path_label and 14 or 23,
       on_press = function() app:pop() on_new() end }
-    return app:push(ui.app{
+    picker = ui.app{
+      host = app.host,
       body = ui.column{
         heading, ui.rule(), panes,
         ui.row{ height = 1, new_pane },
@@ -124,7 +117,29 @@ function M.new(ui, fs, icons)
       end,
       hints = { { "↵", "Choose", "success", action = "open" },
         { "Esc", "Back", "muted", action = "quit" } },
-    })
+    }
+    app:push(picker)
+    picker:effect("panes", function(exec)
+      local targets, err, asking = load(exec)
+      if not targets then
+        panes.empty = ui.readable_error(err or "Could not list Files panes")
+        return
+      elseif #targets == 0 then
+        app:pop()
+        return on_new()
+      end
+      here, ids, panes.empty = asking, pane_ids(targets), nil
+      local ordered = {}
+      for i, pane in ipairs(targets) do ordered[i] = pane end
+      table.sort(ordered, function(a, b)
+        local _, ra = where(a, here)
+        local _, rb = where(b, here)
+        if ra ~= rb then return ra < rb end
+        return (a.loc.path or "") < (b.loc.path or "")
+      end)
+      panes:set_items(ordered)
+    end)
+    return picker
   end
 
   -- Keep identification and location aligned across both endpoints. In a

@@ -162,8 +162,9 @@ local function fixture(opts)
         for _, candidate in ipairs(ctx.order) do
           if candidate ~= id and ctx.targets[candidate] then targets[#targets + 1] = get(candidate) end
         end
-        return targets
+        return targets, nil, get(id)
       end,
+      relabel = function() end,
       set_marks = function(_, count)
         ctx.targets[id].marks = count
         ctx.mark_updates = (ctx.mark_updates or 0) + 1
@@ -191,7 +192,14 @@ local function fixture(opts)
         queue[#queue + 1] = { source_id = id, kind = kind, marks = marks, from = snapshot(from), to = snapshot(to) }
         return true
       end,
-      poll = function() return table.remove(ctx.inbox[id], 1) end,
+      waiting = function() return #ctx.inbox[id] > 0 end,
+      events = function()
+        local events = {}
+        for i, event in ipairs(ctx.inbox[id]) do events[i] = event end
+        return events
+      end,
+      done = function(event) assert(table.remove(ctx.inbox[id], 1) == event, "Events are handled in order") end,
+      later = function() end,
     }
     local icons = opts.icons == true
     local app, panel = commander.new(ui, fs, ops, {
@@ -319,7 +327,9 @@ local function deliver(t, id, kind, from, to)
   eq(format(event.to), to)
   local before = #queue
   t.now = (t.now or os.time()) + 1
+  t.apps[id].needs_frame = nil
   local redraw = t.apps[id]:on_tick(t.now)
+  redraw = redraw or t.apps[id].needs_frame or false
   t.apps[id]:poll_work()
   eq(#queue, before - 1, "Receiver polled its own endpoint")
   return redraw
@@ -796,11 +806,14 @@ for _, change in ipairs({ "navigate", "close" }) do
     if stage == "picker" then choose(app, mirror_id) else accept(app) end
     eq(#t.writes, 0, "Do not write after destination " .. change .. " during " .. stage)
     if stage == "confirmation" then
-      assert(frame(app):find("Destination unavailable", 1, true))
+      local text = frame(app)
+      assert(text:find("Destination unavailable", 1, true))
+      assert(text:find("Files pane", 1, true), "Explain the stale destination")
       app:handle("quit")
+    else
+      assert(notice_text(app) and notice_text(app):lower():find("pane"), "Explain the stale destination")
     end
     eq(page(app), app)
-    assert(notice_text(app) and notice_text(app):lower():find("pane"), "Explain the stale destination")
     eq(app.focus:selected_items()[1].name, "a")
     eq(#t.inbox[server_id], 0, "Same-label, same-directory pane did not receive this transfer")
   end

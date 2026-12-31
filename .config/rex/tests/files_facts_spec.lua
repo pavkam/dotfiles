@@ -85,7 +85,8 @@ describe("Files Git facts", function()
       if path:match("directory_panes%.lua$") then
         return function() return { new = function()
           return { id = "block:00000000", get = function() end, list = function() return {} end,
-            publish = function() return true end, set_marks = function() return true end, poll = function() end }
+            publish = function() return true end, set_marks = function() return true end, relabel = function() end,
+            waiting = function() return false end }
         end } end
       end
       if path:match("watch%.lua$") then

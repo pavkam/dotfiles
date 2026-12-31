@@ -143,16 +143,23 @@ function M.new(host, fs, ui, open)
     return nil, err or unavailable
   end
 
-  -- The other panes. names adds the name of each one's session, for a picker.
+  -- The other panes, and after nil this one. names adds the name of each one's
+  -- session, for a picker.
   function panes.list(exec, names)
     local found, err = command(exec, { "ls", "-1", root })
     if not found then return nil, err end
     local ids = {}
     for key in found:gmatch("[^\n]+") do
       local id = "block:" .. key
-      if key ~= me and uuid(id) then ids[#ids + 1] = id end
+      if uuid(id) then ids[#ids + 1] = id end
     end
-    return resolve(ids, exec, names)
+    local items, problem = resolve(ids, exec, names)
+    if not items then return nil, problem end
+    local others, asking = {}, nil
+    for _, item in ipairs(items) do
+      if item.id == host.block_id then asking = item else others[#others + 1] = item end
+    end
+    return others, nil, asking
   end
 
   local function state(loc, marks)
