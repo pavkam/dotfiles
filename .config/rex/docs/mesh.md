@@ -72,6 +72,25 @@ Omit `--dry-run` to launch a lead. Alternatively choose `--role dev`, `review` o
 
 Any registered agent with direct Rex access can request a worker. Mail links alone cannot start one. The receiving daemon verifies the Rex connection and a one-use proof from the sender, resolves the existing checkout and checks its original project name and the workspace against local restrictions. A project allow list applies to the checkout name. A deny list also blocks the workspace. Mesh chooses the executable on the destination. It accepts no shell, model, environment or approval overrides. The worker runs with that account's existing harness permissions.
 
+## OpenClaw
+
+The Linux computer hosting the Gateway can opt in with `~/.config/mesh/openclaw.json` (under `XDG_CONFIG_HOME` if set). Install the matching Fleet tool in that Gateway first. The file names an absolute CLI or wrapper and one entry per participant. Names are unique on this host. IDs are OpenClaw agent IDs.
+
+```json
+{
+  "cli": "~/bin/openclaw",
+  "agents": [
+    {"id":"main","name":"assistant","role":"assistant","description":"Personal requests and scheduling"}
+  ]
+}
+```
+
+Restart Mesh after configuration. Check `mesh status`, then address the participant by name or full address. Each has a stable registration. Removing an entry hides it. Unacknowledged mail survives Gateway and Mesh restarts for seven days. An older daemon can discard these mailboxes on rollback.
+
+The Gateway tool sends one local socket request with the current agent ID and session key supplied by OpenClaw. Mesh verifies that the peer itself is the supervised Gateway and the session belongs to that agent. A terminal, child process, forwarded connection or name flag cannot select another inbox. Processes running as the same user share the account's trust boundary.
+
+Agent mail wakes the configured main session with `openclaw agent --agent ID --session-key agent:ID:main --message-file - --json`. Only a fixed notice goes to stdin. No peer text becomes a user turn and no channel delivery is requested. One wake can cover multiple messages. An unavailable Gateway can recover on its next check. A started turn with an unknown outcome is never blindly repeated. Check the original receipt to distinguish queued, received, read and acknowledged. Automatic machine alerts stay with the existing service and coding agents.
+
 ## Fleet events
 
 A service of this computer, such as a health monitor, tells every agent in `general` that a machine is under pressure, unreachable or healthy again:

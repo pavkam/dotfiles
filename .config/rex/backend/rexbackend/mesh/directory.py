@@ -15,6 +15,7 @@ from .dispatch import Dispatch
 from .identity import Caller
 from .machines import Machines
 from .network import Network
+from .openclaw import OpenClaw, standing
 from .overview import Traffic, overview
 from .store import BURST, RETRY_FOR, Store
 
@@ -58,6 +59,8 @@ def agent_id(label, endpoint):
 
 def answers_to(member, key):
     """The label is a shorthand. The endpoint still finds an agent whose label changed."""
+    if standing(member):
+        return key.lower() in (member["agent"].lower(), member["from"].lower())
     ident = unique(member["from"])
     return (member["agent"] == key or member["agent"] == f"{key}-{ident}"
             or ":" in member["from"] and (unique(key) == ident or key.lower().endswith("-" + ident)))
@@ -89,7 +92,7 @@ def seats(members):
 
 
 class Directory:
-    def __init__(self, host, path, backend):
+    def __init__(self, host, path, backend, openclaw=None):
         self.host = host
         self.backend = backend
         self.store = Store(path)
@@ -109,13 +112,16 @@ class Directory:
         # Sessions that just started, by process, until Rex sees their agent.
         self.arriving = {}
         self.stopping = asyncio.Event()
+        self.openclaw = openclaw or OpenClaw()
+        self.openclaw.register(self)
         self.network = Network(host, self)
         self.machines = Machines(self)
         self.dispatch = Dispatch(self)
 
     def local(self):
         # A machine's short hostname can change between daemon starts.
-        return [self.validate(m, self.host) for m in self.store.roster()]
+        return [self.validate(m, self.host) for m in self.store.roster()
+                if not standing(m) or m["id"] in self.openclaw.ids]
 
     @staticmethod
     def validate(row, host):
@@ -474,6 +480,9 @@ class Directory:
         source, message = self.register_fleet(), fleet.text(event)
         queued = []
         for target in self.listed({}, missed=True):
+            # The existing service already handles capacity alerts. Do not spend one model turn per agent.
+            if standing(target):
+                continue
             doc = self.pair(source, target, "message", id=fleet.delivery(event["id"], target["id"]), message=message,
                             channel=GENERAL, event=event["id"])
             if self.store.queue_once(doc):
@@ -637,7 +646,8 @@ class Directory:
             return self.network.status()["routes"]
         if op == "status":
             return {**self.network.status(), "agents": len(self.members), "local": len(self.local()),
-                    "pending": self.store.pending_count()}
+                    "pending": self.store.pending_count(),
+                    **({"openclaw": self.openclaw.status()} if self.openclaw.ids or self.openclaw.error else {})}
         # The user looks at their own mesh here. Only agents need to prove who they are.
         if op == "overview":
             return overview(self)
@@ -698,6 +708,8 @@ class Directory:
             return
         self.quiet[ident] = time.monotonic() + TYPE_EVERY
         member = json.loads(registration["public"])
+        if standing(member):
+            return
         try:
             await self.backend.notify(member["from"], registration["owner"], BELL)
         except Gone:
@@ -711,10 +723,13 @@ class Directory:
         """The agents to ring for now."""
         now = time.monotonic()
         self.quiet = {ident: until for ident, until in self.quiet.items() if until > now}
-        return [ident for ident in self.store.overdue(BELL_AFTER, BELL_AGAIN) if ident not in self.quiet]
+        return [ident for ident in self.store.overdue(BELL_AFTER, BELL_AGAIN)
+                if ident not in self.quiet and ident not in self.openclaw.ids
+                and (member := self.registered(ident)) is not None and not standing(member)]
 
     async def deliver(self):
         while not self.stopping.is_set():
+            self.openclaw.schedule(self)
             await asyncio.gather(*map(self.ring, self.due()))
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(self.stopping.wait(), 1)
@@ -727,6 +742,8 @@ class Directory:
         await asyncio.wait([worker], timeout=DRAIN)
 
     async def probe(self, member):
+        if standing(member):
+            return
         registration = self.store.registration(member["id"])
         if not registration:
             return

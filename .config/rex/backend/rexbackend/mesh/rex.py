@@ -190,6 +190,8 @@ class Rex(Backend):
         return matching(UUID, caller.claims.get("CODEX_THREAD_ID")) if caller.program == "codex" else ""
 
     def proves(self, owner, caller):
+        if owner.startswith("openclaw/"):
+            return False
         pid, thread = re.fullmatch(r"[\w-]+/(\d+):?(.*)", owner).groups()
         return self.thread(caller) == thread if thread else int(pid) == caller.pid
 

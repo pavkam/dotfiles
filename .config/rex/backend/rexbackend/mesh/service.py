@@ -21,6 +21,7 @@ from .backend import load
 from .directory import Directory
 from .identity import identify, peer_pid
 from .network import Link
+from .openclaw import OpenClaw
 
 
 RESTART = "The daemon runs other code than this command. Run mesh stop && mesh start after an upgrade."
@@ -78,7 +79,7 @@ def open_service(home, path, op, backend):
         backend.require()
         env = dict(os.environ, MESH_HOME=str(home))
         # The daemon serves every agent, so it belongs to none.
-        for key in (*backend.claims(), "REX_SESSION", "MESH_AGENT"):
+        for key in (*backend.claims(), "REX_SESSION", "MESH_AGENT", "MESH_DESCRIPTION"):
             env.pop(key, None)
         proc = subprocess.Popen([sys.executable, *COMMAND, "daemon"], cwd=home, env=env,
                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -192,7 +193,7 @@ async def serve(home, path, backend):
         # Earlier versions wrote mail to files here.
         shutil.rmtree(home / "mail", ignore_errors=True)
         backend.folder = Path(path).parent
-        directory = Directory(hostname(), home / "mail.sqlite3", backend)
+        directory = Directory(hostname(), home / "mail.sqlite3", backend, OpenClaw.load())
         stopped = asyncio.Event()
         loop = asyncio.get_running_loop()
         for sig in (signal.SIGTERM, signal.SIGINT):
@@ -214,6 +215,8 @@ async def serve(home, path, backend):
                         result = {"running": False}
                     elif args["op"] == "dispatch":
                         result = await directory.dispatch.accept(args, peer_pid(writer.get_extra_info("socket")))
+                    elif args["op"] == "openclaw":
+                        result = await directory.openclaw.tool(directory, peer_pid(writer.get_extra_info("socket")), args)
                     elif args["op"] in ("start", "status", "overview"):
                         op = "status" if args["op"] == "start" else args["op"]
                         result = {"running": True, "pid": os.getpid(), "build": BUILD,

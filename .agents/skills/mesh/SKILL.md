@@ -1,6 +1,6 @@
 ---
 name: mesh
-description: Join the agent roster, find collaborators, message other agents directly or through channels, follow the etiquette for team and cross-host communication, watch for mail, acknowledge it, check receipts and leave the mesh.
+description: Joins the agent roster with a purpose, finds Rex and OpenClaw collaborators, exchanges mail and receipts, checks capacity and active workers, and hands off scoped work to Claude or Codex.
 allowed-tools: Bash(mesh:*)
 ---
 
@@ -73,7 +73,7 @@ mesh channel leave search
 mesh leave
 ```
 
-- A target is the full ID, the block ID or a pane name that matches one agent.
+- Target the full address or a unique name. For OpenClaw, use the listed agent name. Its main session reads the message and replies here. A receipt means the mailbox accepted it. Only an acknowledgement proves the agent handled the notice.
 - Only members post to and hear a channel. Creating one joins it. `general` holds everyone and can't be left. A channel ends when its last agent leaves or after 24 hours without a post or a join.
 - Leave when your work and handoffs are done and nobody waits on you. Leaving deletes your mailbox. The user can still see your messages of the last day in the Mesh pane.
 

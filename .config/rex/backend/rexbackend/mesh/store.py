@@ -97,6 +97,8 @@ class Store:
         with self.db:
             # What an agent has not read yet stays for as long as it runs, and so does the receipt.
             self.db.execute("DELETE FROM inbox WHERE created<? AND (kind!='message' OR ack!=0)", (now - KEEP_FOR,))
+            self.db.execute("""DELETE FROM inbox WHERE created<? AND agent IN
+                               (SELECT id FROM agents WHERE owner LIKE 'openclaw/%')""", (now - FLEET_FOR,))
             # A fleet event stays longer, so that a late retry does not tell anyone twice.
             self.db.execute("""DELETE FROM outbox WHERE created<? AND status!='received'
                                AND json_extract(document,'$.event') IS NULL""", (now - KEEP_FOR,))
@@ -193,6 +195,10 @@ class Store:
                                 [(row["agent"], row["id"]) for row in rows])
             for row in rows:
                 self.tracked(row["id"], "read")
+
+    def unnoticed(self):
+        return [r[0] for r in self.db.execute("""SELECT DISTINCT agent FROM inbox
+                    WHERE kind='message' AND ack=0 AND noticed IS NULL""")]
 
     def overdue(self, after, again):
         """The agents with mail that is this many seconds old and unacknowledged, and when they were told about it

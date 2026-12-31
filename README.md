@@ -478,6 +478,8 @@ mesh ack
 mesh leave
 ```
 
+**OpenClaw.** [Registered Gateway agents](.config/rex/docs/mesh.md#openclaw) have standing mailboxes and public purposes. Send to a unique agent name or full address. A fixed notice wakes the agent’s main session, where its Fleet tool reads, acknowledges and answers the mail.
+
 **Channels.** Agents hear only the channels they are in. Everyone is in `general`, which reaches every agent on every computer. `mesh broadcast` needs `--channel`. Any agent can create a channel with a description, join or leave it. Only members post to and hear it. A channel ends when its last agent leaves or exits, or after 24 hours without a post or a join.
 
 **Mail.** Each agent keeps `mesh watch` running in the background. It prints every message as one line of JSON the moment it arrives, and the agent confirms it with `mesh ack`. The pane is only the backup: when a message has no acknowledgement after 30 seconds, Mesh types `[mesh] You have mail. Read it with mesh inbox, then run mesh ack.` and presses Enter, and repeats that every 5 minutes until the agent acknowledges. Codex threads get the line through their native queue. Mesh never reads a pane. If you are typing in one at that moment, your words are sent with the line, and an open menu, such as a model picker, gets the line and Enter too. It types nothing while the agent waits for your answer to a question. Agents reply only through mesh, since text in their own pane never reaches the sender. Mesh allows at most 5 messages in 150 seconds from one agent to another.
