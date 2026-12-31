@@ -128,7 +128,11 @@ describe("Open History events and attachments", function()
         assert.is_false(drawing, "A frame started a command")
         local request = options and options.stdin or {}
         requests[#requests + 1] = request
+        -- Count what the open reader waits for, not the board below it.
         local held = request.since ~= nil
+        if held and request.op == "screen" and request.limit > 1 then
+          return { kill = function() end, running = function() return true end }
+        end
         if held then waiting = waiting + 1 end
         local job = {}
         function job.running() return held and request.since == board.revision and not board.broken end

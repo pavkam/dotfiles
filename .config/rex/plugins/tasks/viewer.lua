@@ -6,14 +6,14 @@ local viewer_panes = ui:viewer_panes(rex)
 local backend = require("dot.backend")
 local store = dofile(ui.plugin_dir() .. "store.lua")
 local limits = dofile(ui.plugin_dir() .. "limits.lua")(ui)
-local app, state, failure
+store.read_pages = dofile(ui.plugin_dir() .. "pages.lua")
+local app, state
 -- Redirect detached resource views left open across a live reload.
 local initial_tab = rex.args.collection
 if initial_tab == "dependencies" or initial_tab == "conflicts" then initial_tab = "details" end
 if initial_tab == "details" or initial_tab == "scopes" or initial_tab == "artifacts" then
   rex.args.collection = nil
 end
-local last_poll = 0
 local board = rex.args.board
 -- A plain SSH pane resolves its repository once. Child panes inherit it.
 local pane_remote = type(rex.args.repository) == "table"
@@ -911,6 +911,7 @@ local collections = { history = history, timeline = activity, ready = ready, sco
 list = records
 local function forget_deleted_project()
   notice, notice_until = nil, nil
+  store.forgotten = (store.forgotten or 0) + 1
   -- A snapshot from before deletion may contain rows that no longer exist.
   for _, view in pairs(collections) do
     if view ~= list and #view.items > 0 then
@@ -1162,15 +1163,14 @@ function store.ask(exec, view, request, context)
     context.wait()
   end
   local argv, opts = command(request, true)
-  local data, problem
-  if context then data, problem = decode(exec(argv, opts))
-  else data, problem = decode(store.fetch(exec, argv, opts, view)) end
-  last_poll = os.time()
+  local data, problem, transient
+  if context then data, problem, transient = decode(exec(argv, opts))
+  else data, problem, transient = decode(store.fetch(exec, argv, opts, view)) end
   if not data and (request.timeout or request.live) and problem and problem:find("Unknown field", 1, true) then
     live_reads, request.timeout, request.live = false, nil, nil
     return store.ask(exec, view, request, context)
   end
-  return data, problem
+  return data, problem, transient
 end
 
 -- An open record. One query reads it, and another waits for news of it: a fetch
@@ -1236,28 +1236,6 @@ function store.follow(view, opts)
     end)
   end
   read_record(true)
-end
-
-local function fetch(view, request, foreground, apply)
-  if not foreground and view.pending_read then return false end
-  if live_reads and not foreground and request.since and type(rex.exec) == "table" and rex.exec.start then
-    -- A long wait costs one store process per 50 s on an unchanged board; any
-    -- change still returns at once.
-    request.timeout = 50
-  end
-  local argv, opts = command(request, true)
-  local started = store.read(view, argv, opts, function(result, err)
-    last_poll = os.time()
-    local data, failure, transient = decode(result, err)
-    if not data and (request.timeout or request.live) and failure and failure:find("Unknown field", 1, true) then
-      live_reads, request.timeout, request.live = false, nil, nil
-      return fetch(view, request, foreground, apply)
-    end
-    if data and take_reply(view, data, request.since) then return true end
-    return apply(data, failure, transient) or (data and data.activity) ~= nil
-  end, foreground)
-  if request.timeout and view.pending_read then view.pending_read.revision_wait = true end
-  return started
 end
 
 local function styled(text, style) return { { text, style } } end
@@ -1648,7 +1626,7 @@ local function select_list()
     if list.query ~= "" then list:filter("") end
   end
   state.next_cursor, state.revision, state.watch_revision, state.stamp = nil, nil, nil, nil
-  state.advance, state.more_error, state.fold_request = nil, nil, nil
+  state.advance, state.fold_request = nil, nil
 end
 local collection_title
 local function configure_tabs()
@@ -1758,84 +1736,118 @@ for _, view in pairs(collections) do
   view.loading_label = "" -- The footer divider already shows the pending read.
 end
 
-local function waiting_for_page()
-  return app.loading and not state.keep_content
+-- Rows are on screen once state.revision is known. Before that the board is
+-- waiting, or unavailable when the read failed.
+function store.board_status()
+  if state.revision ~= nil then return "ready" end
+  if app.readers and app.readers.tab then return "waiting" end
+  local read = app:observed(rex.args.ssh and "target" or "page")
+  if not read then return end
+  return read.error and not read.fetching and "unavailable" or "waiting"
+end
+local function waiting_for_page() return store.board_status() == "waiting" end
+local function unavailable_board() return store.board_status() == "unavailable" end
+
+function store.board_problem()
+  local read = app:observed(rex.args.ssh and "target" or "page")
+  if read and read.error and not read.fetching then
+    return read.error .. (state.revision ~= nil and " · ⌃R to retry" or "")
+  end
+  local news = app:observed("news")
+  return news and news.error or nil
 end
 
 local batch_size = 25
-local choose_board
+local choose_board, load_page
+do -- Only load_page is needed below.
+local function hides_finished() return lists_work() and not finished.checked or nil end
+local function fold_list(folded)
+  if not tree_active() or not next(folded) then return end
+  local ids = {}
+  for id in pairs(folded) do ids[#ids + 1] = tostring(id) end
+  table.sort(ids)
+  return table.concat(ids, ",")
+end
+local function board_key(name, folded)
+  return { "tasks", name, board or "local", tostring(board_folder or ""), state.tab, scope_id() or false,
+    hides_finished() or false, fold_list(folded) or "" }
+end
+local function key_name(key)
+  local parts = {}
+  for i, part in ipairs(key) do parts[i] = tostring(part) end
+  return table.concat(parts, "\n")
+end
+local function board_request(folded, cursor, limit)
+  return { op = "screen", id = scope_id(), tab = state.tab, locate = locating or nil, remember = picked,
+    hide_finished = hides_finished(), folded = fold_list(folded), limit = limit, cursor = cursor }
+end
 
--- Refresh the loaded prefix as one snapshot. A continuation normally reads only
--- the next batch. If the board changed between reads, rebuild from the start.
-local function load_page(options)
-  options = options or {}
-  local quiet, extend, fold = options.quiet, options.extend, options.fold
-  if quiet and (app.pending_read or (app.readers and app.readers.tab) or state.unavailable == "manual") then return false end
-  app:cancel_named("tab")
-  if rex.args.ssh then
-    if app.pending_read then return false end
-    state.keep_content, state.unavailable, failure = false, nil, nil
-    local argv = ui.command(ui.plugin_dir() .. "resolve.lua", {
-      source_block = rex.args.source_block, ssh = rex.args.ssh, repository = rex.args.repository,
-    })
-    argv[#argv + 1] = "--json"
-    return app:read_async(argv, { timeout = 45 }, function(result, err)
-      local target, problem = decode(result, err)
-      if not target then
-        app:cancel_named("tab")
-        state.unavailable, failure = "manual", problem
-        return true
+-- A plain SSH pane finds its repository once, for all tabs.
+local function find_board()
+  local argv = ui.command(ui.plugin_dir() .. "resolve.lua", {
+    source_block = rex.args.source_block, ssh = rex.args.ssh, repository = rex.args.repository,
+  })
+  argv[#argv + 1] = "--json"
+  local key = { "tasks", "target", rex.args.source_block or "", tostring(rex.args.ssh.id) }
+  local before = app:observed("target")
+  app:observe("target", { key = key, stale = math.huge, keep = 0, fetch = function(exec)
+    return decode(exec(argv, { timeout = 45 }))
+  end }, function(target, result)
+    if not target or result.error then return end
+    rex.args.repository, rex.args.ssh = target, nil
+    pane_remote, remote = true, true
+    app:unobserve("target")
+    -- A tab that has not settled yet reads by itself.
+    if not (app.readers and app.readers.tab) then load_page{ after = state.first_row } end
+  end)
+  if before and before.error then ui.queries(app.host):invalidate(key) end
+end
+
+-- Wait for the next revision. The reply that brings it is also the first batch
+-- of the new rows. again replaces the request that is open or was due.
+local function follow_board(again)
+  local key = board_key("news", state.folded)
+  app:observe("news", { key = key, pulse = false, keep = 0,
+    -- Keep visible decision queues current while the user answers in another pane.
+    every = 1, idle_every = rex.args.collection == "decisions" and 1 or 10, hidden_every = 30,
+    fetch = function(exec, context)
+      local request = board_request(state.folded, nil, math.min(100, math.max(batch_size, #list.items)))
+      -- After a failure ask at once whether the board is back. It would hold a
+      -- request with a revision until something changes.
+      local failed = app:observed("news").error or app:observed("page").error
+      if not failed then
+        request.since, request.since_watch, request.stamp = state.revision, state.watch_revision, state.stamp
       end
-      rex.args.repository, rex.args.ssh = target, nil
-      pane_remote, remote = true, true
-      if app.readers and app.readers.tab then app.loading = true return true end
-      return load_page(options)
-    end, true)
-  end
-  if project_tab() and not scope_id() then
-    app.loading, state.unavailable, failure = false, nil, nil
-    return false
-  end
-  local folded = fold or state.folded
-  local step = math.max(batch_size, math.min(100, (app.height or 0) - tabs.height))
-  local target = options.after and batch_size or math.max(batch_size, #list.items + (extend and step or 0))
-  local items, snapshot, restarted = {}, nil, false
-  local check_anchor = not fold and not options.after
-  local function failed(err, transient)
-    if extend then state.more_error = true end
-    if not extend and (state.unavailable or (not quiet and not state.keep_content)) then
-      -- Keep polling after a busy or timed-out first read. Other errors
-      -- (such as an unknown board) need a manual refresh.
-      state.unavailable, state.revision = transient and "retry" or "manual", nil
-    end
-    state.fold_request, state.advance, failure = nil, nil, err or "Cannot read task tracker"
-    if state.keep_content and not quiet and not extend then failure = failure .. " · ⌃R to retry" end
-    return true
-  end
-  if not quiet then
-    state.fold_request = fold
-    state.keep_content = options.keep_content and not waiting_for_page() and state.revision ~= nil and not state.unavailable
-    state.more_error, failure = nil, nil
-    if not extend then state.advance = nil end
-  end
-  local function read(cursor, probe)
-    local request = { op = "screen", id = scope_id(), tab = state.tab, locate = locating or nil, remember = picked,
-      hide_finished = lists_work() and not finished.checked or nil,
-      limit = math.min(100, target - #items), cursor = cursor,
-      since = probe and state.revision or nil, since_watch = probe and state.watch_revision or nil,
+      local data, problem = store.ask(exec, app, request, not failed and context or nil)
+      if not data then return nil, problem end
+      store.announce(data, request.since)
+      data.activity, app.needs_frame = nil, true
+      -- Each reply counts as new, so one that ends a failure is always heard.
+      store.asked = (store.asked or 0) + 1
+      data.asked = store.asked
+      return data
+    end }, function(news, result)
+    if not news or result.error or take_reply(app, news) then return end
+    local page = app:observed("page")
+    if not page or page.fetching then return end
+    if not page.error and news.revision == state.revision and news.watch_revision == state.watch_revision then
       -- Only stores that returned a stamp understand it.
-      stamp = probe and state.stamp or nil }
-    if tree_active() and next(folded) then
-      local ids = {}
-      for id in pairs(folded) do ids[#ids + 1] = tostring(id) end
-      request.folded = table.concat(ids, ",")
+      state.stamp = news.stamp
+      return
     end
-    return fetch(app, request, not quiet, function(data, err, transient)
-      if not data then return failed(err, transient) end
-      local found = locating and data.located
-      locating, picked = false, nil
-      if found then board_folder = found.repository end
-      if found and found.reason ~= "folder" then
+    load_page{ quiet = true, first = news }
+  end)
+  if again then ui.queries(app.host):invalidate(key) end
+end
+
+-- Put a snapshot on screen. plan says why it was read.
+local function show_page(plan, data)
+  local found = plan.found or locating and data.located
+  if locating then
+    locating = false
+    if found then
+      board_folder, plan.found = found.repository, found
+      if found.reason ~= "folder" then
         set_board(found.repository, found.board)
         -- The reason comes first: a narrow pane cuts the end of a notice.
         local path = home_path(found.repository)
@@ -1845,94 +1857,185 @@ local function load_page(options)
         elseif found.reason == "picked" then app:notify("Picked for this pane: " .. place, "info")
         else app:notify("This pane's agent works in " .. place, "info") end
       end
-      if probe and data.revision == state.revision and data.watch_revision == state.watch_revision then
-        local recovered = failure ~= nil
-        failure, state.more_error, state.stamp = nil, nil, data.stamp
-        return recovered
+      -- The board may have its name only now. Keep the answer under it, which
+      -- shows it.
+      local key = board_key("page", plan.folded)
+      if key_name(key) ~= state.page then
+        plan.def.key, plan.def.stale, state.page = key, 1, key_name(key)
+        ui.queries(app.host):set(key, data)
+        app:observe("page", plan.def, plan.def.on_change)
+        return
       end
-      if snapshot and (data.revision ~= snapshot.revision or data.watch_revision ~= snapshot.watch_revision) then
-        if restarted then return failed("Board changed while loading. Scroll or refresh to retry.") end
-        items, snapshot, restarted = {}, nil, true
-        return read(nil)
-      end
-      snapshot = data
-      local batch = data.items or {}
-      for _, item in ipairs(batch) do items[#items + 1] = item end
-      if data.next_cursor and (#batch == 0 or cursor == data.next_cursor) then return failed("Invalid continuation cursor") end
-      if data.next_cursor and #items >= target and check_anchor and (not extend or restarted) then
-        check_anchor = false
-        -- New rows ahead of the selection can push it just beyond our previous
-        -- window. Look one batch farther without chasing a deleted item forever.
-        local anchor = list:current()
-        if anchor then
-          local found = false
-          for _, item in ipairs(items) do
-            if item.id == anchor.id then found = true break end
-          end
-          if not found then target = target + step end
-        end
-      end
-      if data.next_cursor and #items < target then return read(data.next_cursor) end
+    end
+  end
+  state.revision, state.watch_revision, state.stamp = data.revision, data.watch_revision, data.stamp
+  state.item, state.next_cursor = data.item, data.next_cursor
+  if data.decision_count then state.decision_count = data.decision_count end
+  if state.project and data.item and data.item.id == state.project then state.project_title = data.item.title end
+  state.fold_request = nil
+  local items = data.items
+  if tree_active() then
+    state.projects = {}
+    for _, row in ipairs(items) do
+      if row.kind == "project" then state.projects[row.id] = row end
+    end
+    -- A read can discover the last project disappeared while another tab was
+    -- open, without a revision notification.
+    if finished.checked and #items == 0 then forget_deleted_project() end
+    state.folded = plan.folded
+  end
+  -- Only a live update marks changed rows; opening a tab, paging, folding
+  -- and filters rebuild the list quietly.
+  local latest = list == activity and list.index == 1 and list.query == ""
+  if plan.live or not list.quietly then list:set_items(items)
+  else list:quietly(list.set_items, items) end
+  if latest and list.index > 1 then list:select(1) end
+  if state.tab == "details" and data.item then describe(data.item, plan.keep_content) end
+  if plan.after then plan.after() end
+  -- An empty board is rarely what the pane was opened for.
+  if found and (found.others or 0) > 0 and (#items == 0 or found.reason == "gone") and tree_active()
+      and not rex.args.pick and #app.pages == 0 then
+    local folder = home_path(found.repository)
+    choose_board(found.reason == "gone" and "This pane's folder is gone" or
+      "No projects in " .. (folder:match("[^/]+$") or folder))
+  end
+  local advance = state.advance
+  state.advance = nil
+  if advance and list:current() and list:current().id == advance.id
+    and list.query == advance.query and app.focus == advance.focus then
+    local goal = list.index + advance.step
+    list:select(goal)
+    if state.next_cursor and goal > #list.rows then
+      advance.id, advance.step = list:current().id, goal - #list.rows
+      state.advance = advance
+    end
+  end
+  plan.after, plan.found = nil, nil
+end
 
-      -- A partial refresh must never pair the new stamp with the old rows.
-      state.revision, state.watch_revision, state.stamp = data.revision, data.watch_revision, data.stamp
-      state.item, state.next_cursor = data.item, data.next_cursor
-      if data.decision_count then state.decision_count = data.decision_count end
-      if state.project and data.item and data.item.id == state.project then state.project_title = data.item.title end
-      state.fold_request, state.more_error, state.unavailable, failure = nil, nil, nil, nil
-      if tree_active() then
-        state.projects = {}
-        for _, row in ipairs(items) do
-          if row.kind == "project" then state.projects[row.id] = row end
-        end
-        -- A foreground read can discover the last project disappeared while
-        -- another tab was open, without a revision notification.
-        if finished.checked and #items == 0 then forget_deleted_project() end
-        -- Each continuation repeats its ancestors in context. Our prefix already contains them.
-        state.folded = folded
-        local last_lane = {}
-        for _, item in ipairs(items) do
-          item.folded = folded[item.id]
-          if item.kind == "lane" then last_lane[item.id] = item.last_child end
-          item.last_lane = last_lane[item.lane]
-        end
+-- Read the rows of the current tab, or the next batch of them. What an earlier
+-- read of the same tab left is on screen until the answer comes.
+--   keep_content  the rows on screen stay valid until then
+--   fold     the folds to show, once their rows are here
+--   extend   read the next batch only
+--   after    called with the first rows
+--   hold     show what is known, and read later
+--   quiet, first  news of the board, and the batch it brought
+function load_page(options)
+  options = options or {}
+  app:cancel_named("tab")
+  if rex.args.ssh then
+    state.first_row = options.after
+    find_board()
+    return true
+  end
+  if project_tab() and not scope_id() then
+    app:unobserve("page")
+    app:unobserve("news")
+    return false
+  end
+  local plan = { folded = options.fold or state.folded, after = options.after, first = options.first,
+    extend = options.extend, fold = options.fold, top = options.after ~= nil, live = options.quiet,
+    keep_content = options.keep_content or options.quiet }
+  local key = board_key("page", plan.folded)
+  local name = key_name(key)
+  local same, held = app:observed("page") ~= nil and state.page == name, state.held
+  if same and held and not options.hold then plan = held end
+  if not options.quiet then
+    state.fold_request = options.fold
+    if not options.extend then state.advance = nil end
+    if not plan.keep_content and not same then state.revision = nil end
+  end
+  -- A read of the same rows leaves the wait alone. It stays valid, and it is
+  -- what notices that a broken board is back.
+  if not same then app:unobserve("news") end
+  state.page, state.held = name, options.hold and plan or nil
+  local function fetch(exec)
+    local first = not plan.used
+    plan.used = true
+    local transient
+    local function ask(cursor, limit)
+      local request = board_request(plan.folded, cursor, limit)
+      local data, problem, temporary = store.ask(exec, app, request)
+      transient = temporary
+      if data then
+        -- The board has noted the choice.
+        if request.remember then picked = nil end
+        store.announce(data)
+        data.activity = nil
       end
-      -- Only a live update marks changed rows; opening a tab, paging, folding
-      -- and filters rebuild the list quietly.
-      local latest = list == activity and list.index == 1 and list.query == ""
-      if (quiet and not extend and not fold) or not list.quietly then list:set_items(items)
-      else list:quietly(list.set_items, items) end
-      if latest and list.index > 1 then list:select(1) end
-      if state.tab == "details" and data.item then describe(data.item, options.keep_content or quiet) end
-      if options.after then options.after() end
-      -- An empty board is rarely what the pane was opened for.
-      if found and (found.others or 0) > 0 and (#items == 0 or found.reason == "gone") and tree_active() and not rex.args.pick and #app.pages == 0 then
-        local folder = home_path(found.repository)
-        choose_board(found.reason == "gone" and "This pane's folder is gone" or
-          "No projects in " .. (folder:match("[^/]+$") or folder))
+      return data, problem
+    end
+    local step = math.max(batch_size, math.min(100, (app.height or 0) - tabs.height))
+    local extend = first and plan.extend
+    local data, problem = store.read_pages(ask, {
+      rows = first and plan.top and batch_size or math.max(batch_size, #list.items + (extend and step or 0)),
+      step = step, first = first and plan.first or nil,
+      prefix = extend and { items = list.items, revision = state.revision, watch_revision = state.watch_revision,
+        next_cursor = state.next_cursor } or nil,
+      anchor = not plan.fold and not plan.top and function()
+        local row = list:current()
+        return row and row.id
+      end or nil })
+    state.transient = transient
+    if not data or data.deleted then return data, problem or "Cannot read task tracker" end
+    -- Each read counts as new, so one that ends with the same rows is heard too.
+    store.asked = (store.asked or 0) + 1
+    data.asked, data.forgotten = store.asked, store.forgotten or 0
+    if tree_active() then
+      -- Each continuation repeats its ancestors in context. Our prefix already contains them.
+      local last_lane = {}
+      for _, item in ipairs(data.items) do
+        item.folded = plan.folded[item.id]
+        if item.kind == "lane" then last_lane[item.id] = item.last_child end
+        item.last_lane = last_lane[item.lane]
       end
-      local advance = state.advance
+    end
+    return data
+  end
+  local function on_change(data, result)
+    local current = not result.fetching and state.held ~= plan
+    if result.error then
       state.advance = nil
-      if advance and list:current() and list:current().id == advance.id
-        and list.query == advance.query and app.focus == advance.focus then
-        local goal = list.index + advance.step
-        list:select(goal)
-        if state.next_cursor and goal > #list.rows then
-          advance.id, advance.step = list:current().id, goal - #list.rows
-          state.advance = advance
-        end
+      if state.fold_request then
+        -- The rows on screen still have the old folds.
+        state.fold_request = nil
+        app:notify(result.error, { kind = "error", ttl = 3 })
+        load_page{ keep_content = true }
+      elseif state.revision ~= nil then
+        -- The open wait would answer only when something changes, and leave the
+        -- failure on screen until then. Ask instead whether the board is back.
+        if current then follow_board(app:observed("news") ~= nil) end
+      elseif state.transient ~= (plan.def.every ~= nil) then
+        -- Ask again after a busy or timed-out first read. Other errors (such as
+        -- an unknown board) need a manual refresh.
+        plan.def.every = state.transient and 1 or nil
+        app:observe("page", plan.def, on_change)
       end
-      return true
-    end)
+      return
+    end
+    if not data or take_reply(app, data) then return end
+    -- Rows from before a deletion may no longer exist.
+    if not current and data.forgotten ~= (store.forgotten or 0) then return end
+    if plan.def.every then
+      plan.def.every = nil
+      app:observe("page", plan.def, on_change)
+    end
+    show_page(plan, data)
+    -- Wait for news of rows that were read, not of what an earlier read left.
+    if current and state.revision ~= nil then
+      plan.live, plan.fold, plan.keep_content = true, nil, true
+      -- The board can be read, so a failed wait starts again at once.
+      local news = app:observed("news")
+      follow_board(news and news.error ~= nil)
+    end
   end
-  if extend then
-    for i, item in ipairs(list.items) do items[i] = item end
-    snapshot = { revision = state.revision, watch_revision = state.watch_revision }
-    return read(state.next_cursor)
-  end
-  -- After an error, verify the board even if nothing has changed. A normal
-  -- long poll could leave the failure visible for another 50 seconds.
-  return read(nil, quiet and not failure)
+  plan.def = { key = key, fetch = fetch, on_change = on_change, enabled = not options.hold,
+    idle_every = 10, hidden_every = 30 }
+  app:observe("page", plan.def, on_change)
+  if same and not held then ui.queries(app.host):invalidate(key) end
+  return true
+end
 end
 
 function finished:on_change()
@@ -1944,7 +2047,8 @@ prefs:bind(finished)
 if rex.args.hide_finished ~= nil then finished.checked = not rex.args.hide_finished end
 
 local function load_more()
-  if state.next_cursor and not app.loading and not state.unavailable then
+  local read = app:observed("page")
+  if state.next_cursor and state.revision ~= nil and read and not read.fetching and not read.error then
     return load_page{ keep_content = true, extend = true }
   end
 end
@@ -1955,12 +2059,14 @@ local function open_board(repository, alias)
     if pane.id then pane:toggle() end
   end
   set_board(repository, alias)
+  -- Start afresh, also when it is the board that is open already.
+  app:unobserve("page")
+  app:unobserve("news")
   route, notice, notice_until, moved = {}, nil, nil, nil
   app:unobserve("lanes")
   lane_totals, lane_totals_revision, lane_titles = {}, nil, {}
   locating, picked = false, true
   app:end_source()
-  if not rex.args.ssh then app:cancel_read() end
   records:filter("")
   for _, view in pairs(collections) do view:set_items({}) view.received = nil end
   records:set_items({})
@@ -2010,10 +2116,11 @@ function tabs:on_change(item)
   state.tab = item.key
   select_list()
   if type(rex.exec) ~= "table" or not rex.exec.start then return load_page(tab_options()) end
-  -- Show the tab immediately. Share any SSH discovery across rapid switches.
-  if not rex.args.ssh then app:cancel_read() end
-  state.keep_content, state.unavailable, failure = false, nil, nil
-  app.loading = true
+  -- Show the tab at once, with the rows it had. Read it when the tab stays, and
+  -- share any SSH discovery across rapid switches.
+  local options = tab_options() or {}
+  options.hold = true
+  load_page(options)
   app:effect("tab", function() return load_page(tab_options()) end, { delay = ui.motion.fast })
 end
 
@@ -2061,7 +2168,7 @@ local unavailable = ui.list{ focusable = false, center_empty = true,
   empty = { text = "⚠  Board unavailable  ·  ⌃R to retry", short = "⚠  ⌃R to retry" } }
 -- A project header on a child list is context, never the selection.
 local function deletable_project()
-  if collection_title or waiting_for_page() or state.unavailable or app.source then return end
+  if collection_title or waiting_for_page() or unavailable_board() or app.source then return end
   local project
   if tree_active() and app.focus == records and list.query == "" then project = records:current()
   elseif state.tab == "details" and app.focus == details then project = state.item end
@@ -2071,7 +2178,7 @@ local closed_statuses = { done = true, cancelled = true, superseded = true }
 -- The task or lane that Block and Cancel act on: the selected row of the
 -- outline, or the record open in a Details pane.
 local function status_target()
-  if (collection_title and state.tab ~= "decisions") or waiting_for_page() or state.unavailable
+  if (collection_title and state.tab ~= "decisions") or waiting_for_page() or unavailable_board()
       or app.source or route.read_only then return end
   local item
   if tree_active() or state.tab == "decisions" then item = records:current()
@@ -2086,7 +2193,7 @@ local function can_block(item)
 end
 -- Every way of replying uses the same record, including from its other tabs.
 local function reply_target()
-  if waiting_for_page() or state.unavailable or app.source or route.read_only then return end
+  if waiting_for_page() or unavailable_board() or app.source or route.read_only then return end
   local item
   if lists_work() or state.tab == "decisions" or state.tab == "ready" then item = list:current()
   elseif not collection_title and (state.id or project_tab()) then item = state.item end
@@ -2103,7 +2210,7 @@ end
 -- The project or lane whose limits Actions can change: the selected row of the
 -- outline, or the record these tabs belong to.
 local function limits_target()
-  if collection_title or waiting_for_page() or state.unavailable or app.source or route.read_only then return end
+  if collection_title or waiting_for_page() or unavailable_board() or app.source or route.read_only then return end
   local item
   if tree_active() then item = records:current()
   elseif state.id or project_tab() then item = state.item end
@@ -2148,7 +2255,7 @@ app = ui.app{
     if state.id then
       actions[#actions + 1] = ui.zoom_action(rex)
     end
-    if waiting_for_page() or state.unavailable then return actions end
+    if waiting_for_page() or unavailable_board() then return actions end
     if deletable_project() then
       actions[#actions + 1] = { label = "Delete project", key = "Delete", action = "delete", section = "Project" }
     end
@@ -2174,7 +2281,7 @@ app = ui.app{
     return actions
   end,
   selection_value = function()
-    if waiting_for_page() or state.unavailable or (project_tab() and not scope_id()) then return end
+    if waiting_for_page() or unavailable_board() or (project_tab() and not scope_id()) then return end
     local item = list:current()
     if state.tab == "details" then item = state.item end
     if not item then return end
@@ -2193,13 +2300,9 @@ app = ui.app{
   } or shortcuts,
   search = function(self)
     if state.tab == "details" or (project_tab() and not scope_id()) then return end
-    if not waiting_for_page() and not state.unavailable then return list end
+    if not waiting_for_page() and not unavailable_board() then return list end
   end,
   on_refresh = function() load_page{ keep_content = true } end,
-  -- Keep visible decision queues current while the user reads or answers in
-  -- another pane. The scheduler never overlaps a pending long poll.
-  auto_refresh = { every = 1, idle_every = rex.args.collection == "decisions" and 1 or 10, hidden_every = 30,
-    run = function() load_page{ quiet = true } return false end },
   on_tick = function(self, now)
     if handoff then
       local reports = rex.block.call("com.superlogical.terminal", "program_status", { block_id = handoff.id })
@@ -2222,8 +2325,7 @@ app = ui.app{
       load_page{ keep_content = true }
       pane_changed = true
     end
-    -- Without the run loop's scheduler (embedded or tests), probe from the tick.
-    local fetched = (not self.refresh_state and now - last_poll >= 1 and load_page{ quiet = true }) or expired or pane_changed
+    local fetched = expired or pane_changed
     fetched = poll_lane_totals() or fetched
     if now < next_time_change then return fetched end
     local reader = state.tab == "details" and details
@@ -2284,16 +2386,16 @@ function app:before_frame()
     return
   end
   if can_choose() then switches[#switches + 1] = { "F3", "Boards", action = "boards" } end
-  if waiting_for_page() or state.unavailable then
+  if waiting_for_page() or unavailable_board() then
     local content = unavailable
-    if self.loading then
+    if waiting_for_page() then
       -- Keep cached rows and table headings, without showing another project's data.
       local reusable = not project_tab() and (tree_active() or collections[state.tab])
       content = reusable and (list.columns or list.received) and list or loader
     end
     board_loading[2], record_loading[3] = content, content
     self.body = (state.id or collection_title) and record_loading or board_loading
-    self.focus, self.counter, self.message = tabs, nil, failure
+    self.focus, self.counter, self.message = tabs, nil, store.board_problem()
     self.hints = collection_title and { ui.refresh_hint, ui.close_hint } or { ui.views_hint, ui.refresh_hint, ui.close_hint }
     for _, hint in ipairs(switches) do self.hints[#self.hints + 1] = hint end
     return
@@ -2302,7 +2404,7 @@ function app:before_frame()
   list.hidden, details.hidden = reading, not reading
   self.focus = reading and details or list
   self.counter = not reading and (list:counter() .. (state.next_cursor and "+" or "")) or nil
-  self.message = failure or read_only_message()
+  self.message = store.board_problem() or read_only_message()
   self.hints = collection_title and { ui.refresh_hint } or { ui.views_hint, ui.refresh_hint }
   if reading and details.item_list then
     local selected = details:current_item()
@@ -2368,15 +2470,14 @@ function app:before_frame()
 end
 
 function app:on_layout(width, height)
-  local project = not waiting_for_page() and not state.unavailable and feed:current()
+  local project = not waiting_for_page() and not unavailable_board() and feed:current()
   feed:layout(project, width, height)
 end
 
 -- Request more rows when the edge of the variable-height tree has come into
 -- view. This runs after the paint, since a frame starts no reads.
 function app:on_paint()
-  if self.source or #self.pages > 0 or not state.next_cursor or (self.pending_read and not self.pending_read.revision_wait)
-    or state.more_error or state.unavailable or state.tab == "details" then return end
+  if self.source or #self.pages > 0 or not state.next_cursor or state.tab == "details" then return end
   local near_end = list.top + (list.visible or 1) >= #list.rows - 1
   if near_end and load_more() then self.needs_frame = true end
 end
@@ -2448,7 +2549,7 @@ end
 app.board_write = app:mutation{
   scope = "tasks",
   -- The reason names the item, since another page or board may be on screen
-  -- by then. It is a notice, because every read clears "failure".
+  -- by then. It is a notice, because the next read replaces the board's own problem.
   run = function(exec, request)
     local data, problem = decode(exec(write_command(request)))
     if data then return data end
@@ -2482,7 +2583,7 @@ function app:on_key(key)
     if can_choose() then choose_board() end
     return true
   end
-  if key ~= "local_board" and (waiting_for_page() or state.unavailable) then
+  if key ~= "local_board" and (waiting_for_page() or unavailable_board()) then
     if key == "tab" or key == "backtab" then return tabs:handle(key) end
     return key ~= "accelerator" and key ~= "click" and key ~= "refresh" and key ~= "quit" and key ~= "close" and key ~= "idle"
   end
@@ -2564,7 +2665,8 @@ end
 -- Pass only data to the next viewer. Its widgets and callbacks come from the
 -- new code. Keep the loaded prefix so selection survives past the first page.
 function app:can_reload()
-  return not handoff and not self.loading and not app.board_write.pending and not state.advance
+  local read = app:observed("page")
+  return not handoff and not (read and read.fetching) and not app.board_write.pending and not state.advance
     and not state.fold_request
 end
 function app:reload_state()
@@ -2638,7 +2740,7 @@ if rex.args.status_id and not state.id then
   local page_in = app.on_paint
   function app:on_paint()
     page_in(self)
-    local ready = state.revision ~= nil and not state.unavailable
+    local ready = state.revision ~= nil
     if (loaded or false) ~= ready then
       loaded = ready
       io.write("\27]7501;id=board-loaded:state=" .. (ready and "idle" or "clear") .. ":app=rex-tasks\7")
