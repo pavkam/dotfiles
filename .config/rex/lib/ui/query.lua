@@ -420,6 +420,16 @@ function ui.refetch(page, name)
   return observer ~= nil
 end
 
+-- Whether a page has something that Ctrl+R reads again. A drawn query with
+-- refresh = false, such as the icon of an agent, is no reason to offer it.
+function ui.refreshable(page)
+  if page.on_refresh or page.observers then return true end
+  for _, observer in pairs(page.drawn_queries or {}) do
+    if observer.enabled and observer.def.refresh ~= false then return true end
+  end
+  return false
+end
+
 -- True while a page model waits for its first answer.
 function ui.first_load(page)
   for _, observer in pairs(page.observers or {}) do

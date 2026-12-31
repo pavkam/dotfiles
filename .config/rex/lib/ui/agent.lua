@@ -82,7 +82,7 @@ local function ask_until_known(host, key, stale, fetch)
   local answer = ui.queries(host):get(key)
   local every = answer and not answer.left and (answer.near and nearby or settled) or unsettled
   return ui.query{ key = key, stale = stale, every = every, idle_every = every == nearby and nearby or nil,
-    fetch = fetch }.data or nil
+    refresh = false, fetch = fetch }.data or nil
 end
 
 -- The computers Rex can reach, by the name Mesh and Tasks give them.

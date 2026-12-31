@@ -115,7 +115,7 @@ end
 
 The row is built from components that load by themselves. [`ui.agent`](#agents) finds the harness icon with a query of its own, so the row only asks for the branch.
 
-- Call `ui.query(def)` anywhere inside a frame: `draw`, a cell or row renderer, a label's `text` function, `before_frame`. It never runs a command. The fetch starts after the paint, and the page redraws when the data changes.
+- Call `ui.query(def)` anywhere inside a frame: `draw`, a cell or row renderer, a label's `text` function, `before_frame`. It never runs a command. The fetch starts after the paint, and the page redraws when the data changes. The same holds for `page:observe` before `app:run`: the first frame is on screen before any tick, refresh or read starts.
 - The page observes the query for as long as each frame asks for it. When nothing asks any more, a running fetch is cancelled and the answer stays cached. A renderer that keeps its own lines must still ask on every draw. Outside a frame the call returns what is cached and observes nothing.
 - A page model uses `page:observe(name, def, on_change)`. It lasts until the page closes, `page:unobserve(name)` or a new def under that name. `on_change(data, result)` runs when the data or the error changed. `page:observed(name)` returns the current result. An empty list shows its loading line until the first answer.
 
@@ -138,12 +138,13 @@ The row is built from components that load by themselves. [`ui.agent`](#agents) 
 | `retry` | Extra attempts before a failure shows, after 1 s, 2 s, 4 s … (0) |
 | `recover` | Without `every`: seconds after which a query that has failed is read again, doubled with each failure up to five minutes. A good answer ends it. A function gets the error and returns nil for one that is not worth repeating, such as a refused sign-in |
 | `enabled = false` | Show the cache, never fetch |
+| `refresh = false` | Drawn queries only: no reason to offer **Refresh**, as for the icon beside a name. **Ctrl+R** still reads it |
 | `select(data)` | The part this reader needs. Prefer one batched key for many rows |
 | `placeholder` | Shown until the first answer, never cached |
 | `pulse = false` | `observe` only: a changed answer of a poll leaves the divider still |
 | `previous = true` | `observe` only: keep the old key's data until the new key answers |
 
-Readers of one key share one fetch, and at most six fetches run together. A replaced or cancelled fetch never publishes. Only the visible page refreshes on its interval. A covered page or another tab catches up when it is shown. The `on_change` of a tab waits until then too. **Ctrl+R** reads everything the page observes again, together with `on_refresh`. `ui.refetch(page, name)` reads one named query of it again.
+Readers of one key share one fetch, and at most six fetches run together. A replaced or cancelled fetch never publishes. Only the visible page refreshes on its interval. A covered page or another tab catches up when it is shown. The `on_change` of a tab waits until then too. **Ctrl+R** reads everything the page observes again, together with `on_refresh`. A page with a query offers **Refresh** in the footer and in Actions by itself, whether the page observes it or a component draws it. `ui.refetch(page, name)` reads one named query of it again.
 
 Call `context.wait()` before a request that the other side holds open until there is news. From then on the fetch is not work, takes none of the six places and leaves `fetching` false. **Ctrl+R** or an `invalidate` replaces it at once. Use it with `every = 0` and `idle_every = 0`, and give the command a `timeout` above the longest wait.
 

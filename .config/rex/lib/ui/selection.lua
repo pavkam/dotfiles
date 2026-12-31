@@ -179,7 +179,7 @@ end
 -- For a query of the page being drawn, which looks once. What it names is only
 -- shown: a send looks at the panes again.
 function ui.send_target_query(host)
-  return { key = { "ui.send_target" }, keep = 30,
+  return { key = { "ui.send_target" }, keep = 30, refresh = false,
     fetch = function() return { target = ui.send_target(host) } end }
 end
 

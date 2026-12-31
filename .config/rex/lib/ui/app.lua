@@ -600,7 +600,7 @@ local function has_palette(self, hints, toggles)
   if self.send_with_ctrl_p then return f1_actions end
   if self.keys and self.keys["\16"] and self.keys["\16"] ~= "palette" then return false end
   if self.source or self.actions or self.shortcuts or self.on_details or self.on_refresh
-    or self.observers or self.selection_value or (toggles and #toggles > 0) then return true end
+    or ui.refreshable(self) or self.selection_value or (toggles and #toggles > 0) then return true end
   for _, hint in ipairs(hints or {}) do
     local action = hint_action(self, hint)
     if action and not skip_command[action] and action ~= "open" and hint ~= ui.source_hint then return true end
@@ -678,7 +678,7 @@ local function draw_page(self, frame, w, h)
   local palette = has_palette(self, hints, toggles)
   if palette or (hints and #hints > 0) then
     local close = not self.is_page and self.close_hint ~= false
-    local refresh = palette and (source or self.on_refresh or self.observers) and self:binding("\18") == "refresh"
+    local refresh = palette and (source or ui.refreshable(self)) and self:binding("\18") == "refresh"
     hints = ui.with_core_hints(hints or {}, close, refresh, self.on_details)
   end
   if self.footer_order and (self.selection_value or source) then
@@ -701,7 +701,7 @@ local function draw_page(self, frame, w, h)
       local where = self.where
       local text = ui.readable_error(styled and message.text or message,
         where and where.kind ~= "local" and ui.host and ui.host.label(where) or nil)
-      local retry = (self.on_refresh or self.observers) and self:binding("\18") == "refresh"
+      local retry = ui.refreshable(self) and self:binding("\18") == "refresh"
         and (text:find("^Can't ") or (styled and message.style == "danger"))
         and not text:find("⌃R", 1, true) and " · ⌃R Retry" or ""
       -- Shorten the message itself so the retry key always stays in view.
@@ -752,7 +752,7 @@ local function draw_page(self, frame, w, h)
   return row, col
 end
 
-function app:frame(w, h)
+function app:frame(w, h, redrawn)
   local page = self.pages[#self.pages]
   if page then return page:frame(w, h) end
   local frame = {}
@@ -763,10 +763,14 @@ function app:frame(w, h)
   self.size = ui.size(w, h, self.compact_max)
   -- Compact is a property of the pane, not of a column inside it (ui.compact()).
   ui.pane_width, ui.pane_compact_max = w, self.compact_max
+  local offered = ui.refreshable(self)
   local outer = ui.begin_queries(self)
   local ok, row, col = pcall(draw_page, self, frame, w, h)
   ui.end_queries(self, outer, not ok)
   if not ok then error(row, 0) end
+  -- The footer comes first, and only the body tells whether there is something to
+  -- refresh. Draw once more when that has changed.
+  if not redrawn and ui.refreshable(self) ~= offered then return self:frame(w, h, true) end
   self:animate(frame, os.clock())
   return frame, row, col
 end
@@ -1179,6 +1183,11 @@ function app:run_loop(current, options, watch)
           w, h, drawn, dirty, frame = size.columns, size.rows, {}, true, nil
         end
       end
+      -- Show what is known before anything is asked for the first time.
+      if not frame then
+        paint()
+        dirty = false
+      end
       if now ~= checked then
         checked = now
         if page.on_tick and page:on_tick(now) then dirty = true end
@@ -1494,7 +1503,7 @@ function ui.palette_items(app)
     add { label = ui.details_hint[2], key = ui.details_hint[1], action = "details", section = "Current view",
       icon = app.icons ~= false and "" or nil }
   end
-  if (app.on_refresh or app.observers) and not app.source then
+  if ui.refreshable(app) and not app.source then
     local key = app:binding("\18") == "refresh" and "Ctrl+R" or nil
     add { label = "Refresh", key = key, action = "refresh", section = "Current view" }
   end
