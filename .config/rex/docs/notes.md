@@ -30,7 +30,7 @@ When the connection breaks during a save or a delete, nobody knows whether it wa
 
 Folder and Home appear under separate headings in one scrolling list. Empty sections stay hidden. When both are empty, the list shows a single hint with both creation shortcuts. Use the arrow keys or click a note to select it. Filtering and search cover both sections. A directory change refreshes Folder and leaves Home in place. Every editor keeps the location where it opened.
 
-**Ctrl+H** opens a new Home draft. **Ctrl+R** opens a draft for the current work directory. Folder is unavailable for `/` or an unknown work directory. Both shortcuts appear in **Actions**, alongside **Refresh**. Inside source search, **Ctrl+R** retries the search.
+**Ctrl+H** opens a new Home draft. **Ctrl+R** opens a draft for the current work directory. Folder is unavailable for `/` or an unknown work directory. Both shortcuts appear in **Actions**, alongside **Refresh**. Inside source search, **Ctrl+R** reads both sections again, and open results follow them.
 
 New and existing notes use the same editor pane. Its header shows the destination. **Enter** moves from the title into the body. **F2** saves in place and updates the pane title. **Esc** saves and closes. Closing an empty draft leaves storage untouched.
 

@@ -592,19 +592,13 @@ end
 list.source_search = {
   title = "Notes", label = function(item) return list.format(item).label end,
   copy = function(item) return item.text end, open = function(item) list:on_open(item) end,
-  run = function(page, query, _, done)
-    return page:effect("search", function(exec)
-      local problem
-      for _, group in ipairs(groups) do
-        if group.store then
-          local def = group_query(group)
-          local found, err = def.fetch(exec)
-          if found then ui.queries(app.host):set(def.key, found) else problem = problem or err end
-        end
-      end
-      if #list.items == 0 and problem then return done(nil, problem) end
-      return done(ui.match_items(list.items, query, list.search_text))
-    end)
+  gone = "Note is no longer available",
+  rows = function()
+    local problem, loading
+    for _, group in ipairs(groups) do
+      problem, loading = problem or group.error, loading or group.waiting
+    end
+    return (#list.items > 0 or not loading) and list.items or nil, problem
   end,
 }
 

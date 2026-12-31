@@ -98,6 +98,107 @@ describe("A search in a loaded list", function()
     return table.concat(out, ", ")
   end
 
+  describe("of Notes", function()
+    local stores, broken
+    local function note(id, text) return { id = id, text = text, created_at = 1, updated_at = 1 } end
+    before_each(function()
+      stores = { folder = { note("f1", "word old") }, home = { note("h1", "word home") } }
+      broken = {}
+      function step(argv)
+        if argv[3] ~= "notes" then return "other" end
+        return argv[#argv - 1]:find("/one", 1, true) and "folder" or "home"
+      end
+      function reply(job)
+        local notes = stores[job.step]
+        if not notes then return { ok = false, code = 1, stdout = "", stderr = "" } end
+        if broken[job.step] then return { ok = false, code = 255, stdout = "", stderr = broken[job.step] } end
+        return { ok = true, code = 0, stderr = "", stdout = json.encode{ path = "/" .. job.step .. "/notes.json",
+          git = "ignored", revision = "1", text = json.encode(notes) } }
+      end
+    end)
+    local function notes()
+      local page = launch("notes", { work_block = "work", directory = "/one" })
+      pass(page)
+      return page
+    end
+    local function listed(page)
+      local out = {}
+      for i, item in ipairs(page.focus.items) do out[i] = item.text end
+      return table.concat(out, ", ")
+    end
+
+    it("never puts an older text back over a newer one", function()
+      local page = notes()
+      assert.equal("word old, word home", listed(page))
+      held.folder = true
+      search(page, "word")
+      pass(page, 1)
+      -- The far side has read the old text. Its answer takes a while.
+      for _, job in ipairs(open_jobs("folder")) do job.reply = reply(job) end
+      local slow = open_jobs("folder")
+      stores.folder = { note("f1", "word new") }
+      held.folder = nil
+      pass(page, 4, 4)
+      local newer = listed(page):find("word new", 1, true) ~= nil
+      for _, job in ipairs(slow) do if not job.killed then answer(job) end end
+      for _ = 1, 4 do
+        pass(page, 1)
+        local now = listed(page):find("word new", 1, true) ~= nil
+        assert.is_true(now or not newer, "The older text is back")
+        newer = now
+      end
+      pass(page, 4, 4)
+      assert.equal("word new, word home", listed(page))
+      assert.equal("word new, word home", found(page, "text"))
+    end)
+
+    it("shows the matches of one store while another is slow", function()
+      local page = notes()
+      held.home, held.folder = true, true
+      search(page, "word")
+      pass(page, 1)
+      for _, job in ipairs(open_jobs("folder")) do answer(job) end
+      pass(page, 2)
+      assert.is_truthy(found(page, "text"):find("word old", 1, true), "Home holds back the matches of Folder")
+    end)
+
+    it("shows the matches with the reason when one store fails", function()
+      local page = notes()
+      broken.home = "home is away"
+      search(page, "word")
+      local text = pass(page, 6)
+      assert.is_truthy(found(page, "text"):find("word old", 1, true))
+      assert.is_truthy(text:find("home is away", 1, true), "Nothing says that Home failed")
+    end)
+
+    it("reads each store at most once while a word is typed", function()
+      local page = notes()
+      local before = count("folder", "home")
+      search(page, "w")
+      for _, letter in ipairs({ "o", "r", "d" }) do
+        page:poll_work(clock)
+        page:handle("text", letter)
+        page:poll_source(assert(page.source.due))
+      end
+      pass(page, 2)
+      assert.equal("word old, word home", found(page, "text"))
+      assert.is_true(count("folder", "home") - before <= 2, count("folder", "home") - before .. " reads")
+    end)
+
+    it("follows the list, and keeps the text and the chosen note", function()
+      local page = notes()
+      search(page, "word")
+      pass(page)
+      page:handle("down")
+      assert.equal("h1", page.source:current().id)
+      stores.folder = { note("f1", "word old"), note("f2", "word added"), note("f3", "something else") }
+      pass(page, 4, 4)
+      assert.equal("word old, word added, word home", found(page, "text"))
+      assert.equal("h1", page.source:current().id)
+      assert.equal("word", page.source.field.value)
+    end)
+  end)
+
   it("leaves the divider still once its read has ended under a dialog", function()
     local list = ui.list{ items = { { id = "row", label = "row" } } }
     list.source_search = { title = "Rows", open = function() end, run = function(page, _, _, done)
