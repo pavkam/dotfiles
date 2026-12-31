@@ -406,9 +406,10 @@ local function apply_scan(live, listener_error, forwards, mapping_error)
 end
 
 -- The machine the work pane is on, when that is not this host. Listeners
--- are read there; mapping them through Rex is not offered yet.
+-- are read there; mapping them through Rex is not offered yet. A place that is
+-- pending or lost counts too: it gets no command, never this host's.
 local function remote(where)
-  return where and where.kind ~= "local" and where.kind ~= "unreachable" and where or nil
+  return where and where.kind ~= "local" and where or nil
 end
 
 local function scan_command(where)
@@ -737,7 +738,7 @@ local work_block = rex.args.source_block or rex.args.work_block
 -- Start from the machine the Processes tab already resolved, if any.
 if options.shared and options.shared.where then app.where = options.shared.where() end
 if work_block and ui.host and ui.host.follow then
-  follow_opts = { block = work_block, interval = 2, on_change = function(self)
+  follow_opts = { rex = rex, block = work_block, interval = 2, on_change = function(self)
     -- Another machine: its listeners are unknown until its first scan answers.
     listeners, mappings, scanned = {}, {}, 0
     grid:set_items({})

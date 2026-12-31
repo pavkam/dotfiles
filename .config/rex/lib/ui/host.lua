@@ -181,9 +181,10 @@ end
 
 local resolved = {}
 -- Resolves hostname, user, port and controlpath through the pane's own options.
-function host.resolve(rex_host, parsed)
+-- fresh asks ssh again instead of trusting an earlier answer.
+function host.resolve(rex_host, parsed, fresh)
   local key = table.concat(parsed.argv, "\0") .. "\0" .. parsed.dest
-  if resolved[key] ~= nil then return resolved[key] or nil end
+  if not fresh and resolved[key] ~= nil then return resolved[key] or nil end
   local argv = { "ssh", "-G" }
   for _, word in ipairs(parsed.argv) do argv[#argv + 1] = word end
   argv[#argv + 1] = "--"
@@ -502,7 +503,7 @@ function host.where(rex_host, block, previous, opts)
     local parsed = argv and host.parse_ssh_argv(client_argv(client.name, argv) or {})
     place = { kind = "ssh", fg_pid = client.pid, client = client.name }
     if parsed and kind == "ssh" then
-      local config = host.resolve(rex_host, parsed) or {}
+      local config = host.resolve(rex_host, parsed, opts.fresh) or {}
       place.user = config.user or parsed.user
       place.hostname = config.hostname or parsed.host
       place.port = tonumber(config.port) or parsed.port or 22
@@ -663,7 +664,7 @@ end
 
 -- True when the user's own configuration has a live master for this
 -- destination. Viewers then ride that authenticated session (2FA, passwords).
-function host.user_master(where, now)
+function host.user_master(where, now, exec)
   local words, dest = connection(where)
   if not dest or not exec_available() then return false end
   local key = table.concat(words, "\0") .. "\0" .. dest
@@ -673,18 +674,36 @@ function host.user_master(where, now)
   local argv = { "ssh" }
   for _, word in ipairs(words) do argv[#argv + 1] = word end
   for _, word in ipairs({ "-oBatchMode=yes", "-O", "check", "--", dest }) do argv[#argv + 1] = word end
-  local result = rex.exec(argv, { timeout = 2 })
+  local result = (exec or rex.exec)(argv, { timeout = 2 })
   local live = result and result.ok or false
   runtime.masters[key] = { at = now, live = live }
   return live
 end
 
--- argv to run on where's machine. Local argv is returned as given. SSH
+-- False while a pane's machine is not known: still being looked up, or lost.
+-- Such a place never stands for this machine.
+function host.known(where)
+  return where ~= nil and where.kind ~= "pending" and where.kind ~= "unreachable"
+end
+
+-- True when an action may be offered on the place the page shows: it is known,
+-- and the pane that a page follows could be read the last time.
+function host.ready(app)
+  if not app.where then return app.where_source == nil end
+  return host.known(app.where) and app.where_state ~= "lost"
+end
+
+-- argv to run on where's machine. Without a place, or for a local one, argv is
+-- returned as given. A place that is not known gets no command at all. SSH
 -- replays the pane's options, never prompts (BatchMode) and multiplexes
 -- through the user's live master or a private one. opts.interactive allocates
 -- a terminal and allows prompts; opts.mux = false opens a plain connection.
+-- Pass the exec of a query or mutation as opts.exec to look up a master there.
 function host.command(where, argv, opts)
   opts = opts or {}
+  if where and not host.known(where) then
+    return nil, where.kind == "pending" and "The host is not known yet" or "The work pane is gone"
+  end
   if type(argv) ~= "table" or type(argv[1]) ~= "string" or argv[1] == "" then return nil, "Missing command" end
   local words = {}
   for i = 1, #argv do
@@ -722,7 +741,7 @@ function host.command(where, argv, opts)
   if not opts.interactive then
     ssh[#ssh + 1] = "-oBatchMode=yes"
     ssh[#ssh + 1] = "-oConnectTimeout=" .. tostring(opts.connect_timeout or 5)
-    if opts.mux ~= false and where.mux ~= false and not host.user_master(where) then
+    if opts.mux ~= false and where.mux ~= false and not host.user_master(where, nil, opts.exec) then
       local dir = host.mux_dir()
       if dir then
         ssh[#ssh + 1] = "-oControlMaster=auto"
@@ -1019,6 +1038,8 @@ function host.follow(app, opts)
     return host.where(rex_host, opts.block, previous, { discover = opts.layers == true, peek = opts.peek })
   end
   app.where = app.where or resolve()
+  app.where_source = { rex = rex_host, block = opts.block, discover = opts.layers == true, peek = opts.peek }
+  app.where_state = host.known(app.where) and "ready" or "lost"
   local tick, last = app.on_tick, 0
   app.on_tick = function(self, now)
     local dirty = tick and tick(self, now) or false
@@ -1027,6 +1048,7 @@ function host.follow(app, opts)
     last = now
     local previous = self.where
     local where = resolve(previous)
+    self.where_state = host.known(where) and "ready" or "lost"
     -- A pane that cannot be read (closed, or a test double) keeps the last
     -- place unless the plugin asks to hear about it.
     if where.kind == "unreachable" and not opts.unreachable then return dirty end
@@ -1048,6 +1070,21 @@ function host.follow(app, opts)
     return dirty
   end
   return app.where
+end
+
+-- The place to act on, looked up again right now. Call it first in a mutation
+-- with the ID the user agreed to. Never uses an earlier or shared answer.
+-- Returns nil and a reason when the pane moved, closed or cannot be read, and
+-- the action must not run. A page that follows no pane keeps its own place.
+function host.verify(exec, app, expected)
+  local source, where = app.where_source, app.where or host.here(rex)
+  if source then
+    where = host.where({ exec = exec, block = source.rex.block }, source.block, nil,
+      { discover = source.discover, peek = source.peek, fresh = true })
+  end
+  if not host.known(where) then return nil, "The work pane is gone" end
+  if not expected or where.id ~= expected then return nil, "The pane is on another host now" end
+  return where
 end
 
 -- True when two results point at the same machine and directory.

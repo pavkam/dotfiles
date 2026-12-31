@@ -478,21 +478,22 @@ end
 local parse_metrics
 local last_shape, redraw_due
 
--- The machine the work pane is on, when that is not this host.
+-- The machine the work pane is on, when that is not this host. A place that is
+-- pending or lost counts too: it gets no command, never this host's.
 local function remote(where)
-  return where and where.kind ~= "local" and where.kind ~= "unreachable" and where or nil
+  return where and where.kind ~= "local" and where or nil
 end
 
 -- The local ssh client's TCP port identifies the pane's session on the far side.
 -- A container has no ssh client port, and a failed lookup is retried after
 -- ten seconds. Returns the port (or "") and whether a ControlMaster shares it.
 local ports_of, remote_root = {}, nil
-local function client_port(where)
+local function client_port(where, exec)
   if not ui.host.client_port or where.kind == "container" then return "", false end
   local key = (where.id or "") .. " " .. tostring(where.fg_pid)
   local known = ports_of[key]
   if not known or (not known.port and os.time() - known.at >= 10) then
-    local port, shared = ui.host.client_port(rex, where)
+    local port, shared = ui.host.client_port(exec and { exec = exec } or rex, where)
     known = { port = port, shared = shared, at = os.time() }
     ports_of[key] = known
   end
@@ -502,25 +503,26 @@ end
 -- Arguments for one pass: on this host rooted at the pane's foreground
 -- process, over SSH at the pane's remote session. Returns argv, the local
 -- foreground process (false when remote), or nil and a reason.
-local function pass_command(where, metrics, known, again)
+local function pass_command(where, metrics, known, again, exec)
   local args = { "pass" }
+  local target = { exec = exec or rex.exec, host = ui.host, where = where, command_opts = { exec = exec } }
   local function add(...) for _, word in ipairs({ ... }) do args[#args + 1] = tostring(word or "") end end
   -- Dashboard PIDs need not belong to the work pane. Inspect their own
   -- tree, making the selection its root (never a signal target).
   if rex.args.detail_pid and not rex.args.detail_identity then
     local pid = tonumber(rex.args.detail_pid)
     add("pane", pid, "", known, again, pid)
-    local argv, problem = backend.command({ exec = rex.exec, host = ui.host, where = where }, "activity", args)
+    local argv, problem = backend.command(target, "activity", args)
     if not argv then return nil, problem end
     return argv, { pid = pid }
   end
   if where then
     local port, shared = "", false
-    if scope ~= "all" then port, shared = client_port(where) end
+    if scope ~= "all" then port, shared = client_port(where, exec) end
     add(scope == "all" and "all" or "session", port, "", known, again, metrics, where.cwd,
       remote_root and remote_root.id == where.id and remote_root.pid or "", shared and "shared" or "",
       where.kind == "container" and "any" or "")
-    local argv, problem = backend.command({ exec = rex.exec, host = ui.host, where = where }, "activity", args)
+    local argv, problem = backend.command(target, "activity", args)
     if not argv then return nil, problem end
     return argv, false
   end
@@ -554,10 +556,11 @@ local function pass_snapshot(text, foreground, where)
   return fresh, problem, parts
 end
 
--- A fresh snapshot read at once, for signals, details and search.
-local function sample(app, metrics, done)
-  local where = remote(app.where)
-  local argv, foreground = pass_command(where, metrics and tostring(metrics) or nil, "", "")
+-- A fresh snapshot read at once, for signals, details and search. place is a
+-- verified place and exec its mutation's, instead of the page's own.
+local function sample(app, metrics, done, place, exec)
+  local where = remote(place or app.where)
+  local argv, foreground = pass_command(where, metrics and tostring(metrics) or nil, "", "", exec)
   if not argv then
     if done then return done(nil, foreground) end
     return nil, foreground
@@ -578,6 +581,7 @@ local function sample(app, metrics, done)
   if done then
     return app:read_async(argv, opts, function(result, err) return done(parse(result, err)) end)
   end
+  if exec then return parse(exec(argv, opts)) end
   return parse(app:exec(argv, opts))
 end
 
@@ -685,25 +689,42 @@ local function process_hints(entry, root, details)
   return hints
 end
 
-local function send_signal(app, target)
-  -- Recheck the foreground tree and process identity immediately before signaling.
-  local live = sample(app)
+-- Look up the host, the foreground tree and the process again right before
+-- signaling. Anything that changed since the question stops it.
+local function run_signal(app, exec, target)
+  local where, moved = ui.host.verify(exec, app, target.host_id)
+  if not where then return nil, "Not sent: " .. moved end
+  local live = sample(app, nil, nil, where, exec)
   local entry = live and live.reachable[tostring(target.pid)]
   if not live or not can_signal(entry, live.root) or entry.identity ~= target.identity then
-    message = "Process changed or exited"
-    return
+    return nil, "Process changed or exited"
   end
-  local where = remote(app.where)
-  local kill = { "/bin/kill", "-" .. target.signal, tostring(entry.pid) }
+  local far, kill, problem = remote(where), { "/bin/kill", "-" .. target.signal, tostring(entry.pid) }, nil
   -- The remote login shell runs its own kill, wherever the binary lives.
-  if where then kill = ui.host.command(where, { "kill", "-" .. target.signal, tostring(entry.pid) }) end
-  local result, err = rex.exec(kill, { timeout = where and 8 or 3 })
-  if result and result.ok then
-    message = ("Sent %s to PID %d"):format(target.signal, entry.pid)
-    app:refresh("signal")
-  else
-    message = "Signal failed: " .. (err or result.stderr):gsub("%s+$", "")
+  if far then
+    kill, problem = ui.host.command(far, { "kill", "-" .. target.signal, tostring(entry.pid) }, { exec = exec })
+    if not kill then return nil, "Not sent: " .. problem end
   end
+  -- The lookups took a moment. A closed viewer sends nothing and may go.
+  if app.closed then return false end
+  if not target.selected() then return nil, "Not sent: Another process is selected" end
+  local result, err = exec(kill, { timeout = far and 8 or 3 })
+  if result and result.ok then return true end
+  return nil, "Signal failed: " .. ((err or result and result.stderr or "No answer"):gsub("%s+$", ""))
+end
+
+local function send_signal(app, target)
+  app.signals = app.signals or app:mutation{
+    scope = "signal", run = function(exec, input) return run_signal(app, exec, input) end,
+    on_success = function(done, sent)
+      if not done then return end
+      message = ("Sent %s to PID %d"):format(sent.signal, sent.pid)
+      app:refresh("signal")
+    end,
+    on_error = function(err) message = err end,
+  }
+  message = ("Sending %s to PID %d…"):format(target.signal, target.pid)
+  app.signals:run(target)
 end
 
 local function signal_key(self, key, entry, root)
@@ -711,15 +732,21 @@ local function signal_key(self, key, entry, root)
   message = nil
   if key ~= "TERM" and key ~= "KILL" then return false end
   if can_signal(entry, root) then
+    if not ui.host.ready(self) then
+      message = "The host of the work pane is not known"
+      return true
+    end
     local where = remote(self.where) or ui.host.here(rex)
     local host = ui.host.label(where) or where.label or "Local"
-    local target = { pid = entry.pid, identity = entry.identity, signal = key, host = host, host_id = where.id }
+    local target = { pid = entry.pid, identity = entry.identity, signal = key, host_id = where.id }
+    -- Until the command starts, another selection takes the answer back.
+    function target.selected()
+      local now = rex.args.detail_pid and entry or tree:current()
+      return now ~= nil and now.identity == target.identity
+    end
     self:confirm({ ("⌃Y Send %s to %d?"):format(key, entry.pid), host .. " · " .. ui.process_name(ui.display(entry.name), icons) },
       function()
-        local current = remote(self.where) or ui.host.here(rex)
-        if current.id ~= target.host_id or (ui.host.label(current) or current.label or "Local") ~= target.host then
-          message = "Process host changed"
-        else send_signal(self, target) end
+        send_signal(self, target)
       end, { verb = "Send", danger = true, keys = confirm_keys, cancel_on_input = true,
         on_too_small = function() message = "Widen the pane to confirm" end })
   else
@@ -852,7 +879,7 @@ if options.shared then options.shared.where = function() return app.where end en
 -- someone works in the pane, every 10 s once the refresh has backed off.
 local follow_opts
 if tabs and source_block and ui.host and ui.host.follow then
-  follow_opts = { block = source_block, interval = 2 }
+  follow_opts = { rex = rex, block = source_block, interval = 2 }
   follow_opts.on_change = function(self)
     snapshot, collapsed, message = nil, {}, nil
     tree.empty = "Reading " .. (ui.host.label(self.where) or "the host") .. "…"
@@ -1072,6 +1099,10 @@ end
 if rex.args.detail_pid then return process_details() end
 
 local function inspect(entry)
+  if not ui.host.ready(app) then
+    message = "The host of the work pane is not known"
+    return nil, message
+  end
   -- Pass identity and recent CPU samples. Read the masked command on its own host.
   local result, err = options.open_process(entry.pid, {
     source_block = source_block, detail_pid = entry.pid, detail_identity = entry.identity, icons = icons,

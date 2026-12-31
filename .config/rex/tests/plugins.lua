@@ -57,6 +57,10 @@ local function screen(app, w, h)
   w, h = w or 80, h or 18
   -- Like the run loop, deliver a finished background read before drawing.
   if app.pending_read and app.poll_read then app:poll_read() end
+  for _ = 1, 10 do
+    if not (app.poll_work and ui.saving(app)) then break end
+    app:poll_work(os.clock())
+  end
   local lines = app:frame(w, h)
   for i = 1, h do
     lines[i] = (lines[i] or ""):gsub("\27%[[%d;]*m", "")
@@ -1935,6 +1939,7 @@ process_host = {
         :gsub("Mon Feb  1 01:02:03 2021 developer", "@1612141323 developer")
       return { ok = true, stdout = remote .. "\n@@root\n100\n@@uid\n501\n" }
     end
+    if cmd[1] == "python3" and cmd[3] == "host" then return { ok = true, stdout = "" } end
     if cmd[1] == "python3" and cmd[4] == "sample" then return { ok = true, stdout = "@@unsupported\nFixture\n" } end
     if cmd[1] == "python3" and cmd[3] == "activity" and cmd[4] == "pass" then
       -- The backend's single refresh pass, assembled from the commands it replaces.
@@ -2313,13 +2318,105 @@ do
   has(remote_timing, "root --watch files")
   check(remote_calls[#remote_calls]:find("'session'", 1, true), "The remote pass finds the pane's session")
   key(scoped, "down")
+  local function killed_remotely()
+    for _, words in ipairs(remote_calls) do
+      if words == "'kill' '-TERM' '110'" then return true end
+    end
+    return false
+  end
+  -- The pane left the machine after the question: nothing is sent anywhere.
+  has(key(scoped, "TERM"), "⌃Y Send TERM to 110")
+  has(key(scoped, scoped:binding("\25")), "Not sent: The pane is on another host now")
+  check(not killed_remotely(), "A pane that moved gets no signal")
+  local pane_call, read_argv = process_host.block.call, ui.host.read_argv
+  process_host.block.call = function() return { foreground = { pid = 900, name = "ssh" } } end
+  ui.host.read_argv = function() return { "ssh", "rigbox" } end
   has(key(scoped, "TERM"), "⌃Y Send TERM to 110")
   has(key(scoped, scoped:binding("\25")), "Sent TERM to PID 110")
-  local killed_remotely = false
-  for _, words in ipairs(remote_calls) do
-    if words == "'kill' '-TERM' '110'" then killed_remotely = true end
+  check(killed_remotely(), "Signals run on the far machine")
+
+  -- Whatever is not certain sends nothing. Judge by the commands, not the text.
+  local far_place, ran, run = scoped.where, {}, process_host.exec
+  process_host.exec = function(cmd, opts)
+    ran[#ran + 1] = cmd
+    if cmd[1] == "/bin/kill" then return { ok = true } end
+    return run(cmd, opts)
   end
-  check(killed_remotely, "Signals run on the far machine")
+  local function kills()
+    local found = {}
+    for _, cmd in ipairs(ran) do
+      if cmd[1] == "/bin/kill" or cmd[#cmd]:find("^'kill'") then found[#found + 1] = cmd end
+    end
+    return found
+  end
+  local confirm
+  local function ask()
+    has(key(scoped, "TERM"), "⌃Y Send TERM to 110")
+    confirm, ran = scoped:binding("\25"), {}
+  end
+  local function refused(text)
+    has(screen(scoped), text)
+    check(#kills() == 0, "Nothing is sent: " .. text)
+  end
+  for _, kind in ipairs({ "pending", "unreachable", "lost" }) do
+    ran = {}
+    if kind == "lost" then scoped.where_state = "lost" else scoped.where = { kind = kind, id = kind, label = kind } end
+    key(scoped, "TERM")
+    check(not scoped.pages or #scoped.pages == 0, "No question while the host is " .. kind)
+    has(screen(scoped), "The host of the work pane is not known")
+    detail_split = nil
+    key(scoped, "open")
+    check(not detail_split and #ran == 0, "No details and no command while the host is " .. kind)
+    scoped.where_state = "ready"
+    if kind ~= "lost" then
+      scoped:refresh("manual")
+      screen(scoped)
+      check(#ran == 0, "A refresh reads no process table while the host is " .. kind)
+    end
+    scoped.where = far_place
+    scoped:refresh("manual")
+    screen(scoped)
+    key(scoped, "first")
+    key(scoped, "down")
+  end
+  local ssh_call = process_host.block.call
+  ask()
+  process_host.block.call = function() return nil end
+  scoped:handle(confirm)
+  refused("Not sent: The work pane is gone")
+  check(#ran == 0, "A lost pane runs no command at all")
+  process_host.block.call = ssh_call
+  ask()
+  local kept_child = child
+  child = "reused"
+  scoped:handle(confirm)
+  refused("Process changed or exited")
+  child = kept_child
+  ask()
+  scoped:handle(confirm)
+  scoped:handle("down")
+  refused("Not sent: Another process is selected")
+  key(scoped, "up")
+  ask()
+  scoped:handle(confirm)
+  scoped.closed = true
+  screen(scoped)
+  scoped.closed = nil
+  check(#kills() == 0 and not ui.saving(scoped), "A closed viewer sends nothing and may go")
+  -- The pane moves after the lookup: the kill follows the sample, not the pane.
+  ask()
+  local plain_run = process_host.exec
+  process_host.exec = function(cmd, opts)
+    local result = plain_run(cmd, opts)
+    if cmd[#cmd]:find("'activity' 'pass'", 1, true) then process_host.block.call = pane_call end
+    return result
+  end
+  scoped:handle(confirm)
+  has(screen(scoped), "Sent TERM to PID 110")
+  local sent_to = kills()
+  check(#sent_to == 1 and sent_to[1][1] == "ssh" and sent_to[1][#sent_to[1] - 1] == "rigbox",
+    "The kill goes to the host of the sample")
+  process_host.exec, process_host.block.call, ui.host.read_argv = run, pane_call, read_argv
   check(not screen(scoped, 30, 20):find("  · This", 1, true), "Narrow panes drop the empty host badge")
 
   -- When the far machine refuses, the stale tree goes and the reason and retry show.
@@ -5263,7 +5360,9 @@ do
   local function fake_host(output, system)
     local rounds, killed, nettops = 0, 0, 0
     local host = {
-      block = { call = function() return nil end },
+      block = { call = function(_, method)
+        return method == "process" and { foreground = { pid = 1, name = "launchd" } } or nil
+      end },
       exec = setmetatable({
         start = function(argv, options)
           check(options.timeout, "Activity jobs have a timeout")
@@ -5303,6 +5402,14 @@ do
     return host, function() return rounds, killed, nettops end
   end
 
+  do -- A pane that was never read gives no samples, not this machine's either.
+    local lost_host, lost_counts = fake_host(round_output)
+    lost_host.preferences = ui.preferences("activity", false)
+    lost_host.block.call = function() return nil end
+    local lost = launch("activity", lost_host, nil, { interval = 1, source_block = "fixture" })
+    has(screen(lost, 140, 40), "The work pane is gone")
+    check(lost_counts() == 0, "An unknown host is not sampled")
+  end
   local host, counts = fake_host(round_output)
   host.preferences = ui.preferences("activity", false)
   local splits, split_error = {}, nil
@@ -5434,7 +5541,7 @@ do
     has(text, label)
     return text
   end
-  page("Source terminal unavailable")
+  page("This pane · launchd")
   page("No listening ports")
   local function inspect_ranking(title, w, h)
     has(screen(activity, w, h), title)

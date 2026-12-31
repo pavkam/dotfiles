@@ -434,4 +434,67 @@ do -- /proc argv reader on Linux
   end
 end
 
+do -- a place that is not known never becomes this machine
+  for _, kind in ipairs({ "pending", "unreachable" }) do
+    local place = { kind = kind, id = kind, label = "x" }
+    eq(host.known(place), false)
+    local argv, problem = host.command(place, { "kill", "-TERM", "42" })
+    eq(argv, nil, kind .. " builds no command")
+    eq(type(problem), "string")
+  end
+  eq(host.known(nil), false)
+  eq(host.known({ kind = "local" }), true)
+  eq(words(host.command(nil, { "kill", "-TERM", "42" })), "kill -TERM 42", "no place is this machine")
+end
+
+do -- verify(): a new lookup right before an action
+  local zsh, ssh = { pid = 10, name = "zsh" }, { pid = 20, name = "ssh" }
+  local state = {
+    argv = { [20] = { "ssh", "verifybox" } },
+    process = { child = zsh, foreground = ssh, ancestors = { zsh } },
+    pwd = {}, title = {}, list_dir = { path = "/home/me" },
+    ssh_g = "user me\nhostname 192.0.2.1\nport 22\n",
+  }
+  local rex_host = fake(state)
+  local app = {}
+  host.follow(app, { rex = rex_host, block = "work" })
+  local agreed = app.where.id
+  eq(agreed, "ssh:me@192.0.2.1")
+  eq(host.verify(rex_host.exec, app, agreed).id, agreed)
+
+  -- The same words can lead elsewhere now: ssh is asked again, not the cache.
+  local asked = rex_host.count()
+  state.ssh_g = "user me\nhostname 192.0.2.2\nport 22\n"
+  local where, why = host.verify(rex_host.exec, app, agreed)
+  eq(where, nil) eq(why, "The pane is on another host now")
+  eq(rex_host.count(), asked + 1, "verify never answers from the cache")
+  eq(app.where.id, agreed, "verify leaves the shown place alone")
+  -- Two at the same time each look for themselves.
+  asked = rex_host.count()
+  local both = {}
+  for i = 1, 2 do
+    both[i] = coroutine.create(function()
+      return host.verify(function(argv, o) coroutine.yield() return rex_host.exec(argv, o) end, app, "ssh:me@192.0.2.2")
+    end)
+    assert(coroutine.resume(both[i]))
+  end
+  for i = 1, 2 do
+    local ok, place = true, nil
+    while coroutine.status(both[i]) ~= "dead" do ok, place = coroutine.resume(both[i]) assert(ok, place) end
+    eq(place.id, "ssh:me@192.0.2.2")
+  end
+  eq(rex_host.count(), asked + 2, "simultaneous checks share no answer")
+
+  state.process = { child = zsh, foreground = zsh }
+  eq(host.verify(rex_host.exec, app, agreed), nil, "back on this machine is another host")
+  eq(host.verify(rex_host.exec, app, nil), nil, "no agreed place, no action")
+  state.process = nil
+  where, why = host.verify(rex_host.exec, app, "local")
+  eq(where, nil) eq(why, "The work pane is gone")
+  -- A page that follows no pane keeps its own place.
+  eq(host.verify(rex_host.exec, { where = { kind = "local", id = "local" } }, "local").id, "local")
+  eq(host.verify(rex_host.exec, { where = { kind = "pending", id = "pending" } }, "pending"), nil)
+  rex_host.restore()
+end
+
 print("Passed " .. checks .. " host checks")

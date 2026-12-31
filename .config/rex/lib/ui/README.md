@@ -674,6 +674,9 @@ header.segments = function(_, w) return { ui.host.segment(app.where, w), { text 
 - Data that does not follow a pane uses `ui.host.here()` (this machine, or the Rex host of a bundled viewer) or `ui.host.remote_place(dest [, arrow])` (an SSH destination the plugin reaches itself, or another way there such as `"Mesh → "`), as Files does for a browsed location and Notes for its store.
 - `ui.status` passes its room to a `segments` function as the second argument.
 - `ui.host.follow(app, opts)` sets `app.where` and resolves it again on each tick, at most once per `opts.interval` seconds (1). When the machine changes, the divider pulses, a 3 second notice says "Now on rigbox" or "Back on Local", and `on_change(app, where, previous)` reloads the data. `on_cwd` handles a changed directory on the same machine. `app.host` remains the Rex host table. Following skips the nested-layer scan unless `opts.layers = true`.
+- A place can be unknown: `pending` before the first lookup has answered, `unreachable` when the pane can't be read. Neither ever stands for this machine. `ui.host.known(where)` tells, and `ui.host.command` returns nil and a reason for them. Pass such a place on instead of turning it into nil, since no place means this machine.
+- `ui.host.ready(app)` says whether an action may be offered now. After a lost pane `app.where` keeps the last place for display, and `app.where_state` is `lost`.
+- `ui.host.verify(exec, app, id)` is the first step of an action that changes something. Call it in the mutation with the `where.id` the user agreed to. It looks the pane up again without any cache and returns the place, or nil and a reason. Use the returned place for every further step, and send nothing on nil. A page that follows no pane keeps its own place.
 
 ### Layers inside a session
 

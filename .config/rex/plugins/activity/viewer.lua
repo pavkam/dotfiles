@@ -607,7 +607,7 @@ local function due(started, every) return not started or os.clock() - started >=
 -- The machine the work pane is on, when that is not this one, resolved at
 -- most every two seconds.
 local function remote(where)
-  return where and where.kind ~= "local" and where.kind ~= "unreachable" and where or nil
+  return where and where.kind ~= "local" and where or nil
 end
 local work_block = rex.args.source_block or rex.args.work_block
 local resolved, resolved_at
@@ -617,7 +617,11 @@ local function sample_where()
   if not work_block or not (ui.host and ui.host.where) then return nil end
   -- A detail pane stays on the machine that owns the PID.
   if not resolved_at or (not metrics_pid and os.clock() - resolved_at >= 2) then
-    resolved, resolved_at = ui.host.where(rex, work_block, resolved, { discover = false }), os.clock()
+    local where = ui.host.where(rex, work_block, resolved, { discover = false })
+    -- A closed pane keeps the machine it was last on. One that was never read
+    -- gets no samples, not even this machine's.
+    if ui.host.known(where) or not resolved then resolved = where end
+    resolved_at = os.clock()
   end
   return remote(resolved)
 end
