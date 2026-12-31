@@ -9,6 +9,7 @@ describe("Time limits", function()
 
   local function frame(w, h)
     w, h = w or 88, h or 24
+    for _ = 1, 2 do owner:poll_work() end
     local lines = owner:frame(w, h)
     for i = 1, h do
       lines[i] = (lines[i] or ""):gsub("\27%[[%d;]*m", "")
@@ -34,13 +35,26 @@ describe("Time limits", function()
     error("Cannot find " .. label .. "\n" .. table.concat(lines, "\n"))
   end
   local function start(id, focus)
-    owner = ui.app{ body = ui.column{ ui.label{ text = "Board" } } }
+    local job
+    owner = ui.app{ body = ui.column{ ui.label{ text = "Board" } }, host = { exec = { start = function()
+      job = { running = function(self) return not self.result end, wait = function(self) return self.result end,
+        kill = function() error("A save must not be cancelled") end }
+      return job
+    end } } }
+    function answer(result, problem)
+      job.result = { ok = true, saved = result, problem = problem }
+      owner:poll_work()
+    end
     card = limits.edit(owner, { item = { id = id, kind = records[id].kind, title = records[id].title }, focus = focus,
       read = function(_, wanted, done)
         reads[#reads + 1] = wanted
         return done(records[wanted], not records[wanted] and "Missing record" or nil)
       end,
-      save = function(_, request, done) writes[#writes + 1], answer = request, done return true end,
+      save = function(exec, request)
+        writes[#writes + 1] = request
+        local result = exec({ "save" }, {})
+        return result.saved, result.problem
+      end,
       saved = function() saved = saved + 1 end })
     return frame()
   end

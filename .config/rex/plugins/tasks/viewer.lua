@@ -1026,13 +1026,7 @@ local function write_command(request)
       break
     end
   end
-  local argv, opts = command(request, request.op == "block" or request.op == "decide" or request.op == "set_limits", label)
-  -- The three synchronous actions block keyboard input. Keep their shorter
-  -- deadlines while editor saves and background reads can wait for the lock.
-  if request.op == "block" or request.op == "cancel" or request.op == "delete" then
-    opts.timeout = remote and 16 or 8
-  end
-  return argv, opts
+  return command(request, request.op == "block" or request.op == "decide" or request.op == "set_limits", label)
 end
 
 local function returns(item)
@@ -1097,16 +1091,28 @@ if rex.args.comment_target then
     left = { { target.icon .. "  ", target.color }, { title_case(target.kind) .. " #" .. target.id, "info" },
       { " · Comment on ", "muted" }, { target.title, "title" } },
   }
+  local post
   local form = ui.app{
     selection_value = function() return editor.value end,
-    can_reload = function(self) return editor.value == "" and not self.pending_read end,
+    can_reload = function() return editor.value == "" and not post.pending end,
     body = ui.column{ heading, ui.rule(), editor },
     focus = editor, bracketed_paste = true, keys = { F2 = "save", ["\19"] = "save", ["[115;5u"] = "save" },
     hints = { { "F2", "Post", "success" }, { "Esc", "Cancel", "muted" } },
     shortcuts = ui.edit_shortcuts{ title = "Comment", { "F2", "Post comment", alias = "Ctrl+S" }, { "Esc", "Cancel" } },
   }
+  post = form:mutation{
+    scope = "tasks",
+    run = function(exec, text)
+      local posted, problem = decode(exec(write_command{ op = "create", kind = "comment", parent = target.id,
+        description = text }))
+      if posted then return posted end
+      return nil, problem or "Could not post comment"
+    end,
+    on_success = function() form.closed = true end,
+    on_error = function(problem) form.edit_notice = problem end,
+  }
   function form:on_key(key)
-    if self.pending_read then return key ~= "idle" end
+    if post.pending then return key ~= "idle" end
     if key == "quit" and editor.value:find("%S") then
       self:confirm("Discard the comment on " .. target.kind .. " #" .. target.id .. "?",
         function() self.closed = true end, { danger = true, verb = "Discard" })
@@ -1114,12 +1120,7 @@ if rex.args.comment_target then
     end
     if key ~= "save" then return false end
     if not editor.value:find("%S") then self.edit_notice = "Write a comment first" return true end
-    local argv, opts = write_command{ op = "create", kind = "comment", parent = target.id, description = editor.value }
-    return self:read_async(argv, opts, function(result, err)
-      local posted, problem = decode(result, err)
-      if posted then self.closed = true else self.edit_notice = problem or "Could not post comment" end
-      return true
-    end, true)
+    return post:run(editor.value)
   end
   return form:run{ id = child_status("tasks-comment"), app = "rex-tasks" }
 end
@@ -1188,6 +1189,16 @@ local function event_value(key, value)
 end
 local function event_document(event, pane)
   local changes = event.changes
+  -- The two sides of a handover, each with the harness its own event recorded.
+  -- An older event has none, and what holds the task now says nothing about it.
+  local programs = { agent = "pane_program", owner_agent = "owner_program",
+    coordinator_agent = "coordinator_pane_program" }
+  local function party(key, side, style)
+    local name = changes[key][side]
+    if not programs[key] or type(name) ~= "string" or name == "" then return end
+    local recorded = changes[programs[key]]
+    return ui.agent({ name = name, program = recorded and recorded[side], icons = rex.args.icons }, { style = style })
+  end
   local created = event.action == "created"
   local comment = event.kind == "comment"
   local actions = { state = "Status changed", depend = "Dependency added", undepend = "Dependency removed",
@@ -1234,10 +1245,11 @@ local function event_document(event, pane)
     local field = { icon = field_icons[key], label = label }
     local before = change.before ~= nil and change.before ~= ""
     local after = change.after ~= nil and change.after ~= ""
+    local from, to = party(key, "before", "text"), party(key, "after", "accent")
     if before and after and change.before ~= change.after then
-      field.transition = change
-    elseif after then field.value = change.after
-    elseif before then field.value = tostring(change.before) .. " (removed)"
+      if from then field.value = { from, { " → ", "muted" }, to } else field.transition = change end
+    elseif after then field.value = to and { to } or change.after
+    elseif before then field.value = from and { from, " (removed)" } or tostring(change.before) .. " (removed)"
     else field.value, field.style = "Cleared", "muted" end
     fields[#fields + 1] = field
   end
@@ -2054,10 +2066,9 @@ function edit_limits(item, key)
       local argv, opts = command({ op = "get", id = id }, true)
       return store.read(page, argv, opts, receive(id, done), true)
     end,
-    save = function(page, request, done)
+    save = function(exec, request)
       request.op = "set_limits"
-      local argv, opts = write_command(request)
-      return page:read_async(argv, opts, receive(request.id, done), true)
+      return receive(request.id, function(...) return ... end)(exec(write_command(request)))
     end,
     saved = function()
       app:notify("Time limits saved", "success")
@@ -2304,16 +2315,13 @@ function app:on_layout(width, height)
   feed:layout(project, width, height)
 end
 
--- Request more rows when the edge of the variable-height tree comes into view.
-local draw_frame = app.frame
-function app:frame(w, h)
-  while true do
-    local frame, row, col = draw_frame(self, w, h)
-    if self.source or #self.pages > 0 or not state.next_cursor or (self.pending_read and not self.pending_read.revision_wait)
-      or state.more_error or state.unavailable or state.tab == "details" then return frame, row, col end
-    local near_end = list.top + (list.visible or 1) >= #list.rows - 1
-    if not near_end or not load_more() or self.pending_read then return frame, row, col end
-  end
+-- Request more rows when the edge of the variable-height tree has come into
+-- view. This runs after the paint, since a frame starts no reads.
+function app:on_paint()
+  if self.source or #self.pages > 0 or not state.next_cursor or (self.pending_read and not self.pending_read.revision_wait)
+    or state.more_error or state.unavailable or state.tab == "details" then return end
+  local near_end = list.top + (list.visible or 1) >= #list.rows - 1
+  if near_end and load_more() then self.needs_frame = true end
 end
 
 -- Carry any part of a navigation step past the loaded edge through the read.
@@ -2378,6 +2386,23 @@ function records:on_row_click(item, y, x)
   end
 end
 
+-- Block, cancel and delete. One at a time, since each needs the version that
+-- the one before it left.
+app.board_write = app:mutation{
+  scope = "tasks",
+  -- The reason names the item, since another page or board may be on screen
+  -- by then. It is a notice, because every read clears "failure".
+  run = function(exec, request)
+    local data, problem = decode(exec(write_command(request)))
+    if data then return data end
+    return nil, ("%s #%d: %s"):format(title_case(request.op), request.id, problem or "No answer")
+  end,
+  on_success = function(_, request)
+    if request.op == "delete" then forget_deleted_project() end
+    -- Keep a fold that was made while the write ran.
+    load_page{ keep_content = request.op ~= "delete", fold = state.fold_request }
+  end,
+}
 function app:on_key(key)
   if collection_title and (key == "tab" or key == "backtab" or key == "delete") then return true end
   if key == "decisions" then
@@ -2449,10 +2474,10 @@ function app:on_key(key)
     elseif not can_cancel(item) then
       return true
     end
+    if app.board_write.pending then self.edit_notice = "Wait for the last change to be saved" return true end
     local function write(request)
       request.id, request.version = item.id, item.version
-      local result, err = decode(rex.exec(write_command(request)))
-      if result then load_page{ keep_content = true } else failure = err end
+      app.board_write:run(request)
     end
     if key == "block" then
       write{ op = "block" }
@@ -2466,15 +2491,12 @@ function app:on_key(key)
   end
   if key == "delete" then
     local project = deletable_project()
-    if project then
+    if project and app.board_write.pending then self.edit_notice = "Wait for the last change to be saved"
+    elseif project then
       self:confirm({ "Permanently delete project #" .. project.id .. " “" .. project.title .. "”?",
         "Board · " .. (board or "local"),
         "This removes all its lanes, tasks, comments, history and reminders." }, function()
-        local result, err = decode(rex.exec(write_command{ op = "delete", id = project.id, version = project.version }))
-        if result then
-          forget_deleted_project()
-          load_page()
-        else failure = err end
+        app.board_write:run{ op = "delete", id = project.id, version = project.version }
       end, { danger = true, verb = "Delete" })
     end
     return true
@@ -2485,7 +2507,8 @@ end
 -- Pass only data to the next viewer. Its widgets and callbacks come from the
 -- new code. Keep the loaded prefix so selection survives past the first page.
 function app:can_reload()
-  return not handoff and not self.loading and not state.advance and not state.fold_request
+  return not handoff and not self.loading and not app.board_write.pending and not state.advance
+    and not state.fold_request
 end
 function app:reload_state()
   return {
@@ -2551,7 +2574,9 @@ if rex.args.status_id and not state.id then
   function app:on_exit()
     if loaded then io.write("\27]7501;state=clear:id=board-loaded\7") io.flush() end
   end
+  local page_in = app.on_paint
   function app:on_paint()
+    page_in(self)
     local ready = state.revision ~= nil and not state.unavailable
     if (loaded or false) ~= ready then
       loaded = ready

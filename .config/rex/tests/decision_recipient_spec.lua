@@ -59,23 +59,7 @@ describe("Decision recipient", function()
     local fresh = {}
     for key, value in pairs(host) do fresh[key] = value end
     host = fresh
-    host.args = options
-    local facade = setmetatable({}, { __index = ui })
-    function facade.preferences() return ui.preferences("tasks", false) end
-    function facade.plugin_dir() return tasks.plugin .. "/" end
-    function facade.app(opts)
-      opts.host = host
-      form = ui.app(opts)
-      function form.run(page, _, active)
-        form = active and active() or page
-        return form
-      end
-      return form
-    end
-    local source = assert(io.open(tasks.plugin .. "/viewer.lua"))
-    local code = source:read("*a")
-    source:close()
-    assert((loadstring or load)("local ui, rex = ...\n" .. code, "@tasks/viewer.lua"))(facade, host)
+    form = tasks.launch(ui, host, options)
   end
 
   local function running(app, owner)

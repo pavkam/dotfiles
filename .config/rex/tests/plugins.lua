@@ -63,6 +63,11 @@ local function screen(app, w, h)
   end
   if app.observers then for _ = 1, 2 do app:poll_work() end end
   local lines = app:frame(w, h)
+  -- It also calls on_paint after a paint, where a board reads its next rows.
+  if app.on_paint and app.status and app.status.app == "rex-tasks" then
+    app:on_paint()
+    if app.needs_frame and not app.pending_read then lines = app:frame(w, h) end
+  end
   for i = 1, h do
     lines[i] = (lines[i] or ""):gsub("\27%[[%d;]*m", "")
     assert(ui.width(lines[i]) <= w, lines[i])
@@ -3132,8 +3137,7 @@ do
       preferences = preferences,
       exec = function(_, opts)
         if opts and (opts.stdin == "block" or opts.stdin == "cancel" or opts.stdin == "delete") then
-          check(opts.timeout == (options.board and options.board ~= "local" and 16 or 8),
-            "Synchronous actions keep the shorter keyboard-blocking timeout")
+          check(opts.timeout > 12, "A write can wait for the lock of the board")
         end
         return { ok = true, stdout = "board" }
       end,
@@ -3214,7 +3218,7 @@ do
     key(form, "text", "First line\nNext line")
     key(form, form:binding("F2"))
     key(form, form:binding("F2"))
-    check(writes == 1 and form.loading and job.request.parent == task.id and job.request.kind == "comment")
+    check(writes == 1 and ui.saving(form) and job.request.parent == task.id and job.request.kind == "comment")
     check(job.request.board == "team" and job.request.repository.host == "rigbox")
     job.result = { ok = false, stderr = "Offline" }
     has(screen(form), "Offline")
@@ -3222,7 +3226,7 @@ do
     key(form, form:binding("\19"))
     check(writes == 2 and job.request.description == "First line\nNext line")
     job.result = { ok = true, stdout = { id = 99 } }
-    form:poll_read()
+    screen(form)
     check(form.closed and parent.focus == focus and not parent.closed)
     comment_layer = nil
   end
@@ -3269,10 +3273,10 @@ do
     check(comment_layer.layout.block.options.command[4].decision_id == pending.id)
     local writes, job, deferred = 0, nil, true
     -- Decoding makes a new table for every reply.
-    local function fresh(reply)
-      local copied = {}
-      for name, value in pairs(reply) do copied[name] = value end
-      return copied
+    local function copy_reply(source)
+      local result = {}
+      for field, content in pairs(source) do result[field] = content end
+      return result
     end
     local host = { session = {}, json = { encode = function(v) return v end, decode = function(v) return v end },
       exec = { start = function(command, opts)
@@ -3280,7 +3284,7 @@ do
           wait = function(self) return self.result end }
         if opts.stdin.op == "get" then
           check(opts.timeout > 12, "Let the store finish waiting for its lock")
-          if not deferred then job.result = { ok = true, stdout = fresh(pending) } end
+          if not deferred then job.result = { ok = true, stdout = copy_reply(pending) } end
         else
           check(command[#command] == "--viewer")
           writes = writes + 1
@@ -3334,7 +3338,7 @@ do
     key(form, form:binding("F2"))
     check(form.edit_notice and writes == 0)
     has(screen(form, 32, 11), "Queue for Lead")
-    job.result = { ok = true, stdout = fresh(pending) }
+    job.result = { ok = true, stdout = copy_reply(pending) }
     has(screen(form, 32, 11), "Queue for Lead")
     check(not form.edit_notice, "Save while reloading cannot leave a stale loading message")
     deferred = false

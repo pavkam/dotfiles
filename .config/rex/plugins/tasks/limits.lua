@@ -41,7 +41,7 @@ return function(ui)
 
   --   opts: item (id, kind, title), focus (a field key), saved(),
   --   read(page, id, done) -> done(record | nil, message),
-  --   save(page, request, done) -> done(record | nil, message).
+  --   save(exec, request) -> record | nil, message (the run of a mutation).
   function limits.edit(owner, opts)
     local target, lane = opts.item, opts.item.kind == "lane"
     local dialog, record, inherited, saving, problem
@@ -49,7 +49,7 @@ return function(ui)
     local feedback_lines, note_lines = {}, {}
 
     local function submit()
-      if saving or not record then return end
+      if saving.pending or not record then return end
       local request, changed = { id = target.id, version = record.version }, false
       for i, form in ipairs(forms) do
         local minutes, message = limits.parse(form.input.value)
@@ -60,14 +60,8 @@ return function(ui)
         if minutes ~= (record[form.field.key] or 0) then request[form.field.key], changed = minutes, true end
       end
       if not changed then return owner:pop() end
-      saving, problem = true, nil
-      return opts.save(dialog, request, function(result, message)
-        saving = false
-        if not result then problem = (message or "Could not save the time limits") .. " · ⌃R Reload" return true end
-        owner:pop()
-        opts.saved()
-        return true
-      end)
+      problem = nil
+      return saving:run(request)
     end
 
     for i, field in ipairs(limits.fields) do
@@ -94,7 +88,7 @@ return function(ui)
     end
 
     local function load()
-      if saving then return end
+      if saving.pending then return end
       record, problem = nil, nil
       local function failed(message)
         problem = (message or "Cannot read the time limits") .. " · ⌃R Retry"
@@ -157,7 +151,7 @@ return function(ui)
       on_refresh = load,
       on_key = function(page, key, y, x)
         -- A write cannot be taken back, so wait for its reply.
-        if saving then return key ~= "idle" end
+        if saving.pending then return key ~= "idle" end
         if key == "click" then
           -- A label belongs to its field.
           for _, box in ipairs(page.boxes) do
@@ -201,6 +195,14 @@ return function(ui)
         note.hidden = #note_lines == 0 or room < #note_lines
         above.hidden = note.hidden or room < #note_lines + 1
       end,
+    }
+    saving = dialog:mutation{
+      scope = "tasks", run = opts.save,
+      on_success = function()
+        owner:pop()
+        opts.saved()
+      end,
+      on_error = function(message) problem = message .. " · ⌃R Reload" end,
     }
     owner:card(dialog, function(page, cw, h)
       cw = math.min(cw, 64)
