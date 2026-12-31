@@ -36,6 +36,7 @@ function M.on_client(route, mapping)
   return not route or mapping.client == route.hostname or mapping.client == route.client
 end
 
+-- The command that asks the viewing Mac to listen, or nil and a reason.
 function M.request(rex, route, target, port)
   if not route or not route.client or route.client == "" or not route.id then
     return nil, "Reopen Activity from the Mac that should listen"
@@ -57,8 +58,7 @@ function M.request(rex, route, target, port)
   local request = rex.json.encode({ action = "activity_forward", args = {
     client = route.id, server = route.server, session = rex.session_id, port = port, target = target,
   } })
-  return rex.exec.start({ cli, "-S", route.client, "api", "call", "client.action", request },
-    { timeout = 12, detach = true })
+  return { cli, "-S", route.client, "api", "call", "client.action", request }
 end
 
 -- Accept a TCP endpoint from a listener scan, never a socket path, URL,

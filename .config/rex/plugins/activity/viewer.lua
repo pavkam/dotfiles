@@ -11,6 +11,12 @@ local tab_options, tab_badges = {}, {}
 local shared = {
   prefs = ui.preferences("activity"),
   footer_order = ui.action_order{ "Ctrl+D", "F5", "F7", "F8" },
+  -- The results of an open search belong to the machine the pane has left. One
+  -- that was typed before the first host was known runs there instead.
+  leave_search = function(page, before)
+    if not page.source then return end
+    if before and before.kind ~= "pending" then page:end_source() else page.source:schedule() end
+  end,
 }
 local sampling_order = ui.action_order{ selection = false, open = false, "F5", "F7", "F8" }
 local function load_tab(name, tabs, navigate, system)
@@ -1423,13 +1429,8 @@ function switch(index)
     if not update() and rankings[active] then rankings[active]:refresh() end
   elseif not tools[active] then
     local page = load_tab(active, tabs, navigate, system)
-    local tick = page.on_tick
-    function page:on_tick(now)
-      -- The dashboard samples only while one of its tabs is on screen, so the
-      -- Processes and Ports tabs cost only their own refresh.
-      if tools.ports and self ~= tools.ports then tools.ports:poll_mapping(now) end
-      if tick then return tick(self, now) end
-    end
+    -- The dashboard samples only while one of its tabs is on screen, so the
+    -- Processes and Ports tabs cost only their own refresh.
     tools[active] = page
   end
 end
@@ -1460,7 +1461,6 @@ local function refresh_views()
 end
 
 function update()
-  if tools.ports and active ~= "ports" then tools.ports:poll_mapping(os.time()) end
   if poll() then
     refresh_views()
     return true

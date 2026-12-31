@@ -1,0 +1,340 @@
+-- Port mappings against a simulated Rex: every forward here is a table entry.
+-- Run with: busted (from .config/rex)
+local json = require("tests.support.json")
+local root = debug.getinfo(1, "S").source:gsub("^@", ""):match("^(.*)/tests/") or "."
+
+describe("Port mappings", function()
+  local ui, host, jobs, forwards, old_rex, clock, current, block, reply
+  local route = { server = "Studio", client = "Desk", hostname = "laptop", id = "client:here" }
+
+  local function open(id, port, client)
+    forwards[#forwards + 1] = { block_id = id, state = "active", direction = "local", client_label = client or "laptop",
+      listen = "127.0.0.1:" .. port, connect = "127.0.0.1:8000", connections = 0 }
+  end
+  local function has(id)
+    for _, item in ipairs(forwards) do if item.block_id == id then return true end end
+    return false
+  end
+  local function named(name)
+    local out = {}
+    for _, job in ipairs(jobs) do if job.name == name then out[#out + 1] = job end end
+    return out
+  end
+
+  local function name_of(argv)
+    if argv[1] == "rex" and argv[2] == "forward" then return argv[3] end
+    local line = table.concat(argv, " ")
+    if line:find("client.action", 1, true) then return "request" end
+    return line:match("activity (%l+)") or argv[1]
+  end
+  -- What a command prints when it ends. A test replaces one through reply.
+  local function answer(job)
+    local name, argv = job.name, job.argv
+    if reply[name] then return reply[name](argv) end
+    if name == "ls" then return { ok = true, stdout = json.encode({ forwards = forwards }) } end
+    if name == "ports" then
+      return { ok = true, stdout = "@@ss\ntcp LISTEN 0 1 0.0.0.0:8000 *:*\n@@forwards\n"
+        .. json.encode({ forwards = forwards }) .. "\n" }
+    end
+    if name == "close" then
+      for i, item in ipairs(forwards) do
+        if item.block_id == argv[6] then table.remove(forwards, i) return { ok = true, stdout = "" } end
+      end
+      return { ok = false, stderr = "No such forward" }
+    end
+    return { ok = true, stdout = "" }
+  end
+  local function turn(page, count)
+    for _ = 1, count or 1 do
+      for _, job in ipairs(jobs) do
+        if not job.result and not job.killed and not job.stays then job.result = answer(job) end
+      end
+      clock = clock + 1
+      page:poll_work(clock)
+    end
+  end
+  local function plain(page)
+    local rows, out = page:frame(100, 20), {}
+    for i = 1, 20 do out[i] = (rows[i] or ""):gsub("\27%[[%d;]*m", "") end
+    return table.concat(out, "\n")
+  end
+  local function shows(page, text)
+    local seen = plain(page)
+    assert(seen:find(text, 1, true), "Expected " .. text .. " in:\n" .. seen)
+  end
+
+  local function launch(forward)
+    local source = assert(io.open(root .. "/plugins/activity/viewer.lua")):read("*a")
+    local facade = setmetatable({}, { __index = ui })
+    function facade.preferences(plugin) return ui.preferences(plugin, false) end
+    function facade.plugin_dir() return root .. "/plugins/activity/" end
+    function facade.app(opts)
+      opts.host = host
+      local page = ui.app(opts)
+      function page:run(_, active) current = active or function() return self end end
+      return page
+    end
+    host.args = { source_block = "work", icons = false, forward = forward }
+    assert((loadstring or load)("local ui, rex, io = ...\n" .. source, "@viewer.lua"))(facade, host, io)
+    current():handle("tab")
+    current():handle("tab")
+    local page = current()
+    turn(page, 6)
+    plain(page)
+    return page
+  end
+  local function map(page, port)
+    page:handle("open")
+    page:handle("select_all")
+    page:handle("insert", tostring(port))
+    page:handle("open")
+  end
+
+  before_each(function()
+    old_rex, jobs, clock, forwards, reply = rawget(_G, "rex"), {}, 100, {}, {}
+    block = { foreground = { pid = 100, name = "zsh" } }
+    package.loaded["dot.backend"] = nil
+    require("dot.backend").locate = function() return root .. "/backend" end
+    ui = dofile(root .. "/lib/ui.lua")
+    ui.pane_hidden = function() return false end
+    ui.host.read_argv = function() return { "ssh", "rigbox" } end
+    host = { json = json, session_id = "session:test", block_id = "viewer" }
+    host.session = { list_blocks = function() return { blocks = {} } end }
+    host.call = function() return { hosts = { { label = "Desk" } } } end
+    host.block = { call = function(_, method) return method == "process" and block or nil end }
+    host.exec = setmetatable({ start = function(argv, options)
+      local job = { argv = argv, options = options, name = name_of(argv) }
+      function job:running() return not self.result and not self.killed end
+      function job:wait() return self.result end
+      function job:kill() self.killed = true end
+      jobs[#jobs + 1] = job
+      if job.name == "new" then
+        job.stays = not reply.new
+        if job.stays then open("new" .. #jobs, argv[7]:match(":(%d+):")) end
+      end
+      return job
+    end }, { __call = function(_, argv)
+      if argv[1] == "uname" then return { ok = true, stdout = "Linux\n" } end
+      error("This holds up the viewer: " .. table.concat(argv, " "), 2)
+    end })
+    _G.rex = host
+    ui.host.reset()
+  end)
+  after_each(function()
+    _G.rex = old_rex
+    package.loaded["dot.backend"] = nil
+  end)
+
+  it("maps in the background and closes the old mapping last", function()
+    open("old", 9000)
+    local page = launch()
+    map(page, 9001)
+    shows(page, "Mapping 127.0.0.1:8000")
+    assert.equal(0, #named("new"))
+    turn(page, 10)
+    assert.equal(1, #named("new"))
+    assert.is_false(has("old"))
+    assert.equal(1, #forwards)
+    shows(page, "9001")
+  end)
+
+  it("keeps the old mapping when the new port is refused", function()
+    open("old", 9000)
+    local page = launch()
+    reply.new = function() return { ok = false, stderr = "bind: address already in use" } end
+    map(page, 9001)
+    turn(page, 10)
+    assert.is_true(has("old"))
+    assert.equal(0, #named("close"))
+    shows(page, "Port 9001: address already in use")
+  end)
+
+  it("finds the mapping although the reply was lost", function()
+    open("old", 9000)
+    local page = launch(route)
+    reply.request = function()
+      open("arrived", 9001)
+      return { ok = false, stderr = "connection reset" }
+    end
+    map(page, 9001)
+    turn(page, 12)
+    assert.equal(1, #named("request"))
+    assert.is_true(has("arrived"))
+    assert.is_false(has("old"))
+  end)
+
+  it("takes over what a lost request opened, even on a free port", function()
+    local page = launch(route)
+    reply.request = function() return { ok = false, stderr = "connection reset" } end
+    map(page, 0)
+    turn(page, 40)
+    shows(page, "No port confirmed by the viewing Mac: connection reset")
+    open("late", 49152)
+    map(page, 0)
+    turn(page, 12)
+    assert.equal(1, #named("request"), "A second try must not open a second forward")
+    assert.is_true(has("late"))
+    assert.equal(1, #forwards)
+    shows(page, "49152")
+  end)
+
+  it("finishes the change of a lost request that the list already shows", function()
+    open("old", 9000)
+    local page = launch(route)
+    reply.request = function() return { ok = false, stderr = "connection reset" } end
+    map(page, 0)
+    turn(page, 40)
+    assert.is_true(has("old"))
+    open("late", 49152)
+    page:refresh("manual")
+    turn(page, 4)
+    shows(page, "49152")
+    page:handle("first")
+    map(page, 0)
+    turn(page, 12)
+    assert.equal(1, #named("request"))
+    assert.is_true(has("late"))
+    assert.is_false(has("old"))
+  end)
+
+  it("never takes the mapping it changes for the new one", function()
+    local page = launch(route)
+    reply.request = function() return { ok = false, stderr = "connection reset" } end
+    map(page, 0)
+    turn(page, 40)
+    open("late", 49152)
+    page:refresh("manual")
+    turn(page, 4)
+    shows(page, "49152")
+    -- The list shows what the lost request opened. This changes that mapping.
+    map(page, 0)
+    turn(page, 40)
+    assert.equal(2, #named("request"))
+    assert.is_true(has("late"), "The only mapping stays when no new one appears")
+    assert.equal(0, #named("close"))
+  end)
+
+  it("opens nothing when the pane has moved to another machine", function()
+    local page = launch()
+    map(page, 9001)
+    block = { foreground = { pid = 900, name = "ssh" } }
+    reply.ssh = function(argv)
+      return { ok = true, stdout = argv[2] == "-G" and "user me\nhostname rigbox\nport 22\n" or "" }
+    end
+    turn(page, 12)
+    assert.equal(0, #named("new"))
+    shows(page, "Not mapped: The pane is on another host now")
+  end)
+
+  it("finishes a requested change after the pane has moved", function()
+    open("old", 9000)
+    local page = launch(route)
+    reply.request = function()
+      block = { foreground = { pid = 900, name = "ssh" } }
+      return { ok = true, stdout = json.encode({ result = { port = 9001 } }) }
+    end
+    reply.ssh = function(argv)
+      return { ok = true, stdout = argv[2] == "-G" and "user me\nhostname rigbox\nport 22\n" or "" }
+    end
+    map(page, 9001)
+    turn(page, 8)
+    assert.is_true(has("old"), "Nothing closes before the new forward is listed")
+    open("arrived", 9001)
+    turn(page, 8)
+    assert.is_false(has("old"))
+    assert.is_true(has("arrived"))
+    -- The page shows the other machine now, where this mapping has no place.
+    assert.is_nil(plain(page):find("127.0.0.1:8000", 1, true))
+  end)
+
+  it("opens a search result that the list has not loaded", function()
+    local page = launch()
+    local listed = "@@ss\n\n@@forwards\n{\"forwards\":[]}\n"
+    reply.ports = function() return { ok = true, stdout = listed } end
+    page:refresh("manual")
+    turn(page, 4)
+    assert.is_nil(plain(page):find("8000", 1, true))
+    reply.ports = nil
+    page:handle("text", "/")
+    page:handle("insert", "8000")
+    page:poll_source(assert(page.source.due))
+    for _ = 1, 4 do
+      turn(page)
+      page:poll_source(clock)
+    end
+    page:handle("open")
+    assert.is_nil(page.source)
+    assert.is_truthy(page.focus.cell_editor)
+  end)
+
+  describe("when the pane moves", function()
+    local function move(page)
+      block = { foreground = { pid = 900, name = "ssh" } }
+      reply.ssh = function(argv)
+        return { ok = true, stdout = argv[2] == "-G" and "user me\nhostname rigbox\nport 22\n" or "" }
+      end
+      turn(page, 8)
+    end
+
+    it("closes the edit form", function()
+      local page = launch()
+      page:handle("open")
+      assert.is_truthy(page.focus.cell_editor)
+      move(page)
+      assert.is_nil(page.focus.cell_editor)
+      shows(page, "The work pane is on another host now")
+      page:handle("open")
+      turn(page, 8)
+      assert.equal(0, #named("new"))
+    end)
+
+    it("ends the search", function()
+      local page = launch()
+      page:handle("text", "/")
+      page:handle("insert", "8000")
+      page:poll_source(assert(page.source.due))
+      move(page)
+      assert.is_nil(page.source)
+    end)
+  end)
+
+  it("maps the row it was asked for when the selection moves", function()
+    open("old", 9000)
+    local page = launch()
+    map(page, 9001)
+    page:handle("last")
+    turn(page, 10)
+    assert.equal("127.0.0.1:9001:127.0.0.1:8000", named("new")[1].argv[7])
+  end)
+
+  it("believes the list when the reply to a close is lost", function()
+    open("old", 9000)
+    local page = launch()
+    reply.close = function()
+      table.remove(forwards, 1)
+      return { ok = false, stderr = "timeout" }
+    end
+    page:handle("backspace")
+    turn(page, 8)
+    assert.equal(1, #named("close"))
+    shows(page, "Closed 127.0.0.1:9000")
+  end)
+
+  it("stops a forward that never appears", function()
+    local page = launch()
+    reply.ls = function() return { ok = true, stdout = "{\"forwards\":[]}" } end
+    map(page, 9001)
+    turn(page, 40)
+    assert.is_true(named("new")[1].killed)
+    shows(page, "Forward missing from this session")
+  end)
+
+  it("opens nothing after the viewer closed", function()
+    local page = launch()
+    map(page, 9001)
+    page.closed = true
+    turn(page, 12)
+    assert.equal(0, #named("new"))
+    assert.is_false(ui.saving(page))
+  end)
+end)

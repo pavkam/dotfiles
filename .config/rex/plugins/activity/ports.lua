@@ -325,65 +325,123 @@ local function same_mapping(old, current)
     and old.remote == current.remote
 end
 
-local function close_mapping(mapping)
-  local result, err = rex.exec({ "rex", "forward", "close", "-s", session, mapping.id }, { timeout = 3 })
+local function still_open(forwards, mapping)
+  for _, current in ipairs(forwards) do
+    if same_mapping(mapping, current) then return true end
+  end
+  return false
+end
+
+local function close_mapping(exec, mapping)
+  local result, err = exec({ "rex", "forward", "close", "-s", session, mapping.id }, { timeout = 3 })
   if result and result.ok then return true end
+  -- It may have closed although the reply was lost.
+  local forwards = scan_mappings(exec)
+  if forwards and not still_open(forwards, mapping) then return true end
   return false, failure(result, err)
 end
 
-local function mapping_failed(reason)
-  if reason:find("address already in use", 1, true) then
-    reason = "Port " .. pending.port .. ": address already in use"
+-- The forward that a change asked for, once Rex lists it. Only the list proves
+-- a mapping: a reply can be lost, and another client can use the same port.
+local function find_new(forwards, change, port)
+  for _, current in ipairs(forwards) do
+    if not change.known[current.id] and not (change.old and change.old.id == current.id)
+      and not current.remote and current.state == "active"
+      and current.connect == change.target and current.listen:match("^127%.0%.0%.1:%d+$")
+      and forward.on_client(route, current) and (port == 0 or current.port == port) then return current end
   end
-  pending = nil
-  notify(reason, "warning")
 end
 
-local function finish_pending()
-  if pending.request then
-    if pending.request:running() then return end
-    local result, err = pending.request:wait()
-    if not result or not result.ok then return mapping_failed(failure(result, err)) end
-    local response = rex.json.decode(result.stdout)
+-- Forwards known before a request whose outcome was never seen, by target. The
+-- next try takes over what that request opened, instead of opening another.
+local unconfirmed = {}
+
+local function refused(change, reason)
+  unconfirmed[change.target] = nil
+  if reason:find("address already in use", 1, true) then
+    reason = "Port " .. change.port .. ": address already in use"
+  end
+  return nil, reason
+end
+
+-- Ask for a forward and wait until Rex lists it. Returns the mapping and the
+-- list, false when the viewer closed first, or nil and a reason.
+local function open_mapping(exec, change)
+  local port, job, doubt = change.port, nil, nil
+  if ui.remote or route then
+    local argv, reason = forward.request(rex, route, change.target, port)
+    if not argv then return nil, reason end
+    unconfirmed[change.target] = change.known
+    local result, err = exec(argv, { timeout = 12, detach = true })
+    local response = result and result.ok and rex.json.decode(result.stdout)
     local receipt = response and response.result
-    if not receipt or not receipt.port then
-      return mapping_failed(receipt and receipt.error or "No port confirmed by the viewing Mac")
+    if receipt and receipt.error then return refused(change, receipt.error) end
+    if receipt and receipt.port then port = receipt.port
+    else doubt = "No port confirmed by the viewing Mac: " .. failure(result, err) end
+  else
+    local reason
+    job, reason = rex.exec.start({ "rex", "forward", "new", "-s", session, "-L",
+      "127.0.0.1:" .. port .. ":" .. change.target }, { detach = true })
+    if not job then return nil, failure(nil, reason) end
+  end
+  -- About 8 s, as long as the viewing Mac waits for its own port.
+  for attempt = 1, 16 do
+    local ended = job and not job:running()
+    local forwards = scan_mappings(exec)
+    local found = forwards and find_new(forwards, change, port)
+    if found then
+      unconfirmed[change.target] = nil
+      return found, forwards
     end
-    -- The request can complete while this scan is in flight. Wait for
-    -- the actual forward to appear before retiring a previous mapping.
-    pending.request, pending.port, pending.confirmed = nil, receipt.port, os.time()
-  end
-  for _, current in ipairs(mappings) do
-    if pending.before[current.id] ~= "active" and not current.remote and current.state == "active"
-      and current.connect == pending.target and current.listen:match("^127%.0%.0%.1:%d+$")
-      and forward.on_client(route, current)
-      and (pending.port == 0 or current.port == pending.port) then
-      -- Rex has no in-place port change. Only retire the original after the
-      -- replacement is live, and only if the original still has both endpoints.
-      local old = pending.old
-      pending = nil
-      notify("Mapped " .. current.listen .. " → " .. current.connect, "success")
-      if old and old.id ~= current.id then
-        for i, candidate in ipairs(mappings) do
-          if same_mapping(old, candidate) then
-            local ok, err = close_mapping(old)
-            if ok then table.remove(mappings, i)
-            else notify("New port active. Old mapping still open: " .. err, "warning") end
-            break
-          end
-        end
-      end
-      return "forward:" .. current.id
+    if ended then
+      local result, err = job:wait()
+      return refused(change, result and result.ok and "Mapping ended" or failure(result, err))
     end
+    -- The forward outlives the viewer. Only a replacement has more to do.
+    if app.closed and not change.old then return false end
+    if attempt < 16 then exec({ "sleep", "0.5" }, { timeout = 2 }) end
   end
-  if pending.confirmed then
-    if os.time() - pending.confirmed > 8 then mapping_failed("Forward missing from this session") end
-  elseif not pending.job:running() then
-    local result, err = pending.job:wait()
-    if not result or not result.ok then return mapping_failed(failure(result, err)) end
-    pending = nil
-    notify("Mapping ended", "success")
+  -- Nothing may open later that was reported as failed.
+  if job then job:kill() end
+  return nil, doubt or "Forward missing from this session"
+end
+
+-- One change of a mapping, checked against fresh lists right before it runs.
+local function change_mapping(exec, change)
+  local forwards, err = scan_mappings(exec)
+  if not forwards then return nil, err end
+  local old = change.old
+  if old and not still_open(forwards, old) then return nil, "Mapping changed or closed" end
+  if change.remove then
+    local ok, reason = close_mapping(exec, old)
+    if not ok then return nil, reason end
+    return { closed = old, forwards = forwards }
   end
+  local found = find_new(forwards, change, change.port)
+  if not found then
+    local live, scan_error = scan_listeners(exec)
+    if not live then return nil, scan_error end
+    local listening = false
+    for _, listener in ipairs(live) do
+      if listener.id == change.listener_id then listening = true break end
+    end
+    if not listening then return nil, "That listener closed" end
+    local where, moved = ui.host.verify(exec, app, change.host_id)
+    if not where then return nil, "Not mapped: " .. moved end
+    -- The lookups took a moment. If this page closed meanwhile, open nothing.
+    if app.closed then return false end
+    found, forwards = open_mapping(exec, change)
+    if not found then return found, forwards end
+  end
+  local done = { mapping = found, forwards = forwards }
+  -- Rex has no in-place port change. Only retire the original after the
+  -- replacement is live, and only if the original still has both endpoints.
+  if old and still_open(forwards, old) then
+    local ok, reason = close_mapping(exec, old)
+    if ok then done.closed = old
+    else done.warning = "New port active. Old mapping still open: " .. reason end
+  end
+  return done
 end
 
 local mine_only = false
@@ -400,9 +458,7 @@ end
 local function apply_scan(live, listener_error, forwards, mapping_error)
   listeners, mappings = live or listeners, forwards or mappings
   scanned, problem = os.time(), listener_error or mapping_error
-  local select_id = pending and forwards and finish_pending()
   grid:set_items(visible_rows())
-  if select_id then grid:select_id(select_id) end
 end
 
 -- The machine the work pane is on, when that is not this host. Listeners
@@ -480,6 +536,29 @@ local function start_form(remove)
   end
 end
 
+local changes = nil
+
+local function change_ended(done)
+  pending = nil
+  if done and remote(app.where) then
+    -- The pane moved on meanwhile. Its list holds another machine's listeners.
+    notify(done.warning or done.mapping and "Mapped " .. done.mapping.listen or "Closed " .. done.closed.listen,
+      done.warning and "warning" or "success")
+  elseif done then
+    mappings = {}
+    for _, mapping in ipairs(done.forwards) do
+      if not done.closed or mapping.id ~= done.closed.id then mappings[#mappings + 1] = mapping end
+    end
+    grid:set_items(visible_rows())
+    local current = done.mapping
+    if current then grid:select_id("forward:" .. current.id) end
+    if done.warning then notify(done.warning, "warning")
+    elseif current then notify("Mapped " .. current.listen .. " → " .. current.connect, "success")
+    else notify("Closed " .. done.closed.listen, "success") end
+  end
+  app:refresh("mapping")
+end
+
 local function submit(app)
   local row = form.row
   local old = row.mapping
@@ -495,53 +574,25 @@ local function submit(app)
       return finish()
     end
   end
-  local function exec(argv, opts) return app:exec(argv, opts) end
-  local forwards, err = scan_mappings(exec)
-  if not forwards then
-    if form.remove then
-      finish()
+  local target = old and old.connect or row.target
+  if route and not form.remove then target = canonical(target) end
+  local known = unconfirmed[target]
+  if not known then
+    known = {}
+    for _, mapping in ipairs(mappings) do known[mapping.id] = mapping.state == "active" or nil end
+  end
+  changes = changes or app:mutation{
+    scope = "mapping", run = change_mapping, on_success = change_ended,
+    on_error = function(err)
       notify(err, "warning")
-    else
-      form.error = err
-    end
-    return
-  end
-  local before, found = {}, false
-  for _, mapping in ipairs(forwards) do
-    before[mapping.id] = mapping.state
-    if old and same_mapping(old, mapping) then found = true end
-  end
-  if old and not found then
-    notify("Mapping changed or closed", "warning")
-  elseif form.remove then
-    local ok, reason = close_mapping(old)
-    if ok then notify("Closed " .. old.listen, "success") else notify(reason, "warning") end
-  else
-    local live, scan_error = scan_listeners(exec)
-    if not live then form.error = scan_error return end
-    local listening = false
-    for _, listener in ipairs(live) do
-      if listener.id == row.listener_id then listening = true break end
-    end
-    if not listening then
-      notify("That listener closed", "warning")
-    else
-      local target = old and old.connect or row.target
-      if route then target = canonical(target) end
-      local mapping = { target = target, port = port, before = before, old = old, row = row.id }
-      local reason
-      if ui.remote or route then
-        mapping.request, reason = forward.request(rex, route, target, port)
-      else
-        local spec = "127.0.0.1:" .. port .. ":" .. target
-        mapping.job, reason = rex.exec.start({ "rex", "forward", "new", "-s", session, "-L", spec }, { detach = true })
-      end
-      if not mapping.request and not mapping.job then form.error = failure(nil, reason) return end
-      pending = mapping
-    end
-  end
+      change_ended()
+    end,
+  }
+  -- The change keeps the row it was asked for, wherever the selection goes.
+  pending = { row = row.id, listener_id = row.listener_id, old = old, remove = form.remove, target = target,
+    port = port, known = known, host_id = (app.where or ui.host.here(rex)).id }
   finish()
-  app:refresh("mapping")
+  changes:run(pending)
 end
 
 local mine_box = tabs and ui.checkbox {
@@ -612,6 +663,8 @@ app = ui.app {
   end },
 }
 
+-- What the latest search read, for opening one of its rows.
+local searched
 grid.source_search = {
   title = "Listeners and mappings", open_label = function(row)
     if not can_edit(row) then return "Show" end
@@ -620,6 +673,7 @@ grid.source_search = {
   label = function(row) return row.protocol .. "  " .. row.address .. "  " .. row.name end,
   copy = function(row) return row.address end,
   run = function(page, query, _, done)
+    searched = nil
     -- A remote pane searches the listeners of its latest scan.
     if remote(app.where) then return done(ui.match_items(visible_rows(listeners, {}), query, grid.search_text)) end
     return page:read_async(function(exec)
@@ -627,13 +681,17 @@ grid.source_search = {
       if not live then return nil, err end
       local forwards, reason = scan_mappings(exec)
       if not forwards then return nil, reason end
-      return visible_rows(live, forwards)
-    end, nil, function(rows, err)
-      if not rows then return done(nil, err) end
+      return { live = live, forwards = forwards }
+    end, nil, function(scan, err)
+      if not scan then return done(nil, err) end
+      searched = scan
+      local rows = visible_rows(scan.live, scan.forwards)
       return done(ui.match_items(rows, query, grid.search_text))
     end, true)
   end,
   open = function(row, page)
+    -- The search has just scanned. The list may not have, or not this row yet.
+    if searched then apply_scan(searched.live, nil, searched.forwards) end
     refresh(app, "manual")
     if problem then page.edit_notice = problem return end
     local found = false
@@ -685,7 +743,7 @@ function app:before_frame(w, h)
     self.message = form.error or (form.remove and h < 6 and text or nil)
   else
     local info = problem and { problem, "warning" }
-      or pending and { "Mapping " .. pending.target .. "…", "accent" }
+      or pending and { (pending.remove and "Closing " or "Mapping ") .. pending.target .. "…", "accent" }
     self.hints = { ui.views_hint, ui.move_hint }
     if row and row.protocol ~= "UDP" then
       local editable = can_edit(row)
@@ -725,11 +783,6 @@ function app:on_key(key, y, x)
   return true
 end
 
--- Finish replacing a forward even if its owner has moved to another tab.
-function app:poll_mapping(now)
-  if pending and now - scanned >= 2 then self:refresh("auto") end
-end
-
 -- Follow the work pane onto the machine it is on.
 local work_block = rex.args.source_block or rex.args.work_block
 -- Start from the machine the Processes tab already resolved, if any.
@@ -737,8 +790,14 @@ if options.shared and options.shared.where then app.where = options.shared.where
 if work_block and ui.host and ui.host.follow then
   -- Every 2 s while in use, every 10 s once idle or hidden.
   ui.host.follow(app, { rex = rex, block = work_block, pending = true, interval = 2, idle_every = 10, hidden_every = 10,
-    idle_after = 15, on_change = function(self)
+    idle_after = 15, on_change = function(self, _, before)
       -- Another machine: its listeners are unknown until its first scan answers.
+      -- What is open here belongs to the old one.
+      if form then
+        finish()
+        notify("The work pane is on another host now", "warning")
+      end
+      options.shared.leave_search(self, before)
       listeners, mappings, scanned = {}, {}, 0
       grid:set_items({})
       self:refresh("host")

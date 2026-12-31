@@ -703,9 +703,10 @@ end
 local function run_signal(app, exec, target)
   local where, moved = ui.host.verify(exec, app, target.host_id)
   if not where then return nil, "Not sent: " .. moved end
-  local live = sample(exec, where)
-  local entry = live and live.reachable[tostring(target.pid)]
-  if not live or not can_signal(entry, live.root) or entry.identity ~= target.identity then
+  local live, unread = sample(exec, where)
+  if not live then return nil, "Not sent: " .. (unread or "Could not read the processes") end
+  local entry = live.reachable[tostring(target.pid)]
+  if not can_signal(entry, live.root) or entry.identity ~= target.identity then
     return nil, "Process changed or exited"
   end
   local far, kill = remote(where), { "/bin/kill", "-" .. target.signal, tostring(entry.pid) }
@@ -720,7 +721,13 @@ local function run_signal(app, exec, target)
   if not target.selected() then return nil, "Not sent: Another process is selected" end
   local result, err = exec(kill, { timeout = far and 8 or 3 })
   if result and result.ok then return true end
-  return nil, "Signal failed: " .. ((err or result and result.stderr or "No answer"):gsub("%s+$", ""))
+  local reason = (result and result.stderr or ""):gsub("%s+$", "")
+  if reason == "" then reason = (err or ""):gsub("%s+$", "") end
+  -- ssh ends with 255 when the connection broke, maybe after the kill ran.
+  if not result or far and result.code == 255 or reason == "" then
+    return nil, "No answer, the signal may have arrived" .. (reason ~= "" and ": " .. reason or "")
+  end
+  return nil, "Signal failed: " .. reason
 end
 
 local function send_signal(app, target)
@@ -887,8 +894,9 @@ if options.shared then options.shared.where = function() return app.where end en
 -- someone works in the pane, every 10 s once the refresh has backed off.
 if tabs and source_block and ui.host and ui.host.follow then
   ui.host.follow(app, { rex = rex, block = source_block, pending = true, interval = 2, idle_every = 10,
-    hidden_every = 10, idle_after = 15, on_change = function(self)
+    hidden_every = 10, idle_after = 15, on_change = function(self, _, before)
       snapshot, collapsed, message = nil, {}, nil
+      options.shared.leave_search(self, before)
       tree.empty = "Reading " .. (ui.host.label(self.where) or "the host") .. "…"
       rebuild()
       self:refresh("host")

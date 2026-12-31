@@ -184,6 +184,49 @@ describe("Activity", function()
     assert.is_true(ui.host.ready(page))
   end)
 
+  it("ends a search when the pane moves, and starts one typed too early", function()
+    local page = launch({ source_block = "work" }, "Processes")
+    assert.equal("pending", page.where.kind)
+    page:handle("text", "/")
+    page:handle("insert", "python")
+    page:poll_source(assert(page.source.due))
+    for _ = 1, 8 do
+      turn(page)
+      page:poll_source(clock)
+    end
+    assert.equal("110", page:selected_value())
+    block = away
+    for _ = 1, 14 do turn(page) end
+    assert.is_nil(page.source)
+  end)
+
+  describe("a signal", function()
+    local function confirm(page)
+      for _ = 1, 8 do turn(page) end
+      plain(page)
+      page:handle("last")
+      page:handle("TERM")
+      page:handle("\25")
+      page:handle("confirm")
+    end
+    it("says that it may have arrived when no answer comes", function()
+      replies["/bin/kill -TERM 110"] = { ok = false, code = -1, stdout = "", stderr = "" }
+      local page = launch({ source_block = "work" }, "Processes")
+      confirm(page)
+      for _ = 1, 6 do turn(page) end
+      assert.is_truthy(plain(page):find("No answer, the signal may have arrived", 1, true))
+    end)
+
+    it("gives the reason when the host cannot be read before it", function()
+      local page = launch({ source_block = "work" }, "Processes")
+      confirm(page)
+      replies["near pass"] = { ok = false, code = 1, stdout = "", stderr = "ps: out of memory" }
+      for _ = 1, 6 do turn(page) end
+      assert.is_nil(has("/bin/kill -TERM 110"))
+      assert.is_truthy(plain(page):find("Not sent: Could not read", 1, true))
+    end)
+  end)
+
   it("searches processes without holding up the page", function()
     local page = launch({ source_block = "work" }, "Processes")
     for _ = 1, 6 do turn(page) end
