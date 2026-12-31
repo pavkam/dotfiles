@@ -595,7 +595,7 @@ function list_line(self, i, w, focus)
   if self.draw_item and row.item ~= self.more_item then
     local node, mark_x = self.draw_item(row.item, w, i == self.index, focus, self.match_query or self.query)
     row.mark_x = mark_x
-    return ui.row_content(node, { height = 1 })
+    return ui.content(node or {}, { height = 1 })
   end
   local label = row.item == self.more_item and { label = "↓  Load more", style = "accent" }
     or self.format and self.format(row.item, i) or row.item

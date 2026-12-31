@@ -13,10 +13,8 @@ local leaves = { ["lib/ui.lua"] = true, ["lib/ui/theme.lua"] = true, ["lib/ui/mo
 -- zero leaves the list. New files start at zero.
 local debt = {}
 
--- Names that return or change finished terminal text. "rendered" is the bridge
--- for renderers that still return strings.
-local painters = { "line", "paint", "splice", "statusline", "glow_line", "append_section", "divider", "loading_line",
-  "rendered" }
+-- Names that return or change finished terminal text.
+local painters = { "line", "paint", "splice", "statusline", "glow_line", "append_section", "divider", "loading_line" }
 
 local function read(path)
   local file = assert(io.open(root .. "/" .. path))
@@ -90,7 +88,6 @@ describe("Toolkit layers", function()
     assert.are.equal(1, count('local esc = "\\27["'))
     assert.are.equal(1, count("ui.widget({ draw = function(_, w) return {} end })"))
     assert.are.equal(1, count("function list:draw(w, h) return self.rows end"))
-    assert.are.equal(1, count("return ui.rendered{ rows = rows }"))
     assert.are.equal(0, count("-- ui.line(4)\n--[[ ui.paint() ]] local s = 'ui.line(4)'"))
     assert.are.equal(0, count("ui.lines(text) ui.line_count = 2 function ui.line(w) end"))
     assert.are.equal(0, count("if a.draw == b then a:draw(1) end"))

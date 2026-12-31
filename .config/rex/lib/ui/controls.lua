@@ -101,13 +101,6 @@ function ui.heading(opts)
   end)
 end
 
--- The heading as a finished row, for renderers that return rows.
-function ui.section_line(w, title, opts)
-  local heading = { title = title }
-  for name, value in pairs(opts or {}) do heading[name] = value end
-  return ui.compose(ui.heading(heading), w, 1)[1]
-end
-
 -- Keep a title and its breathing room together. Give 1 as the height when
 -- only the title fits.
 ui.section_height = 2
@@ -439,7 +432,7 @@ function ui.text_view(opts)
     if self.window then self.window.top = self.top end
     for i = self.top, self.window and 0 or math.min(#self.lines, self.top + h - 1) do
       local row = self.lines[i]
-      if self.render then rows[#rows + 1] = ui.row_content(row, { height = 1 })
+      if self.render then rows[#rows + 1] = ui.content(row, { height = 1 })
       else
         local style = self.styles and self.styles[i] or self.line_style and self.line_style(row, i)
         if self.word_wrap and self.scrollbar and h == 1 and i < #self.lines then

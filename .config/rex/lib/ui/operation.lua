@@ -28,14 +28,14 @@ function activity:update(scope, events)
 end
 
 local function event_row(self, event, w)
-  return ui.row_content(event and self.render(event, w), { height = 1 })
+  return ui.content(event and self.render(event, w) or {}, { height = 1 })
 end
 
 function activity:build(w, h)
   local lines = ui.column{}
   local heading = self:heading(w)
   if type(heading) == "table" and not heading.draw and not heading.axis then heading = ui.heading(heading) end
-  lines[1] = ui.row_content(heading, { height = 1 })
+  lines[1] = ui.content(heading or {}, { height = 1 })
   if math.min(self.heading_height or 1, h - 1) > 1 then lines[2] = ui.spacer{ height = 1 } end
   self.first_event = #lines + 1
   for i = self.first_event, h do lines[i] = event_row(self, self.events[#self.events - h + i], w) end

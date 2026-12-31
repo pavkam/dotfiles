@@ -797,7 +797,7 @@ do
   assert(row:find(ui.paint(ui.theme.key, "Tab"), 1, true), "regular actions share the key ink")
   assert(row:find(ui.paint("1;" .. ui.theme.danger, "F8"), 1, true), "destructive keys keep danger")
   assert(row:find(ui.paint(ui.theme.key, "Esc"), 1, true), "Close is not destructive")
-  local heading = plain(ui.section_line(20, "Pinned", { inset = " ", detail = "2" }))
+  local heading = plain(ui.compose(ui.heading{ title = "Pinned", inset = " ", detail = "2" }, 20, 1)[1])
   eq(heading, " Pinned ────────── 2")
   eq(ui.width(heading), 20)
   local title = ui.section{ title = "Pinned" }
@@ -3806,9 +3806,8 @@ do
     ui.fill{ glyph = "│", width = 2 } }, 7, 2)[2]), "     ││")
   fits(ui.fill{ glyph = "─" }, 9, 3)
   fits(ui.spacer{ background = "selection" }, 4, 2)
-  local row = ui.row_content("\27[31mred\27[0m\27]52;c;x\7\27[2J")
-  eq(ui.compose(row, 20, 1)[1]:gsub("\27%[[%d;]*m", ""):find("%c"), nil,
-    "a finished row keeps styles, not other controls")
+  local row = plain(ui.compose(ui.content("\27[31mred\7"), 20, 1)[1])
+  eq(row:gsub("%s+$", ""), "?[31mred?", "A renderer's text is text, never codes")
 
   -- A component builds nodes. Its focused child draws the caret, and its
   -- mouse targets come from the layout.

@@ -107,9 +107,6 @@ ui.segments = leaf(function(self, w, _, _, header_width)
   return { ui.statusline(w, ui.resolve(self.segments, self, w) or {}, self.icons, self.divider) }
 end, 1)
 
--- Rows that were composed earlier, such as a cached frame.
-ui.rendered = leaf(function(self) return self.lines end)
-
 -- Cut a plain line to cells [first, first + count), padding split wide characters.
 -- Glyphs, icons included, keep their cells so the background never shifts under a card.
 local function slice_cells(text, first, count)
@@ -174,22 +171,4 @@ function ui.content(value, props)
   props = props or {}
   props.spans = type(value) == "table" and value or { value }
   return ui.label(props)
-end
-
--- Keep the styles of a finished row and drop every other control sequence.
-local function styled_row(line)
-  local out, at = {}, 1
-  while true do
-    local first, last = line:find("\27%[[%d;]*m", at)
-    out[#out + 1] = ui.display(line:sub(at, (first or #line + 1) - 1))
-    if not first then return table.concat(out) end
-    out[#out + 1] = line:sub(first, last)
-    at = last + 1
-  end
-end
-
--- A custom renderer may still hand over a finished row as a string.
-function ui.row_content(value, props)
-  if type(value) == "string" then return ui.rendered{ height = 1, lines = { styled_row(value) } } end
-  return ui.content(value or {}, props)
 end
