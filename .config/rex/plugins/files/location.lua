@@ -108,15 +108,37 @@ function fs.locate(where, exec)
   return { host = where.ssh.dest, path = path }
 end
 
-local function command_output(name, result, failure)
+-- ssh ends with 255 when the connection breaks, often without a word. A line
+-- that says something else stays with it.
+local function connection_lost(loc, stderr)
+  local text, said = "The connection to " .. loc.host .. " was lost", nil
+  for line in (stderr or ""):gmatch("[^\r\n]+") do
+    local low = line:lower()
+    if low:find("closed by", 1, true) or low:find("broken pipe", 1, true) or low:find("not responding", 1, true)
+      or low:find("disconnect", 1, true) or low:find("^connection to .* closed") then return text end
+    if line:find("%S") and not line:find("^Warning: ") and not line:find("^%*%* ") then said = line end
+  end
+  return said and text .. " (" .. said:match("^%s*(.-)%s*$") .. ")" or text
+end
+
+local function command_output(loc, name, result, failure)
   if result and result.ok then return result.stdout end
   -- SSH failures read as a next step, not as ssh's own stderr.
   local reason, message = host.classify(result, failure)
+  if not reason and loc.host and result and result.code == 255 then
+    reason, message = "lost", connection_lost(loc, result.stderr)
+  end
   local detail = reason and message or failure or (result and result.stderr)
   if not detail or detail == "" then
     detail = name .. " failed" .. (result and result.code and " (exit " .. result.code .. ")" or "")
   end
-  return nil, printable(detail:gsub("[\r\n]+$", ""))
+  -- A program that names itself on every line has said several things, as tar does
+  -- through the backend. Any other line break can belong to a name and stays escaped.
+  detail = detail:gsub("[\r\n]+$", "")
+  for _, program in ipairs({ name, "tar" }) do
+    detail = detail:gsub("[\r\n]+" .. program:gsub("%p", "%%%0") .. ": ", function() return "; " .. program .. ": " end)
+  end
+  return nil, printable(detail)
 end
 
 -- Whether nobody knows if the command did its work: no answer, a lost
@@ -131,7 +153,7 @@ function fs.run(loc, argv, opts, exec)
   local command, err = fs.command(loc, argv, nil, exec)
   if not command then return nil, err end
   local result, problem = (exec or rex.exec)(command, opts or { timeout = 30 })
-  local output, failure = command_output(argv[1], result, problem)
+  local output, failure = command_output(loc, argv[1], result, problem)
   if output then return output end
   return nil, failure, unsure(result, problem)
 end
@@ -150,7 +172,7 @@ function fs.backend_run(loc, args, opts, exec)
     if type(word) ~= "string" or word:find("%z") then return nil, "Invalid file argument" end
   end
   local result, err = dot_backend().run(fs.backend(loc, exec), "files", args, opts or { timeout = 30 })
-  local output, failure = command_output("files", result, err)
+  local output, failure = command_output(loc, "files", result, err)
   if output then return output end
   return nil, failure, unsure(result, err)
 end

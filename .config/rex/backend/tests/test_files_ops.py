@@ -99,6 +99,65 @@ class OpsTests(unittest.TestCase):
         self.assertEqual((failed.returncode, failed.stderr.strip()), (1, b"broken"))
         self.assertEqual(files("op", "pipe", "1", "true", "cat").returncode, 0)
 
+    def test_pipe_says_plainly_why_it_broke_off(self):
+        ssh = ["ssh", "-oBatchMode=yes", "--", "me@box", "tar"]
+        here = ["python3", "backend"]
+        echo = "tar: This does not look like a tar archive\ntar: Exiting with failure status due to previous errors\n"
+        eof = "tar: Unexpected EOF in archive\ntar: Error is not recoverable: exiting now\n"
+        lost = "The connection to me@box was lost"
+        full = "tar: ./a b/c: Cannot write: No space left on device"
+        denied = "tar: ./secret: Cannot open: Permission denied"
+        cases = {
+            "cut": ([(ssh, 255, ""), (here, 2, echo)], lost),
+            "cut in a file": ([(ssh, 255, ""), (here, 2, eof)], lost),
+            "cut with ssh's words": ([(ssh, 255, "client_loop: send disconnect: Broken pipe\r\n"), (here, 2, eof)], lost),
+            "closed": ([(ssh, 255, "Connection to box closed by remote host.\r\n"), (here, 2, eof)], lost),
+            "cut while sending": ([(here, 2, "tar: -: Cannot write: Broken pipe\n" + eof), (ssh, 255, "")], lost),
+            "macOS": ([(ssh, 255, ""), (here, 1, "tar: Error opening archive: Unrecognized archive format\n")], lost),
+            "hung": ([(ssh, 255, "Timeout, server box not responding.\r\n"), (here, 2, echo)], lost),
+            "a warning is no reason": ([(ssh, 255, "Warning: Permanently added 'box' to the list.\n"), (here, 2, echo)], lost),
+            "refused": ([(ssh, 255, "ssh: connect to host box port 22: Connection refused\r\n"), (here, 2, echo)],
+                        "The connection to me@box failed: connect to host box port 22: Connection refused"),
+            "no key": ([(ssh, 255, "me@box: Permission denied (publickey).\r\n"), (here, 2, echo)],
+                       "The connection to me@box failed: me@box: Permission denied (publickey)."),
+            "unknown words": ([(ssh, 255, "Bad packet length 7.\n"), (here, 2, echo)], lost + " (Bad packet length 7.)"),
+            "no space here": ([(ssh, 2, "tar: -: Cannot write: Broken pipe\n"), (here, 2, full + "\n" + echo)], full),
+            "no space there": ([(here, 2, "tar: -: Wrote only 4096 of 10240 bytes\n"), (ssh, 2, full + "\n" + echo)], full),
+            "no space, and ssh ended": ([(ssh, 255, ""), (here, 2, full + "\n" + echo)],
+                                        full + "; the connection to me@box was lost"),
+            "far error, then a cut": ([(ssh, 255, denied + "\n"), (here, 2, eof)],
+                                      denied + "; the connection to me@box was lost"),
+            "no permission": ([(ssh, 2, denied + "\ntar: Exiting with failure status due to previous errors\n"),
+                               (here, 0, "")], denied),
+            "two files": ([(here, 2, denied + "\n" + full + "\n"), (here, 0, "")], denied + "; " + full),
+            "a name like an echo": ([(here, 2, "tar: ./Write error: Cannot open: Permission denied\n"), (here, 0, "")],
+                                    "tar: ./Write error: Cannot open: Permission denied"),
+            "only echoes": ([(here, 0, ""), (here, 2, echo)],
+                            "tar: This does not look like a tar archive; "
+                            "tar: Exiting with failure status due to previous errors"),
+            "silent": ([(here, 3, ""), (here, 0, "")], "python3 failed (exit 3)"),
+        }
+        for name, (ends, reason) in cases.items():
+            with self.subTest(name):
+                self.assertEqual(ops.pipe_reason(ends), reason)
+
+    def test_pipe_reports_a_lost_ssh(self):
+        fake = self.root / "ssh"
+        fake.write_text("#!/bin/sh\nexit 255\n")
+        fake.chmod(0o755)
+        (self.root / "in").mkdir()
+        unpack = [sys.executable, "-B", str(BACKEND), "files", "op", "tar-unpack", str(self.root / "in")]
+        done = files("op", "pipe", "3", str(fake), "--", "box", *unpack)
+        self.assertEqual((done.returncode, done.stderr), (1, b"The connection to box was lost\n"))
+        # The stream breaks off in the middle of a file.
+        (self.root / "big").write_bytes(b"x" * 200000)
+        fake.write_text("#!/bin/sh\ntar -cf - -C '%s' ./big | head -c 90000\nexit 255\n" % self.tmp.name)
+        done = files("op", "pipe", "3", str(fake), "--", "box", *unpack)
+        self.assertEqual((done.returncode, done.stderr), (1, b"The connection to box was lost\n"))
+        name = os.fsdecode(b"odd\xff")
+        done = files("op", "pipe", "3", "sh", "-c", "printf 'tar: odd\\377: gone\\n' >&2; exit 2", "cat")
+        self.assertEqual(os.fsdecode(done.stderr), "tar: %s: gone\n" % name)
+
     def test_check_types_and_inspect(self):
         self.tree(self.root / "src")
         self.assertEqual(files("op", "check-types", str(self.root / "src")).returncode, 0)

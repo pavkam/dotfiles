@@ -320,6 +320,49 @@ def unpack_argv(directory):
     return tar_argv(["-xkpf", "-", "-C", directory])
 
 
+# What tar says when its other end is gone or after an error it has already named.
+TAR_ECHO = re.compile(r"(bsd)?tar: (" + "|".join((
+    r"This does not look like a tar archive", r"Exiting with failure status due to previous errors",
+    r"Error exit delayed from previous errors\.?", r"Error is not recoverable: exiting now",
+    r"Unexpected EOF in archive", r"Skipping to next header", r"Truncated (tar archive|input file).*",
+    r"Error opening archive: (Unrecognized archive format|Truncated .*)", r"Write error",
+    r"-: Cannot write: Broken pipe", r"-: Wrote only \d+ of \d+ bytes")) + ")")
+SSH_FAILED = re.compile(r"ssh: |.*Permission denied \(|Host key verification failed|.*Too many authentication failures")
+SSH_CUT = re.compile(r"closed by|reset by|broken pipe|not responding|disconnect|^connection to .* closed", re.I)
+
+
+def connection_reason(argv, lines):
+    """Why ssh itself ended (exit 255), in one sentence that names the host."""
+    where = "the connection to " + argv[argv.index("--") + 1] if "--" in argv else "the SSH connection"
+    lines = [line for line in lines if not line.startswith(("Warning: ", "** "))]
+    failed = [line for line in lines if SSH_FAILED.match(line)]
+    if failed:
+        return where + " failed: " + (failed[-1][5:] if failed[-1].startswith("ssh: ") else failed[-1])
+    if not lines or any(SSH_CUT.search(line) for line in lines):
+        return where + " was lost"
+    return "%s was lost (%s)" % (where, lines[-1])
+
+
+def pipe_reason(ends):
+    """One line from what both ends of a stream said. ends: (argv, exit code,
+    stderr). An error with a cause of its own stays word for word."""
+    causes, echoes, connections = [], [], []
+    for argv, code, text in ends:
+        name = os.path.basename(argv[0])
+        lines = [line.strip() for line in re.split(r"[\r\n]+", text) if line.strip()]
+        if name == "ssh" and code == 255:
+            # The far tar speaks through the same stderr.
+            connections.append(connection_reason(argv, [line for line in lines if not line.startswith("tar: ")]))
+            lines = [line for line in lines if line.startswith("tar: ")]
+        elif code != 0 and not lines:
+            lines = ["%s failed (exit %d)" % (name, code)]
+        for line in lines:
+            (echoes if TAR_ECHO.fullmatch(line) else causes).append(line)
+    if connections and not causes:
+        connections[0] = connections[0][0].upper() + connections[0][1:]
+    return "; ".join(causes + connections or echoes)
+
+
 def pipe(first, second):
     """first | second, failing when either fails (bash -o pipefail)."""
     with tempfile.TemporaryFile() as err1, tempfile.TemporaryFile() as err2:
@@ -335,13 +378,11 @@ def pipe(first, second):
         codes = (producer.wait(), consumer.wait())
         if codes == (0, 0):
             return
-        messages = []
+        ends = []
         for code, handle, argv in ((codes[0], err1, first), (codes[1], err2, second)):
             handle.seek(0)
-            text = handle.read().decode("utf-8", "replace").strip()
-            if code != 0 or text:
-                messages.append(text or "%s failed (exit %d)" % (os.path.basename(argv[0]), code))
-        raise Failure("\n".join(messages))
+            ends.append((argv, code, handle.read().decode("utf-8", "surrogateescape")))
+        raise Failure(pipe_reason(ends))
 
 
 def file_digest(path):

@@ -85,6 +85,44 @@ describe("Files reads over SSH", function()
     assert.equal("Invalid file location", problem)
   end)
 
+  it("names the host when the connection breaks, and changes no other reason", function()
+    local lost = "The connection to box was lost"
+    for _, case in ipairs({
+      { "", lost }, { "\r\n", lost }, { "client_loop: send disconnect: Broken pipe\r\n", lost },
+      { "Connection to box closed by remote host.\r\n", lost }, { "Timeout, server box not responding.\r\n", lost },
+      { "Warning: Permanently added 'box' to the list of known hosts.\r\n", lost },
+      { "Bad packet length 7.\r\n", lost .. " (Bad packet length 7.)" },
+      { "ssh: connect to host box: Connection refused", "The host refused the SSH connection" },
+      { "me@box: Permission denied (publickey).",
+        "Sign in with ssh in the pane first; viewers never ask for passwords" },
+      -- What a backend of another version may still send.
+      { "ssh failed (exit 255)\ntar: This does not look like a tar archive\n",
+        "ssh failed (exit 255); tar: This does not look like a tar archive", 1 },
+      { "/a\nb: No space left on device\n", "/a%0Ab: No space left on device", 1 },
+      { "/a: Permission denied\n", "/a: Permission denied", 1 },
+    }) do
+      answers.list = { ok = false, code = case[3] or 255, stdout = "", stderr = case[1] }
+      local problem
+      page:effect("list", function(exec) problem = select(2, fs.list(there, exec)) end)
+      settle()
+      assert.equal(case[2], problem)
+    end
+  end)
+
+  it("separates what a program says on several lines", function()
+    local function reason(argv, stderr, loc)
+      local out, why, unsure = fs.run(loc or { path = "/" }, argv, nil, function()
+        return { ok = false, code = 1, stdout = "", stderr = stderr }
+      end)
+      assert.is_nil(out)
+      assert.is_false(unsure)
+      return why
+    end
+    assert.equal("mkdir: /a: No space left on device; mkdir: /b: No space left on device",
+      reason({ "mkdir" }, "mkdir: /a: No space left on device\nmkdir: /b: No space left on device\n"))
+    assert.equal("mv: /a%0Ab: Permission denied", reason({ "mv" }, "mv: /a\nb: Permission denied\n"))
+  end)
+
   it("searches, reads properties and counts without blocking", function()
     answers.search = { ok = true, code = 0, stdout = listing, stderr = "" }
     answers.info = { ok = true, code = 0, stdout = "-rw-r--r-- 7 100 0 0 0\0", stderr = "" }
