@@ -489,8 +489,9 @@ do -- follow(): look the pane up in the background, notify and reload on a chang
   state.process = { child = zsh, foreground = zsh }
   pass(page) pass(page)
   eq(page.where.id, "local") eq(#changes, 2) eq(heard, 0, "a tab that is not shown does no work")
+  eq(host.ready(page), true) eq(host.ready(other), false, "a tab that still shows the old place offers no action")
   pass(other)
-  eq(other.where.id, "local") eq(heard, 1)
+  eq(other.where.id, "local") eq(heard, 1) eq(host.ready(other), true)
   -- Nothing outlives the last page, so a new one looks for itself.
   ui.release_queries(page) ui.release_queries(other)
   state.process = away
@@ -512,10 +513,18 @@ do -- follow(): look the pane up in the background, notify and reload on a chang
   eq(late.where.id, "ssh:me@192.0.2.20") eq(arrived[1], "pending to ssh:me@192.0.2.20") eq(#arrived, 1)
   eq(late.notice, nil, "the first answer is no move") eq(host.ready(late), true)
   state.process = nil
-  local gone = new_page()
-  host.follow(gone, { rex = rex_host, block = "gone", pending = true })
+  local gone, reports = new_page(), {}
+  local function report(_, where) reports[#reports + 1] = where.id end
+  host.follow(gone, { rex = rex_host, block = "gone", pending = true, on_change = report })
   pass(gone) pass(gone)
   eq(gone.where.kind, "unreachable", "a pane that cannot be read does not stay pending") eq(host.ready(gone), false)
+  eq(#reports, 1)
+  pass(gone) pass(gone)
+  eq(#reports, 1, "the same failure is told once")
+  state.process = { child = zsh, foreground = zsh }
+  pass(gone) pass(gone)
+  eq(reports[2], "local", "the first known place is told, whatever came before") eq(#reports, 2)
+  eq(host.ready(gone), true) eq(gone.notice, nil, "and is no move")
 
   -- An answer for a page that closed goes nowhere.
   state.process, target = away, "lastbox"

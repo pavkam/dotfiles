@@ -2319,7 +2319,12 @@ do
 
   -- Over SSH one pass runs on the far machine, rooted at the pane's session,
   -- the badge names the machine and signals run there too.
-  scoped.where = { kind = "ssh", id = "ssh:rigbox", label = "rigbox", ssh = { argv = {}, dest = "rigbox" } }
+  local pane_call, read_argv = process_host.block.call, ui.host.read_argv
+  local function ssh_call() return { foreground = { pid = 900, name = "ssh" } } end
+  process_host.block.call = ssh_call
+  ui.host.read_argv = function() return { "ssh", "rigbox" } end
+  follow_pane(scoped)
+  check(scoped.where.id == "ssh:rigbox")
   scoped:refresh("host")
   local far = screen(scoped, 90, 40)
   has(far, "SSH → rigbox")
@@ -2338,11 +2343,10 @@ do
   end
   -- The pane left the machine after the question: nothing is sent anywhere.
   has(key(scoped, "TERM"), "⌃Y Send TERM to 110")
+  process_host.block.call = pane_call
   has(key(scoped, scoped:binding("\25")), "Not sent: The pane is on another host now")
   check(not killed_remotely(), "A pane that moved gets no signal")
-  local pane_call, read_argv = process_host.block.call, ui.host.read_argv
-  process_host.block.call = function() return { foreground = { pid = 900, name = "ssh" } } end
-  ui.host.read_argv = function() return { "ssh", "rigbox" } end
+  process_host.block.call = ssh_call
   has(key(scoped, "TERM"), "⌃Y Send TERM to 110")
   has(key(scoped, scoped:binding("\25")), "Sent TERM to PID 110")
   check(killed_remotely(), "Signals run on the far machine")
@@ -2400,7 +2404,6 @@ do
     key(scoped, "first")
     key(scoped, "down")
   end
-  local ssh_call = process_host.block.call
   ask()
   process_host.block.call = function() return nil end
   scoped:handle(confirm)

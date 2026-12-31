@@ -532,7 +532,9 @@ function client:schedule(now, page)
     local interval = ui.refresh_interval(page, now, { every = observer.every, idle_every = def.idle_every,
       hidden_every = def.hidden_every, idle_after = def.idle_after })
     if entry.failures > 0 then
-      interval = math.max(interval, math.min(defaults.backoff, interval * 2 ^ math.min(entry.failures, 20)))
+      -- Without an interval, as for a request that waits for news, start at 1 s.
+      local pause = math.max(interval, 1) * 2 ^ math.min(entry.failures, 20)
+      interval = math.max(interval, math.min(defaults.backoff, pause))
     end
     if now - math.max(entry.at or -math.huge, entry.failed_at or -math.huge) >= interval then
       self:request(entry, nil, true)

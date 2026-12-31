@@ -463,6 +463,19 @@ do -- A page that is not open hears of a change when it is shown. pulse = false 
   tab:poll_work(6.2)
   eq(#heard, 3)
 end
+do -- Without an interval a failing request still backs off.
+  local host, jobs = rig()
+  local page = page_with(host, "x")
+  page:observe("v", { key = { "down" }, every = 0, idle_every = 0, stale = 60,
+    fetch = function(exec, context) context.wait() local result = exec({ "wait" }) return nil, result.stderr end })
+  for i = 1, 60 do
+    page:poll_work(i / 10)
+    local job = jobs[#jobs]
+    if job and job:running() then job:fail("offline") end
+  end
+  check(#jobs >= 2 and #jobs <= 3, "A dead host is asked " .. #jobs .. " times in 6 seconds")
+end
+
 do -- A fetch that waits for news is no work, holds no slot and gives way to Ctrl+R.
   local host, jobs = rig()
   local page, seen, saw = page_with(host, "x"), {}, nil

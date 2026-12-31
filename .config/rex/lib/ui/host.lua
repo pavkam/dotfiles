@@ -698,11 +698,13 @@ function host.known(where)
 end
 
 -- True when an action may be offered on the place the page shows: it is known,
--- and the last lookup of a followed pane could read it.
+-- and the last lookup of a followed pane found that same place. A tab that is
+-- not shown keeps an older place until it hears of the move.
 function host.ready(app)
   if not app.where_source then return app.where == nil or host.known(app.where) end
   local latest = ui.observed(app, "ui.host")
-  return host.known(app.where) and latest ~= nil and not latest.error and host.known(latest.data)
+  return host.known(app.where) and latest ~= nil and not latest.error and latest.data ~= nil
+    and latest.data.id == app.where.id
 end
 
 -- argv to run on where's machine. Without a place, or for a local one, argv is
@@ -1060,20 +1062,22 @@ function host.follow(app, opts)
     return where
   end
 
+  local arrived
   local function take(where, result)
     local previous = app.where
-    -- An error or a pane that cannot be read (closed, or a test double) keeps
-    -- the last place on display, and host.ready refuses. opts.unreachable
-    -- hears about it too.
     if result.error then return end
-    if previous.kind == "pending" then
-      app.where = where
+    -- Until a first place is known there is no move to announce, but the page
+    -- hears of each answer, so it can load what it could not before.
+    if not arrived then
+      if where.id == previous.id then return end
+      app.where, arrived = where, host.known(where)
       if opts.on_change then opts.on_change(app, where, previous) end
       return
     end
+    -- After that, a pane that cannot be read keeps the last place on display,
+    -- and host.ready refuses. opts.unreachable hears about it too.
     if where.kind == "unreachable" and not opts.unreachable then return end
     app.where = where
-    if previous.kind == "unreachable" and not opts.unreachable then return end
     if where.id ~= previous.id then
       if app.pulse then app:pulse() end
       if app.notify then
@@ -1097,6 +1101,7 @@ function host.follow(app, opts)
     app.where = look(rex_host)
     cache:set(key, app.where)
   end
+  arrived = host.known(app.where)
   local every = opts.interval or 1
   ui.observe(app, "ui.host", {
     key = key, stale = every, every = every, idle_every = opts.idle_every or every, hidden_every = opts.hidden_every,
