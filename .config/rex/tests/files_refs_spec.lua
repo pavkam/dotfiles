@@ -53,11 +53,13 @@ describe("Files Git lists", function()
       if arg == "-n" then return tonumber(job.argv[i + 1]) end
     end
   end
-  local function launch(args)
+  local function launch(args, splits)
+    local encoded
     args.ui_path, args.icons, args.path, args.source_block = root .. "/lib/ui.lua", false, "/r", "work"
     _G.rex = { block_id = "viewer", session_id = "session", args = args,
       exec = setmetatable({ start = function(argv)
         local name = argv[1] == "git" and argv[12] or "other"
+        for i, arg in ipairs(argv) do if arg == "hosted" then name = argv[i + 1] end end
         local job = { argv = argv, kind = name }
         function job:running() return not self.done and not self.killed end
         function job:wait() return self.result end
@@ -65,7 +67,10 @@ describe("Files Git lists", function()
         jobs[#jobs + 1] = job
         return job
       end }, { __call = function(_, argv) error("This would block the viewer: " .. table.concat(argv, " "), 0) end }),
-      block = { call = function() return { status = "ok", path = "/r", entries = {} } end }, session = {} }
+      block = { call = function() return { status = "ok", path = "/r", entries = {} } end },
+      json = { encode = function(value) encoded = value return "{}" end, decode = function(value) return value end },
+      -- What the new pane is told to show.
+      session = { new_split = function() splits[#splits + 1] = encoded return "child" end } }
     ui = dofile(root .. "/lib/ui.lua")
     _G.ui = ui
     ui.set_motion(false)
@@ -218,6 +223,85 @@ describe("Files Git lists", function()
     answer("symbolic-ref", ok("topic\n"))
     press("backtab")
     assert.equal(1, #open("for-each-ref"))
+  end)
+
+  it("says that a very long log is of another branch until it is read again", function()
+    open_tabs()
+    press("tab")
+    answer("log", commits(2000, 1900))
+    for n = 2, 11 do
+      press(app:binding("\12"))
+      answer("log", commits(2000, 2000 - n * 100))
+    end
+    -- The branch is looked up on its own here, so that the log is not read.
+    for _, entry in pairs(ui.queries(app.host).entries) do
+      if entry.key[2] == "repo" then ui.queries(app.host):invalidate(entry.key) end
+    end
+    poll()
+    answer("rev-parse", ok("/r\ntrue\n"))
+    answer("symbolic-ref", ok("topic\n"))
+    assert.equal(0, #open("log"))
+    assert.truthy(draw():find("Another branch now · Ctrl+R", 1, true))
+    press("refresh")
+    answer("log", commits(2000, 900))
+    assert.falsy(draw():find("Another branch now", 1, true))
+  end)
+
+  describe("diff pane", function()
+    local patch = "@@ -1 +1 @@\n-old\n+new\n"
+    before_each(function() launch{ file_diff = { sha = sha(1), path = "one.lua", label = "0000001" } } end)
+
+    it("opens before Git answers, and copies what it shows", function()
+      assert.truthy(draw():find("Loading", 1, true))
+      assert.is_nil((app:selection_value()))
+      answer("show", ok(patch))
+      assert.truthy(draw():find("+new", 1, true))
+      assert.equal(patch, app:selection_value())
+    end)
+
+    it("keeps the patch after a failed refresh and recovers", function()
+      answer("show", ok(patch))
+      press("refresh")
+      assert.truthy(draw():find("+new", 1, true))
+      answer("show", no("fatal: gone"))
+      local text = draw()
+      assert.truthy(text:find("+new", 1, true))
+      assert.truthy(text:find("Not up to date · fatal: gone", 1, true))
+      assert.equal(patch, app:selection_value())
+      press("refresh")
+      answer("show", ok(patch))
+      assert.falsy(draw():find("Not up to date", 1, true))
+    end)
+
+    it("says why there is no patch, also in a narrow pane", function()
+      answer("show", no("fatal: gone"))
+      assert.truthy(draw():find("fatal: gone", 1, true))
+      assert.truthy(table.concat(app:frame(30, 8), "\n"):find("fatal: gone", 1, true))
+    end)
+  end)
+
+  it("looks a review's commit up without holding the pane, and opens only the last choice", function()
+    local splits = {}
+    launch({ project = { provider = "GitHub", host = "github.com", path = "org/repo", remote = "origin" },
+      hosted_item = { kind = "review", id = "review:4", number = 4, title = "Review", state = "opened" } }, splits)
+    local rows = {}
+    for n = 1, 2 do rows[n] = { id = sha(n), subject = "Commit " .. n, author = "Ada", date = "" } end
+    answer("review", ok({ commits = { items = rows }, files = { items = {} } }))
+    assert.truthy(draw():find("Commit 2", 1, true))
+    press("down")
+    press("open")
+    local first = assert(open("cat-file")[1])
+    assert.truthy(draw():find("Commit 1", 1, true))
+    press("down")
+    press("open")
+    assert.is_true(first.killed)
+    assert.equal(0, #splits)
+    answer("cat-file", ok(""))
+    assert.equal(1, #splits)
+    assert.equal(sha(2), splits[1].commit_id)
+    press("open")
+    answer("cat-file", no("missing"))
+    assert.equal("revision", splits[2].hosted_item.kind)
   end)
 
   it("keeps the rows while merged branches are being hidden", function()

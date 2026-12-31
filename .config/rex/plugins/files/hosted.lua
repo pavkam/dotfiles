@@ -63,6 +63,10 @@ function M.new(ui, rex, target, place, owner_of)
   local function limited(err) return err:find("^Rate limited") ~= nil end
   local function refused(err) return limited(err) or err:find("authentication", 1, true) ~= nil end
 
+  local function heed(data)
+    if data.error and refused(data.error) then host.refused = data.error end
+  end
+
   -- One failed section keeps the rows of its last good answer beside the reason.
   local function keep_sections(data, old)
     local failed, total, reason = 0, 0, nil
@@ -87,10 +91,10 @@ function M.new(ui, rex, target, place, owner_of)
   -- An answer of the provider as a query. Its readers share the rows, so a view
   -- that adds to them takes its own copy.
   local function provider_query(mode, ...)
-    local project, args = host.project, {...}
+    local project, args = host.project, { n = select("#", ...), ... }
     local key = { "files", "hosted", place or false, project.provider, project.host, project.path,
       project.remote or false, mode }
-    for _, value in ipairs(args) do key[#key + 1] = tostring(value) end
+    for i = 1, args.n do key[#key + 1] = tostring(args[i]) end
     local read = request(24, mode, assert(rex.json.encode(project)), ...)
     return { key = key, stale = 60, retry = 0, fetch = function(exec, context)
       if host.refused then return nil, host.refused end
@@ -99,7 +103,7 @@ function M.new(ui, rex, target, place, owner_of)
       -- a longer list even when the first page is the same.
       data.paged = host.paged
       if not data.error then return keep_sections(data, context.data) end
-      if refused(data.error) then host.refused = data.error end
+      heed(data)
       return nil, data.error
     end }
   end
@@ -125,7 +129,7 @@ function M.new(ui, rex, target, place, owner_of)
     host.paged = host.paged + 1
     owner:effect(name, function(exec)
       local data = decode(read(exec))
-      if data.error and refused(data.error) then host.refused = data.error end
+      heed(data)
       apply(data)
     end)
   end
@@ -535,6 +539,7 @@ function M.new(ui, rex, target, place, owner_of)
         step and assert(rex.json.encode(step)))
       page:read_async(log, nil, function(result)
         local data = decode(result)
+        heed(data)
         if not data.text and page.shown_log then
           notice.hidden, notice.left = false, { { "⚠ Not up to date · " .. (data.error or "No output"), "warning" } }
           return true
@@ -628,13 +633,9 @@ function M.new(ui, rex, target, place, owner_of)
     return body
   end
 
-  function host:read_patch(page, target, done)
-    local read = request(24, "file_patch", assert(rex.json.encode(self.project)), target.number, target.index,
-      target.blob, target.path)
-    page:read_async(read, nil, function(result)
-      local patch = decode(result)
-      return done(patch.text, patch.error, patch.truncated)
-    end, true)
+  -- The patch of one file in a review: { text, truncated }.
+  function host.patch_query(_, target)
+    return provider_query("file_patch", target.number, target.index, target.blob, target.path)
   end
 
   -- One selectable document keeps the PR description, CI, commits and paths
@@ -684,7 +685,7 @@ function M.new(ui, rex, target, place, owner_of)
     section("commits", "Commits", "No commits", function(row)
       return { id = row.id, label = row.id:sub(1, 8), label_style = "warning", icon = "●",
         value = { { row.subject, "title" }, { "  " .. row.author, "accent" }, { "  " .. ui.timestamp(row.date), "muted" } },
-        action = "Open commit", copy = row.id, on_open = function() git.commit(row) end }
+        action = "Open commit", copy = row.id, on_open = function() git.commit(row, owner) end }
     end)
     section("files", "Changed files", "No files changed", function(row)
       local file = git.file(item.number, row.path, row.previous ~= "" and row.previous, row.added, row.removed, function()

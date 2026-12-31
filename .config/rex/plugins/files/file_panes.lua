@@ -86,10 +86,10 @@ function M.opener(ui, fs, host, split, relaunch)
 end
 
 local preview_limit = 32 * 1024
-local function preview(ui, fs, loc)
+local function preview(ui, fs, loc, exec)
   -- The Rex subprocess API transports UTF-8. Encoding before that boundary
   -- also keeps arbitrary binary data out of the terminal.
-  local raw, err = fs.backend_run(loc, { "hexdump", loc.path, tostring(preview_limit + 1) })
+  local raw, err = fs.backend_run(loc, { "hexdump", loc.path, tostring(preview_limit + 1) }, nil, exec)
   if not raw then return nil, err end
   local bytes = {}
   for hex in raw:gmatch("%x%x") do bytes[#bytes + 1] = string.char(tonumber(hex, 16)) end
@@ -166,12 +166,17 @@ end
 function M.detail(ui, fs, args)
   local loc = args.location or assert(fs.parse(args.address))
   local info, address = args.file_detail == "info", fs.format(loc)
-  local reader = ui.rich_text{ word_wrap = true }
-  local body = reader
-  if not info then
-    body = ui.column{ ui.status{ segments = { { text = "Preview" }, { text = address, tail = true } } }, reader }
+  local reader = ui.rich_text{ word_wrap = true, paragraphs = { "Loading…" } }
+  -- Says why the text below is old, after a read that failed.
+  local stale = ui.status{ hidden = true }
+  local function outdated(err)
+    stale.hidden, stale.left = not err, { { "⚠ Not up to date · " .. (err or ""), "warning" } }
   end
-  local current
+  local body = ui.column{ stale, reader }
+  if not info then
+    table.insert(body, 1, ui.status{ segments = { { text = "Preview" }, { text = address, tail = true } } })
+  end
+  local current, known, shown
   local function refresh_info(page)
     page:cancel_read()
     if current and current.warning and current.warning == page.notice then page:notify(nil) end
@@ -181,6 +186,18 @@ function M.detail(ui, fs, args)
       if page.closed or current ~= request then return false end
       if entry then
         request.rows, request.files = properties(ui, loc, address, entry, args.icons, args.worktree_fields)
+        if known and known.count and request.files then
+          request.files.value = "Counting… · " .. known.count .. " before"
+        end
+        known = request
+        outdated()
+      elseif known then
+        -- The refresh stopped a count that was still running.
+        if known.files and not known.counted then
+          known.started, known.files.value, known.files.style = true, "Not counted", "muted"
+        end
+        current = known
+        outdated(err or "File unavailable")
       else
         request.rows = ui.detail_document{
           title = "Cannot read properties", byline = address, fields = args.worktree_fields, sections = {
@@ -188,7 +205,7 @@ function M.detail(ui, fs, args)
           },
         }
       end
-      reader:set_content(request.rows, true)
+      reader:set_content(current.rows, true)
       return true
     end)
   end
@@ -215,8 +232,9 @@ function M.detail(ui, fs, args)
         if result.total > 0 then field.value = field.value .. " · " .. result.total .. " found" end
       else
         field.value, field.style = tostring(result.total), "text"
+        request.count = result.total
       end
-      request.ready = true
+      request.ready, request.counted = true, true
       if show_count(page) then page.needs_frame = true end
       return true
     end)
@@ -229,9 +247,12 @@ function M.detail(ui, fs, args)
     shortcuts = ui.reader_shortcuts{ title = info and "File properties" or "File preview",
       { "Ctrl+R", info and "Refresh properties" or "Read the file again" } },
     on_paint = info and start_count, on_tick = info and show_count,
-    on_refresh = function(self)
+    on_refresh = function(self, _, exec)
       if info then return refresh_info(self) end
-      local value, err = preview(ui, fs, loc)
+      local value, err = preview(ui, fs, loc, exec)
+      outdated(not value and shown and (err or "Cannot read file") or nil)
+      if not value and shown then return true end
+      shown = value ~= nil
       local rows = {}
       if value then
         for line in (value .. "\n"):gmatch("(.-)\n") do

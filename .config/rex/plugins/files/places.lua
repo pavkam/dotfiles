@@ -11,8 +11,9 @@ end
 function M.new(fs)
   local here = { path = "/" }
   local places = {}
-  function places.read()
-    local data, err = fs.backend_run(here, { "places", "read", directory() })
+  -- exec: that of the query, effect or read that asks, to wait in the background.
+  function places.read(exec)
+    local data, err = fs.backend_run(here, { "places", "read", directory() }, nil, exec)
     if not data then return nil, err end
     local items = {}
     for address in data:gmatch("[^\n]+") do

@@ -157,7 +157,11 @@ app:on_paint() -- A link to a directory must not start a walk.
 assert(not app.focus.value:find("Files  ", 1, true))
 wire = nil
 app:handle("refresh")
-assert(frame(50, 18):find("Cannot read properties", 1, true))
+assert(frame(50, 18):find("Not up to date", 1, true) and frame(50, 18):find("Symbolic link", 1, true))
+do -- Without earlier properties the pane says that it has none.
+  local empty = panes.detail(ui, fs, { location = ssh, file_detail = "info" })
+  assert(table.concat(empty:frame(50, 18), "\n"):find("Cannot read properties", 1, true))
+end
 wire = "drwxr-xr-x 96 1 0 0 1\0"
 app:handle("refresh")
 assert(frame(50, 18):find("Directory · Entry size  96 bytes", 1, true))

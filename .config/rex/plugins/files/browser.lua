@@ -486,37 +486,46 @@ end
 if rex.args.file_diff then
   local target = rex.args.file_diff
   local reader = ui.rich_text{ paragraphs = { "Loading…" } }
-  local patch
+  local patch, failed
   if rex.args.project then
     hosted = new_host()
     hosted.project = rex.args.project
   end
-  local function refresh(page)
-    patch = nil
-    local function done(raw, err, truncated)
-      patch = raw
-      local rows = raw and patch_rows(raw) or { err or "Cannot read patch" }
-      if truncated then rows[#rows + 1] = { { "… Patch truncated", "warning" } } end
-      reader:set_content(rows)
-      return true
-    end
-    if hosted then return hosted:read_patch(page, target, done) end
+  -- A commit never changes, so its patch is read once. The provider's may.
+  local function query()
+    if hosted then return hosted:patch_query(target) end
     local args = patch_args(target.sha, target.path, target.previous)
-    page:read_async(git_read(20, rex.args.path, (table.unpack or unpack)(args)), nil, function(result, err)
-      if result and result.ok then return done(result.stdout) end
-      return done(nil, err or (result and (result.stderr or ""):match("[^\r\n]+")))
-    end, true)
+    return { key = { "files", "patch", ssh_host or false, rex.args.path, target.sha, target.path or false,
+      target.previous or false }, stale = math.huge, retry = 0, fetch = function(exec)
+        local result, err = git_read(20, rex.args.path, (table.unpack or unpack)(args))(exec)
+        if result and result.ok then return { text = result.stdout } end
+        return nil, err or (result and (result.stderr or ""):match("[^\r\n]+")) or "Cannot read patch"
+      end }
+  end
+  local function show(answer, result)
+    failed = result.error
+    if answer and answer.text then
+      patch = answer.text
+      local rows = patch_rows(patch)
+      if answer.truncated then rows[#rows + 1] = { { "… Patch truncated", "warning" } } end
+      reader:set_content(rows, true)
+    elseif failed then
+      reader:set_content{ { { failed, "warning" } } }
+    end
   end
   app = ui.app{
-    host = rex, focus = reader, on_refresh = refresh,
-    body = ui.column{ ui.status{ segments = {
-      { text = "Diff" }, { text = target.label }, { text = ui.display(target.path or "All files"), tail = true } } }, reader },
+    host = rex, focus = reader,
+    on_refresh = function() if hosted then hosted:retry() end end,
+    body = ui.column{ ui.status{ segments = function()
+      return { { text = "Diff" }, { text = failed and patch and "Not up to date · " .. failed or target.label },
+        { text = ui.display(target.path or "All files"), tail = true } }
+    end }, reader },
     selection_value = function() return patch_value(patch) end,
     counter = function(owner) return reader:counter(owner.width) end,
     shortcuts = ui.reader_shortcuts{ title = "Diff" },
   }
   diff_controls(app, true)
-  app:refresh("initial")
+  app:observe("files.patch", query(), show)
   return app:run{ id = "file-diff", app = "rex-files" }
 end
 
@@ -572,13 +581,18 @@ if rex.args.hosted_item then
   repo = { root = assert(rex.args.path) }
   hosted = new_host()
   hosted.project = rex.args.project
-  local function review_commit(row)
-    -- Forks and shallow clones may have no local object for a PR commit.
-    local result = git_read(5, repo.root, "cat-file", "-e", row.id)(rex.exec)
-    if result and result.ok then
-      return open_commit{ id = row.id, hash = row.id:sub(1, 8), subject = row.subject }
-    end
-    return open_hosted{ kind = "revision", number = row.id, title = row.subject, url = row.url }
+  local function review_commit(row, page)
+    page:effect("commit", function(exec)
+      -- Forks and shallow clones may have no local object for a PR commit.
+      local result = git_read(5, repo.root, "cat-file", "-e", row.id)(exec)
+      local _, err
+      if result and result.ok then
+        _, err = open_commit{ id = row.id, hash = row.id:sub(1, 8), subject = row.subject }
+      else
+        _, err = open_hosted{ kind = "revision", number = row.id, title = row.subject, url = row.url }
+      end
+      if err then page:notify(err, "error") end
+    end)
   end
   return hosted:detail(rex.args.hosted_item, open_hosted, open_web,
     { file = changed_file, diff = open_diff, commit = review_commit })
@@ -965,9 +979,12 @@ function refs_moved()
   if not pages.log or pages.log.limit <= long_log then cache:invalidate(refs_key("log")) end
 end
 
--- What a list says beside its name while its last read failed.
+-- What a list says beside its name while its rows are old.
 local function refs_label(view)
-  return view.failed and view.loaded and "Not up to date · " .. view.failed or view.label
+  if not view.loaded then return view.label end
+  if view.failed then return "Not up to date · " .. view.failed .. " · Ctrl+R" end
+  if (view.limit or 0) > long_log and view.answer.head ~= repo.head then return "Another branch now · Ctrl+R" end
+  return view.label
 end
 
 local function merged_option(view, tab)
@@ -995,7 +1012,7 @@ local function log_query(view)
       if not result or not result.ok then
         return nil, err or (result and (result.stderr or ""):match("[^\r\n]+")) or "Cannot read Git log"
       end
-      return { raw = result.stdout, limit = limit }
+      return { raw = result.stdout, limit = limit, head = repo.head }
     end }
 end
 

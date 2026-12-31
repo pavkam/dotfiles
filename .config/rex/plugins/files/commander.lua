@@ -634,18 +634,12 @@ function M.new(ui, fs, ops, opts)
   end
 
   local function show_hotlist()
-    local page, read_error
-    if opts.places then
-      local saved, err = opts.places.read()
-      if saved then
-        hotlist = {}
-        for i, item in ipairs(saved) do hotlist[i] = item end
-      else
-        read_error = err or "Could not read the directory hotlist"
-      end
-    end
+    local page
     local list = ui.list{
-      items = hotlist, format = location_label, empty = "Press F2 to save this directory", open_on_click = true,
+      items = hotlist, format = location_label, open_on_click = true,
+      empty = function()
+        return page.readers and page.readers.bookmarks and "Loading…" or "Press F2 to save this directory"
+      end,
       on_open = function(_, item)
         page:effect("visit", function(exec)
           local found, err = read_folder(item.loc, exec)
@@ -656,15 +650,32 @@ function M.new(ui, fs, ops, opts)
         end)
       end,
     }
+    -- The bookmarks known from last time stay until the saved ones are read.
+    local function read_saved()
+      page:effect("bookmarks", function(exec)
+        local saved, err = opts.places.read(exec)
+        if not saved then
+          return page:notify(err or "Could not read the directory hotlist", "warning")
+        end
+        local selected = list:current()
+        hotlist = {}
+        for i, item in ipairs(saved) do hotlist[i] = item end
+        list:set_items(hotlist)
+        for _, item in ipairs(hotlist) do
+          if selected and same(item.loc, selected.loc) then list:select_id(item) end
+        end
+      end)
+    end
     page = ui.app{
       body = ui.column{ ui.status{ left = {{"Directory hotlist", "title"}} }, ui.rule(), list },
-      focus = list, search = list, keys = { F2 = "add", F8 = "forget" }, edit_notice = read_error,
+      focus = list, search = list, keys = { F2 = "add", F8 = "forget" },
       hints = {
         { "F2", "Add bookmark", "accent", action = "add" }, { "F8", "Forget bookmark", "warning", action = "forget" },
         { "↵", "Visit", "success", action = "open" }, { "Esc", "Back", "muted", action = "quit" },
       },
       on_key = function(self, key)
         if key ~= "add" and key ~= "forget" then return false end
+        local pending = self.readers and self.readers.bookmarks
         local adding, selected = key == "add", list:current()
         local loc = adding and panel.loc or selected and selected.loc
         if not loc then return true end
@@ -674,6 +685,8 @@ function M.new(ui, fs, ops, opts)
             self:notify(err or "Could not update the directory hotlist", "warning")
             return true
           end
+          -- A read that began before this change must not undo it on screen.
+          if pending then read_saved() end
         end
         if adding then
           list:filter("")
@@ -698,6 +711,7 @@ function M.new(ui, fs, ops, opts)
       end,
     }
     app:push(page)
+    if opts.places then read_saved() end
   end
 
   -- Keep a prompt open on validation or navigation failure. The following
