@@ -708,6 +708,18 @@ function rich:selected_text()
   if first then return self:plain_text(first, last) end
 end
 
+-- What a live part shows, to tell whether it changed.
+local function live_text(part)
+  if type(part) ~= "table" then return tostring(part) end
+  local value = part.label and part.value or part[1]
+  if type(value) == "table" then
+    local texts = {}
+    for i, span in ipairs(value) do texts[i] = type(span) == "table" and span[1] or span end
+    value = table.concat(texts)
+  end
+  return table.concat({ part.icon or "", part.label or "", tostring(value or "") }, "\0")
+end
+
 function rich:set_content(paragraphs, keep_position)
   local had_keep_words = self.keep_words ~= nil
   self.copy_gaps, self.keep_words = nil, nil
@@ -716,10 +728,20 @@ function rich:set_content(paragraphs, keep_position)
   local previous = keep_position and self:current_item()
   local item_row = previous and self.scroll_to_items and locate(self) - previous.first
   local items = {}
+  self.content, self.live = paragraphs, nil
+  -- A span or field with a `live` function is asked again on every draw.
+  local function current(part)
+    if type(part) ~= "table" or not part.live then return part end
+    local read, value = part.live, part.live()
+    self.live = self.live or {}
+    self.live[#self.live + 1] = { read = read, shown = live_text(value) }
+    return value
+  end
   local function paragraph(spans)
     if lines > 0 then chunks[#chunks + 1], pos = "\n", pos + 1 end
     lines = lines + 1
     for _, span in ipairs(type(spans) == "string" and { spans } or spans) do
+      span = current(span)
       local text, style = span, nil
       if type(span) == "table" then
         text, style = span[1], span[2]
@@ -755,7 +777,9 @@ function rich:set_content(paragraphs, keep_position)
       local columns = { value = 0, suffix = 0 }
       local badge_width = 0
       local widths, cell_width = {}, 0
-      for _, f in ipairs(block.fields) do
+      local entries = {}
+      for i, f in ipairs(block.fields) do entries[i] = current(f) end
+      for _, f in ipairs(entries) do
         label_width = math.max(label_width, ui.width(f.label or ""))
         if f.badge then badge_width = math.max(badge_width, ui.width(f.badge)) end
         icon_width = math.max(icon_width, ui.width(f.icon or "•"))
@@ -768,10 +792,10 @@ function rich:set_content(paragraphs, keep_position)
         end
       end
       for i, width in ipairs(widths) do cell_width = cell_width + width + (i > 1 and 2 or 0) end
-      for _, f in ipairs(block.fields) do
+      for _, f in ipairs(entries) do
         if f.gap and lines > 0 then paragraph("") end
         local start = lines > 0 and pos + 1 or pos
-        local spans = f.label and { { f.label, f.label_style or "muted" }, "  " } or {}
+        local spans = f.label and { { f.label, f.label_style or "muted", copy_skip = f.label_copy_skip }, "  " } or {}
         local field = { group = group, start = start, body = start + (f.label and #f.label + 2 or 0), icon = f.icon or "•",
           labelled = f.label ~= nil, column_heading = f.column_heading, continuation = f.continuation,
           on_open = f.on_open, multiline = f.label and f.label:find("[\r\n\t]"),
@@ -920,8 +944,17 @@ function rich:draw_row(i, w, caret)
   return row.rendered
 end
 
+-- Ask every live part, so each keeps its query, and rebuild when one changed.
+-- A selection in progress holds the text still.
+local function refresh_live(self)
+  local changed = false
+  for _, part in ipairs(self.live or {}) do changed = live_text(part.read()) ~= part.shown or changed end
+  if changed and not self:selection() then self:set_content(self.content, true) end
+end
+
 function rich:draw(w, h, focus)
   self.viewport_width = w
+  refresh_live(self)
   local width = reader_layout(self, w)
   self.active_item, self.item_focus = self:current_item(), focus
   if self.active_item then

@@ -1,7 +1,6 @@
 -- What the Mesh pane says about one reply of `mesh overview`. No reads and no widgets here.
 local ui = ...
 local M = {}
-local unpack = table.unpack or unpack
 
 local hex = ("%x"):rep(4)
 local uuid = "%-" .. hex .. hex .. "%-" .. hex .. "%-" .. hex .. "%-" .. hex .. "%-" .. hex .. hex .. hex .. "$"
@@ -55,6 +54,31 @@ function M.short(address, here)
   if not agent then return address end
   agent = agent:gsub(uuid, "")
   return host == here and agent or agent .. "@" .. host
+end
+
+-- The agent registered under an address, or nil when it left.
+local rosters = setmetatable({}, { __mode = "k" })
+local function member(data, address)
+  local roster = rosters[data]
+  if not roster then
+    roster = {}
+    for _, node in ipairs(data.nodes) do
+      for _, agent in ipairs(node.agents) do roster[agent.address] = agent end
+    end
+    rosters[data] = roster
+  end
+  return roster[address]
+end
+
+-- An agent as every row and document shows it. Its harness comes from the Rex
+-- pane it registered, so one that left, or runs outside Rex, has only a name.
+local function agent_span(agent, address, name, here, opts)
+  local _, host = split(address)
+  return ui.agent({ name = name, block = agent and (agent.from or ""):match("^rex:(block:.+)$"),
+    host = host ~= "" and host, here = here }, opts)
+end
+function M.agent(data, address, opts)
+  return agent_span(member(data, address), address, M.short(address, data.host), data.host, opts)
 end
 
 -- The first moment at which a time drawn since `due` was cleared reads differently.
@@ -120,6 +144,11 @@ end
 function M.recipient(post, here)
   if post.channel then return "#" .. post.channel end
   return M.short(post.to[1].address, here)
+end
+function M.recipient_span(post, data, width)
+  if not post.channel then return M.agent(data, post.to[1].address, { style = "title", width = width }) end
+  local name = "#" .. post.channel
+  return { width and ui.fit_head(name, width) or name, "accent" }
 end
 
 function M.excerpt(post) return (post.message:gsub("%s+", " ")) end
@@ -255,8 +284,9 @@ end
 
 -- The cells that the longest name takes, so that all purposes of a tree start in one column.
 local function align(items)
+  -- Two cells for the harness icon, which can arrive after the names.
   local widest = 0
-  for _, item in ipairs(items) do widest = math.max(widest, ui.measure(M.who(item))) end
+  for _, item in ipairs(items) do widest = math.max(widest, ui.measure(M.who(item, nil, nil, true)) + 2) end
   for _, item in ipairs(items) do item.column = widest end
 end
 
@@ -269,7 +299,8 @@ function M.nodes(data)
       children[1] = { id = node.host .. "/machine", target = node.host, kind = "machine", node = node, label = node.host }
     end
     for _, agent in ipairs(node.agents) do
-      children[#children + 1] = { id = agent.address, kind = "agent", agent = agent, label = M.short(agent.address, node.host) }
+      children[#children + 1] = { id = agent.address, kind = "agent", agent = agent, here = data.host,
+        label = M.short(agent.address, node.host) }
       all[#all + 1] = children[#children]
     end
     roots[i] = { id = node.host, kind = "node", node = node, label = node.host,
@@ -295,7 +326,7 @@ function M.channels(data)
     for _, address in ipairs(channel.agents) do
       if agents[address] then
         children[#children + 1] = { id = channel.id .. "/" .. address, target = address, kind = "agent",
-          agent = agents[address], label = (split(address)), host = select(2, split(address)) }
+          agent = agents[address], here = data.host, label = (split(address)), host = select(2, split(address)) }
         all[#all + 1] = children[#children]
       end
     end
@@ -357,19 +388,24 @@ function M.branch(item, data, width, selected)
   return line
 end
 
--- The name of an agent and where it runs. A long name gives way.
-function M.who(item, room, selected)
+-- An agent and where it runs. A long name gives way.
+function M.who(item, room, selected, bare)
   local after = {}
   if item.host then after = { { "  " .. icon("host") .. " ", "accent" }, { item.host, "muted" } } end
   if M.openclaw(item.agent) then after[#after + 1] = { "  OpenClaw", "accent" } end
-  local label = item.label
+  if bare then
+    table.insert(after, 1, item.label)
+    return after
+  end
   if room then
-    local least = math.min(8, ui.width(label))
+    local least = math.min(8, ui.width(item.label))
     if item.host and room - ui.measure(after) < least then after = { after[3] } end
     if room - ui.measure(after) < least then after = {} end
-    label = ui.fit_head(label, math.max(1, room - ui.measure(after)))
+    room = math.max(1, room - ui.measure(after))
   end
-  return { { label, selected and "selected" or "title" }, unpack(after) }
+  table.insert(after, 1, agent_span(item.agent, item.agent.address, item.label, item.here,
+    { width = room, style = selected and "selected" or "title" }))
+  return after
 end
 
 local function pad(line, cells) line[#line + 1] = (" "):rep(math.max(0, cells - ui.measure(line))) end
@@ -377,28 +413,27 @@ local function pad(line, cells) line[#line + 1] = (" "):rep(math.max(0, cells - 
 -- An agent's name, role and purpose: in one row on a wide pane, otherwise with the purpose below the name.
 local function agent_rows(item, width, wide, selected)
   local agent = item.agent
-  local first = role_icon(agent.role) .. " "
-  local indent = ui.width(first)
+  local indent = 2
   local right = {}
   if (agent.unread or 0) > 0 then right[1] = { agent.unread .. " unread", "warning" } end
   local role = one_line(agent.role)
   local taken = right[1] and ui.measure(right) + 2 or 0
-  -- The icon tells the kind of role, so on a narrow pane the name goes first.
-  local spare = wide and math.floor(width * 0.2) - taken or width - indent - ui.measure(M.who(item)) - 2 - taken
+  -- On a narrow pane the name goes first.
+  local spare = wide and math.floor(width * 0.2) - taken or width - ui.measure(M.who(item)) - 2 - taken
   if role ~= "" and spare >= math.min(8, ui.width(role)) then
     if right[1] then right[2] = "  " end
     right[#right + 1] = { ui.fit_head(role, spare), "muted" }
   end
   local stop = width - ui.measure(right)
   local purpose, style = M.purpose(agent)
-  local line = { { first, "accent" } }
+  local line = {}
   if wide then
     local column = math.min(item.column or 0, math.floor(width * 0.4))
     for _, span in ipairs(M.who(item, column, selected)) do line[#line + 1] = span end
-    pad(line, indent + column + 2)
+    pad(line, column + 2)
     line[#line + 1] = { ui.fit_head(purpose, math.max(1, stop - ui.measure(line) - 2)), style }
   else
-    for _, span in ipairs(M.who(item, math.max(1, stop - indent - 1), selected)) do line[#line + 1] = span end
+    for _, span in ipairs(M.who(item, math.max(1, stop - 1), selected)) do line[#line + 1] = span end
   end
   pad(line, stop)
   for _, span in ipairs(right) do line[#line + 1] = span end
@@ -425,22 +460,22 @@ function M.leaf(item, data, width, pane, selected)
 end
 
 -- Two rows for one post: who wrote to whom and when, then how it begins.
-function M.post_rows(post, here, width)
+function M.post_rows(post, data, width)
   local icon, style = M.state(post)
   icon = ui.padded_icon(icon)
   local time = M.time(post.sent)
-  local from, to = M.short(post.from, here), M.recipient(post, here)
   local room = width - ui.width(icon) - ui.width(time) - 4
-  if ui.width(from) + ui.width(to) > room then
+  local function sender(cells) return M.agent(data, post.from, { style = "title", width = cells }) end
+  local from, to = sender(), M.recipient_span(post, data)
+  if ui.width(from[1]) + ui.width(to[1]) > room then
     local half = math.max(1, math.floor(room / 2))
-    from = ui.fit_head(from, math.max(half, room - ui.width(to)))
-    to = ui.fit_head(to, math.max(1, room - ui.width(from)))
+    from = sender(math.max(half, room - ui.width(to[1])))
+    to = M.recipient_span(post, data, math.max(1, room - ui.width(from[1])))
   end
-  local gap = math.max(1, room + 1 - ui.width(from) - ui.width(to))
+  local gap = math.max(1, room + 1 - ui.width(from[1]) - ui.width(to[1]))
   local indent = (" "):rep(ui.width(icon))
   return {
-    { { icon, style }, { from, "title" }, { " → ", "muted" }, { to, post.channel and "accent" or "title" },
-      (" "):rep(gap), { time, "muted" } },
+    { { icon, style }, from, { " → ", "muted" }, to, (" "):rep(gap), { time, "muted" } },
     { indent, { ui.fit_head(ui.display(M.excerpt(post)), math.max(1, width - ui.width(indent))), "text" } },
   }
 end
@@ -457,7 +492,18 @@ local function with_icons(fields)
   return fields
 end
 
-local function agents_section(agents, here)
+-- A field whose label is an agent.
+local function agent_field(field, span)
+  local function read()
+    local shown, now = {}, span()
+    for key, value in pairs(field) do shown[key] = value end
+    shown.label, shown.label_style, shown.label_copy_skip, shown.live = now[1], "text", now.copy_skip, read
+    return shown
+  end
+  return read()
+end
+
+local function agents_section(data, agents, here)
   local fields = {}
   for i, agent in ipairs(agents) do
     local name, host = split(agent.address)
@@ -467,7 +513,9 @@ local function agents_section(agents, here)
     -- The details of a computer say its name once, above the list.
     if not here then value[#value + 1] = { " · " .. host, "muted" } end
     if M.openclaw(agent) then value[#value + 1] = { " · OpenClaw", "accent" } end
-    fields[i] = { icon = role_icon(agent.role), label = name, label_style = "text", value = value }
+    fields[i] = agent_field({ icon = " ", value = value }, function()
+      return agent_span(agent, agent.address, name, data.host)
+    end)
   end
   return { title = "Agents", fields = fields, paragraphs = #fields == 0 and { { { "No agents", "muted" } } } or nil }
 end
@@ -479,8 +527,9 @@ local function posts_section(data, wanted, node)
     if #rows < 60 and wanted(post) then
       local icon, style = M.state(post)
       if #rows > 0 then rows[#rows + 1] = "" end
-      rows[#rows + 1] = { { ui.padded_icon(icon), style }, { M.short(post.from, data.host), "title" }, { " → ", "muted" },
-        { M.recipient(post, data.host), "title" }, { "  " .. M.time(post.sent), "muted" } }
+      rows[#rows + 1] = { { ui.padded_icon(icon), style }, M.agent(data, post.from, { style = "title" }),
+        { " → ", "muted" },
+        M.recipient_span(post, data), { "  " .. M.time(post.sent), "muted" } }
       rows[#rows + 1] = M.excerpt(post)
     end
   end
@@ -551,7 +600,8 @@ function builders.node(data, id)
   if #node.path > 2 then fields[#fields + 1] = { label = "Route", value = table.concat(node.path, " → ") } end
   fields[#fields + 1] = { label = "Last day", value = node.earlier and "Update mesh there to see its messages"
     or count(node.messages, "message") }
-  return { fields = with_icons(fields), sections = { capacity_section(node), policy_section(node), agents_section(node.agents, node.host),
+  return { fields = with_icons(fields), sections = { capacity_section(node), policy_section(node),
+    agents_section(data, node.agents, node.host),
     posts_section(data, function(post)
       if post.from:match("@([^@]*)$") == id then return true end
       for _, to in ipairs(post.to) do if to.address:match("@([^@]*)$") == id then return true end end
@@ -602,7 +652,7 @@ function builders.channel(data, id)
   end
   return { fields = with_icons{ { label = "Purpose", value = channel.description },
       { label = "Last day", value = count(channel.posts, "message") } },
-    sections = { agents_section(members), posts_section(data, function(post) return post.channel == id end) } }
+    sections = { agents_section(data, members), posts_section(data, function(post) return post.channel == id end) } }
 end
 
 function builders.post(data, id, text)
@@ -610,10 +660,14 @@ function builders.post(data, id, text)
   if not post then return end
   local _, style, label = M.state(post)
   local only = #post.to == 1 and post.to[1]
+  local recipient = { M.recipient_span(post, data) }
+  if post.channel then
+    recipient[2] = " · "
+    recipient[3] = only and M.agent(data, only.address, { style = "text" }) or count(#post.to, "agent")
+  end
   local fields = {
-    { label = "Sender", value = M.short(post.from, data.host) },
-    { label = "Recipient", value = post.channel and ("#%s · %s"):format(post.channel, only and M.short(only.address, data.host) or count(#post.to, "agent"))
-      or M.recipient(post, data.host) },
+    { label = "Sender", value = { M.agent(data, post.from, { style = "text" }) } },
+    { label = "Recipient", value = recipient },
     { label = "Sent", value = ui.local_time(post.sent) },
   }
   if only and only.acked then
@@ -631,8 +685,8 @@ function builders.post(data, id, text)
       local step = M.step(to.status)
       local value = { { step[3] .. (to.acked and " after " .. M.span(to.acked - post.sent) or ""), step[2] } }
       if to.error then value[2] = { to.error, "muted" } end
-      rows[i] = { icon = icon(step[1]), icon_style = step[2], label = M.short(to.address, data.host), label_style = "text",
-        cells = value }
+      rows[i] = agent_field({ icon = icon(step[1]), icon_style = step[2], cells = value },
+        function() return M.agent(data, to.address) end)
     end
     sections[2] = { title = "Recipients", fields = rows }
   end

@@ -2,7 +2,7 @@
 
 A file-backed tracker for projects, lanes and tasks that agents and people share. **Ctrl+Space T** toggles the board for the focused pane's repository. Usage is in [plugins/tasks/README.md](../plugins/tasks/README.md); this page covers the architecture.
 
-The originating pane supplies an optional `pane_program` alongside its agent and pane names. Each event keeps this program type for display after a rename or disconnect. A claim also saves `owner_program` until release. These fields never identify the owner or route messages. The viewer uses a live pane, then a known program name or generic icon for older entries.
+The originating pane supplies an optional `pane_program` alongside its agent and pane names. Each event keeps this program type for display after a rename or disconnect. A claim also saves `owner_program` until release. These fields never identify the owner or route messages. For older entries the viewer asks the agent's Rex pane after it has drawn the name. When that says nothing, the name stays without an icon.
 
 ## Parts
 

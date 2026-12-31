@@ -80,31 +80,23 @@ local function machine(block)
   if host == route.host then return server .. host, "accent" end
   return workstation .. host, "special"
 end
-local function person(agent, block)
+local function machine_suffix(block)
   local badge = machine(block)
-  return badge and agent .. "  " .. badge or agent
+  return badge and "  " .. badge or ""
 end
 local function named_pane(name)
   return name and name ~= "" and name ~= "shell" and name ~= "terminal"
 end
--- Labels of this session's blocks, refreshed at most every 5 s, so a generic
--- agent ("shell") can be named by its pane label instead of a long title.
-local block_labels, block_labels_at = {}, -math.huge
+-- Where an agent's pane is. The store qualifies every contact of a remote
+-- board, so a bare block there is on an unknown computer.
+local function pane_of(block)
+  local host = nil
+  if remote then host = false end
+  return { block = block, host = host, here = route.origin }
+end
+-- A generic agent ("shell") can be named by its pane label instead of a long title.
 local function block_label(block)
-  if not block or block == "" then return end
-  local now = os.time()
-  if now - block_labels_at >= 5 and rex.session and rex.session.list_blocks then
-    block_labels_at, block_labels = now, {}
-    local listed = rex.session.list_blocks{}
-    for _, entry in ipairs(listed and listed.blocks or {}) do
-      if entry.block_id then block_labels[entry.block_id] = { pane = entry } end
-    end
-  end
-  local found = block_labels[(block:gsub("@[^@]+$", ""))]
-  if found then
-    if found.program == nil then found.program = ui.pane_program(rex, found.pane) or false end
-    return found.pane.label, found.program
-  end
+  if block and block ~= "" then return ui.agent_pane(pane_of(block)) end
 end
 local generic_roles = { [""] = true, shell = true, agent = true, terminal = true }
 -- A short name for a person or agent: its agent label, else its pane label, else
@@ -128,29 +120,31 @@ local function pane_actor(agent, name, block)
   end
   return short ~= "" and short or ui.fit_head(name, 20)
 end
-local function identity(item, held, raw)
-  local agent, pane, block, program
-  if held then
-    agent, pane, block, program = item.owner_agent, item.owner_pane_name, item.owner_block, item.owner_program
-  else
-    agent, pane, block, program = item.agent, item.pane_name, item.block_id, item.pane_program
-  end
-  local name = pane_actor(agent, pane, block) or ""
-  if raw then return name end
-  -- A snapshot wins over a new foreground program on the same block.
-  -- Older records can use a live pane or an explicit program name.
-  if not program or program == "" then
-    local _, live = block_label(block)
-    program = live or ui.program_kind(pane) or ui.program_kind(agent) or "agent"
-  end
-  return ui.identity(name, program, rex.args.icons)
+-- The fields of a record that say who wrote it, or who holds its claim.
+local function contact_fields(item, held)
+  if held then return item.owner_agent, item.owner_pane_name, item.owner_block, item.owner_program end
+  return item.agent, item.pane_name, item.block_id, item.pane_program
 end
-local function actor(item, raw) return identity(item, false, raw) end
-local function author(item, raw) return person(actor(item, raw), item.block_id) end
-local function owner_name(item, raw) return identity(item, true, raw) end
-local function owner(item, raw) return person(owner_name(item, raw), item.owner_block) end
-local function contact(item)
-  return named_pane(item.pane_name) and author(item) or author(item) .. "  ·  " .. item.block_id
+-- The plain name, for search, sorting and copying.
+local function actor_name(item, held)
+  local agent, pane, block = contact_fields(item, held)
+  return pane_actor(agent, pane, block) or ""
+end
+-- The agent as a view shows it. Options are those of ui.agent; `place` adds the
+-- computer that holds its pane.
+local function agent_span(item, held, opts)
+  opts = opts or {}
+  local _, _, block, program = contact_fields(item, held)
+  return ui.agent(function()
+    local identity = pane_of(block)
+    identity.name, identity.program, identity.icons = actor_name(item, held), program, rex.args.icons
+    return identity
+  end, { style = opts.style, width = opts.width, suffix = opts.place and machine_suffix(block) or nil })
+end
+local function author_name(item) return actor_name(item) .. machine_suffix(item.block_id) end
+-- A block ID identifies a contact whose pane has no name of its own.
+local function contact_block(item)
+  return not named_pane(item.pane_name) and { "  ·  " .. item.block_id, "muted" } or nil
 end
 
 local function pane_field(item)
@@ -161,20 +155,18 @@ local function pane_field(item)
   -- The board itself sends time limit alerts and resets tasks.
   if item.block_id == "" then return { icon = "▣", label = "Sent by", value = "The board" } end
   -- Older events can lack a snapshot. Only look up contacts belonging to this host.
-  local id, host = item.block_id:match("^([^@]+)@(.+)$")
-  if (host and host == route.origin) or (not host and not remote) then
-    local state = rex.session.list_blocks and rex.session.list_blocks{}
-    for _, block in ipairs(state and state.blocks or {}) do
-      if block.block_id == (id or item.block_id) then
-        name = ui.text(ui.pane_name(rex, block)):gsub("^\226[\160-\163][\128-\191]%s+", "")
-        if named_pane(name) then
-          return { icon = "▣", label = "Current pane", value = name }
-        end
-        break
-      end
+  local function field()
+    local host = item.block_id:match("@(.+)$")
+    if (host and host == route.origin) or (not host and not remote) then
+      local label, title = ui.agent_pane(pane_of(item.block_id))
+      if not named_pane(label) then label = title and ui.text(title):gsub("^\226[\160-\163][\128-\191]%s+", "") end
+      if named_pane(label) then return { icon = "▣", label = "Current pane", value = label } end
     end
+    return { icon = "▣", label = "Rex block", value = item.block_id }
   end
-  return { icon = "▣", label = "Rex block", value = item.block_id }
+  local shown = field()
+  shown.live = field
+  return shown
 end
 
 -- Each project row carries a short, chronological tail of the same history
@@ -191,18 +183,18 @@ local feed_short = {
 }
 local function feed_line(e, w)
   local mark = feed_styles[e.category] or { "◇", "accent" }
-  local name = ui.fit_head(actor(e) or "Agent", math.min(22, math.floor(w / 4)))
+  local who = agent_span(e, false, { style = "title", width = math.min(22, math.floor(w / 4)) })
   local clock = w >= 66 and ui.local_time(e.at, "%H:%M:%S")
   local summary = e.category == "comment" and (e.summary == "Edited a comment" and "Edited comment" or "Comment") or e.summary
   local action = summary .. " #" .. e.subject_id
   if w < 52 then
     -- Keep the number, and some of the title, in a small pane.
     local id = "#" .. e.subject_id
-    local room = w - ui.width(mark[1] .. " " .. name .. "  ") - ui.width(" " .. id)
+    local room = w - ui.width(mark[1] .. " " .. who[1] .. "  ") - ui.width(" " .. id)
     action = e.category == "comment" and id or ui.fit_head(feed_short[summary] or summary, math.max(1, room)) .. " " .. id
   end
   return ui.line(w, { { clock and clock .. "  " or "", "muted" },
-    { mark[1] .. " ", mark[2] }, { name .. "  ", "title" }, { action, mark[2] },
+    { mark[1] .. " ", mark[2] }, who, "  ", { action, mark[2] },
     { "  " .. (e.text or ""), "text" } })
 end
 
@@ -268,7 +260,7 @@ local function board_route(width)
   if notice and feed.hidden and width >= 60 then
     local room = math.floor(width * 0.4)
     local badge = segments(width - room - 2)
-    local message = notice.byline
+    local message = notice.byline .. " · " .. agent_span(notice.change)[1]
     if room >= ui.width(message) + 10 and notice.title ~= "" then message = message .. " · " .. notice.title end
     local list = { { text = ui.fit_head(message, room) } }
     if cells(badge) <= width - room then
@@ -319,12 +311,12 @@ local function layout_reader(self, _, height)
   self.body[1].hidden = height < 3 or (not remote and not route.origin)
 end
 
+-- The role of the agent a row names, the record that holds its contact fields,
+-- and whether those are the owner's.
 local function attribution(item)
-  if item.coordinator then return "Lead", actor(item.coordinator), item.coordinator.block_id, item.coordinator.pane_name end
-  if item.kind == "task" and item.owner_block and item.owner_block ~= "" then
-    return "Owner", owner_name(item), item.owner_block, item.owner_pane_name
-  end
-  return "Updated by", actor(item), item.block_id, item.pane_name
+  if item.coordinator then return "Lead", item.coordinator, false end
+  if item.kind == "task" and item.owner_block and item.owner_block ~= "" then return "Owner", item, true end
+  return "Updated by", item, false
 end
 
 local project_tasks -- Defined once the tree collection exists.
@@ -343,12 +335,20 @@ local function summary(item)
 end
 
 local function row_parts(item)
+  if item.kind == "comment" then return "›", "info", first_line(item.description) end
+  return icon(item), color(item), item.title
+end
+local function row_detail(item, style, width)
   if item.kind == "comment" then
-    return "›", "info", first_line(item.description), contact(item)
+    return { agent_span(item, false, { place = true, style = style, width = width }), contact_block(item) }
   end
-  local detail = summary(item)
-  if item.kind == "task" and item.owner_agent ~= "" then detail = detail .. "  ·  " .. owner(item) end
-  return icon(item), color(item), item.title, detail
+  local spans = { { summary(item), style } }
+  if item.kind == "task" and item.owner_agent ~= "" then
+    spans[2] = { "  ·  ", style }
+    spans[3] = agent_span(item, true, { place = true, style = style,
+      width = width and math.max(0, width - ui.measure(spans)) })
+  end
+  return spans
 end
 
 local function tree_active() return state and state.tab == "tree" end
@@ -467,15 +467,15 @@ local function task_activity(lines, item, phase, blocked, indent, width)
       age, limit = nil, width
     end
     if claimed then
-      local name = owner_name(item)
-      if not name or name == "" then name = item.owner_block end
+      local who = agent_span(item, true)
+      if who[1] == "" then who = { item.owner_block, "info" } end
       local label = phase and " · Owner " or "Claim held by "
-      if phase and ui.measure(work) + ui.width(label .. name) > limit then
+      if phase and ui.measure(work) + ui.width(label .. who[1]) > limit then
         finish()
         work, label = { indent }, "Owner "
       end
       work[#work + 1] = { label, "muted" }
-      work[#work + 1] = { name, "info" }
+      work[#work + 1] = who
       local badge, ink = machine(item.owner_block)
       if badge then
         if ui.measure(work) + ui.width(badge) + 2 > limit then
@@ -648,21 +648,24 @@ local function tree_row(item, width, flat)
     if blocked then lines[#lines + 1] = { indent, { blocked, "warning" } } end
   end
 
-  local role, agent, block, pane = attribution(item)
+  local role, record, held = attribution(item)
+  local _, pane, block = contact_fields(record, held)
   -- The local board already identifies this machine. Keep routine local
   -- edits in the record history, and leave the tree's bylines for live work and cross-host contacts.
   if not remote and role ~= "Lead" and not (block and block:find("@", 1, true)) then return lines end
   local badge, style = machine(block)
   if not badge and (not pane or pane == "") then return lines end
   badge = badge or ""
+  local who = agent_span(record, held)
   local line = lines[#lines]
   local used = ui.measure(line)
-  local name_width = math.max(12, ui.width(agent))
+  local name_width = math.max(12, ui.width(who[1]))
   local needed = 12 + name_width + 2 + ui.width(badge)
   if used + 3 + needed <= width then
     local start = math.max(used + 3, math.min(48, width - needed))
     line[#line + 1] = { string.rep(" ", start - used) .. role .. string.rep(" ", 12 - #role), "muted" }
-    line[#line + 1] = { agent .. string.rep(" ", name_width + 2 - ui.width(agent)), "info" }
+    line[#line + 1] = who
+    line[#line + 1] = string.rep(" ", name_width + 2 - ui.width(who[1]))
     line[#line + 1] = { badge, style }
   else
     -- A second line keeps the machine visible even when the title fills its row.
@@ -670,7 +673,7 @@ local function tree_row(item, width, flat)
     local room = width - inset - ui.width(badge) - 2
     local label = room >= #role + 8 and role .. "  " or ""
     lines[#lines + 1] = { { string.rep(" ", inset) .. label, "muted" },
-      { ui.fit_head(agent, math.max(0, room - #label)) .. "  ", "info" }, { badge, style } }
+      agent_span(record, held, { width = math.max(0, room - #label) }), "  ", { badge, style } }
   end
   return lines
 end
@@ -696,15 +699,17 @@ local records = ui.records{
   end,
   wheel_select = true, whole_records = true, center_empty = true,
   search_text = function(item)
-    local _, _, title, detail = row_parts(item)
-    local _, agent, block = attribution(item)
-    return table.concat({ title, detail, item.description or "", item.kind or "", item.id or "",
-      agent or "", block or "", item.agent or "", item.owner_agent or "", item.pane_name or "",
+    local _, _, title = row_parts(item)
+    local _, record, held = attribution(item)
+    local _, _, block = contact_fields(record, held)
+    return table.concat({ title, item.kind == "comment" and author_name(item) or summary(item),
+      item.description or "", item.kind or "", item.id or "",
+      actor_name(record, held), block or "", item.agent or "", item.owner_agent or "", item.pane_name or "",
       item.owner_pane_name or "", blocker_label(item) or "", item.decision_request or "", item.project_title or "" }, " ")
   end,
   format = function(item)
-    local glyph, style, title, detail = row_parts(item)
-    return { icon = glyph, icon_style = style, label = title, detail = detail }
+    local glyph, style, title = row_parts(item)
+    return { icon = glyph, icon_style = style, label = title, detail = row_detail(item, "muted") }
   end,
   render = function(item, width, _, _, flat)
     if state.tab == "decisions" then
@@ -727,8 +732,10 @@ local records = ui.records{
         end
       end
       local count = #questions > 1 and #questions .. " questions  ·  " or ""
-      rows[#rows + 1] = { { "  " .. (item.project_title or "Project #" .. item.project) .. "  ·  " .. count, "muted" },
-        { glyph("agent") .. " " .. (item.coordinator and actor(item.coordinator, true) or "No lead"), "info" } }
+      local place = "  " .. (item.project_title or "Project #" .. item.project) .. "  ·  " .. count
+      rows[#rows + 1] = { { place, "muted" },
+        item.coordinator and agent_span(item.coordinator, false, { width = math.max(0, width - ui.width(place)) })
+          or { glyph("agent") .. " No lead", "info" } }
       return rows
     end
     if tree_active() and item.kind ~= "comment" then
@@ -740,12 +747,13 @@ local records = ui.records{
       end
       return rows
     end
-    local glyph, style, title, detail = row_parts(item)
+    local glyph, style, title = row_parts(item)
     local first = { { glyph .. "  ", style }, { title, "title" } }
-    local second = { { "   " .. detail, tone(item) } }
+    local second = row_detail(item, tone(item), width - 3)
+    table.insert(second, 1, "   ")
     if item.total and item.total > 0 and width >= 28 then
       local steps = math.min(12, math.floor(width / 4))
-      second = progress_row(item, steps, detail, "   ")
+      second = progress_row(item, steps, summary(item))
     end
     local rows = { first, second }
     if item.kind == "task" then
@@ -830,18 +838,16 @@ local history = ui.table{
     { title = "Change", value = event_change, min = 8, fit = 32, weight = 1, format = history_change },
     { title = "When", key = "at", min = 8, fit = 23, weight = 1,
       format = function(at, _, width) return event_time(at, { width = width }) end },
-    { title = "Agent", value = function(e) return actor(e, true) end, min = 11, min_columns = 60, fit = 32, weight = 1, style = "info",
-      format = function(_, e, width)
-        local name = actor(e)
-        if ui.width(name) > width then return (name:gsub("^(%S+ )agent%-(.)", "%1%2")) end
-        return name
-      end },
+    { title = "Agent", value = function(e) return actor_name(e) end, min = 11, min_columns = 60, fit = 32,
+      weight = 1, style = "info",
+      format = function(_, e, width) return { agent_span(e, false, { width = width }) } end },
     { title = "Host", value = function(e) return machine(e.block_id) or "" end,
       min = 7, min_columns = 64, fit = 26, align = "right",
       style = function(e) local _, style = machine(e.block_id) return style or "muted" end },
   },
   search_text = function(event)
-    return table.concat({ event_item(event), event_change(event), event.at, actor(event, true), event.agent or "", event.pane_name or "", event.block_id or "", event.id }, " ")
+    return table.concat({ event_item(event), event_change(event), event.at, actor_name(event), event.agent or "",
+      event.pane_name or "", event.block_id or "", event.id }, " ")
   end,
 }
 
@@ -875,8 +881,8 @@ local artifacts = ui.table{
     { title = "Artifact", key = "title", min = 10, weight = 2 },
     { title = "Kind", key = "kind", min = 7, style = "accent" },
     { title = "Location", key = "location", min = 12, weight = 3, tail = true },
-    { title = "Added by", value = function(e) return author(e, true) end, min = 8,
-      format = function(_, e) return author(e) end },
+    { title = "Added by", value = author_name, min = 8,
+      format = function(_, e, width) return { agent_span(e, false, { place = true, width = width }) } end },
   },
 }
 -- The pop-out reads the same contributions as the project strip, with
@@ -887,11 +893,12 @@ end
 local activity = ui.records{
   wheel_select = true, center_empty = true, empty = "No project activity",
   search_text = function(e)
-    return table.concat({ author(e, true), e.agent or "", e.pane_name or "", e.summary, e.subject_id, activity_text(e), e.at }, " ")
+    return table.concat({ author_name(e), e.agent or "", e.pane_name or "", e.summary, e.subject_id,
+      activity_text(e), e.at }, " ")
   end,
   render = function(e, width)
     local mark = feed_styles[e.category] or { "◇", "accent" }
-    local rows = { { { mark[1] .. " ", mark[2] }, { author(e), "title" },
+    local rows = { { { mark[1] .. " ", mark[2] }, agent_span(e, false, { place = true, style = "title" }),
       { "  " .. e.summary .. " #" .. e.subject_id, mark[2] }, { "  " .. event_time(e.at), "muted" } } }
     for _, line in ipairs(ui.wrap_words(activity_text(e), math.max(1, width - 2))) do
       rows[#rows + 1] = { { "  " .. line, "text" } }
@@ -1054,6 +1061,12 @@ if rex.args.decision_id then
     if args.op == "get" then return store.read(view, argv, opts, received, true) end
     return view:read_async(argv, opts, received, true)
   end
+  local function recipient(item, width)
+    local label = item.destination == "lead queue" and "≡ Queue for " or "→ Assign to "
+    -- A narrow pane keeps the arrow and the name.
+    if width < ui.width(label) + 10 then label = label:match("^%S+ ") end
+    return { { label, "info" }, agent_span(item.coordinator, false, { width = math.max(0, width - ui.width(label)) }) }
+  end
   local function summary(item, header, destination, width)
     local project = item.project_title or ("Project #" .. item.project)
     local lane = item.lane_title or lane_name(item)
@@ -1062,9 +1075,9 @@ if rex.args.decision_id then
     header.left = { { "#" .. item.id .. "  ", tone(item) }, { item.title, "title" },
       { "  ·  " .. icons.project .. " " .. project, "muted" }, { "  ›  " .. icons.lane .. " " .. lane, "info" } }
     header.right = width >= ui.measure(status) + 18 and status or { { icon(item), tone(item) } }
-    local lead = item.coordinator and actor(item.coordinator, true)
-    destination.left = not lead and { { glyph("agent") .. " No lead", "muted" }, { "  ↩ Return to queue", "info" } }
-      or { { (item.destination == "lead queue" and "≡ Queue for " or "→ Assign to ") .. lead, "info" } }
+    destination.left = not item.coordinator
+      and { { glyph("agent") .. " No lead", "muted" }, { "  ↩ Return to queue", "info" } }
+      or recipient(item, width)
     local budget = returns(item)
     if budget and width < ui.measure(destination.left) + #budget + 4 then budget = budget:match("%d+/%d+$") end
     destination.right = budget and width >= ui.measure(destination.left) + #budget + 3
@@ -1139,7 +1152,7 @@ local function fetch(view, request, foreground, apply)
     if data and data.route then route = data.route end
     local change = data and data.activity
     if change then
-      notice = { byline = change.summary .. " #" .. change.subject_id .. " · " .. actor(change),
+      notice = { byline = change.summary .. " #" .. change.subject_id, change = change,
         title = change.subject_title or "" }
       notice_until = os.time() + 10
     elseif data and request.since and data.revision ~= request.since then
@@ -1185,7 +1198,7 @@ local function event_document(event, pane)
   if comment then subject = subject .. " " .. event.action .. (parent and " on " .. parent or "")
   else subject = subject .. "  ·  " .. (actions[event.action] or title_case(event_action(event))) end
   local stamp = event_time(event.at, { precise = true })
-  local byline = { ui.identity_span(author(event)), { "  ·  " .. stamp, "muted" } }
+  local byline = { agent_span(event, false, { place = true }), { "  ·  " .. stamp, "muted" } }
   if parent and not comment then byline[#byline + 1] = { "  ·  " .. parent, "muted" } end
   local sections = {}
   local body = changes.description
@@ -1300,7 +1313,8 @@ local function open_entry(_, item)
     if not location then
       document = { byline = artifact and "Artifact no longer attached" or "File scope no longer declared" }
     elseif artifact then
-      document = { title = entry.title, byline = { { entry.kind, "accent" }, { "  ·  " .. author(entry), "info" } },
+      document = { title = entry.title, byline = { { entry.kind, "accent" }, { "  ·  ", "info" },
+        agent_span(entry, false, { place = true }) },
         fields = { { icon = "↗", label = "Location", value = entry.location }, pane_field(entry) },
         sections = { { title = "Description", paragraphs = entry.description ~= "" and { entry.description } or nil } } }
     else
@@ -1392,19 +1406,20 @@ local function metadata(item, now)
     if item.user_hold then rows[#rows + 1] = styled("Blocked by user", "warning") end
     if item.effective_status ~= item.status then rows[#rows + 1] = "Workflow · " .. item.status end
   end
-  local function byline(label, agent, block, name)
-    rows[#rows + 1] = { { label .. " ", "muted" }, ui.identity_span(person(agent, block)) }
+  local function byline(label, record, held)
+    local _, name, block = contact_fields(record, held)
+    rows[#rows + 1] = { { label .. " ", "muted" }, agent_span(record, held, { place = true }) }
     if not named_pane(name) then rows[#rows + 1] = styled(block, "muted") end
   end
   rows[#rows + 1] = ""
   if item.coordinator then
-    byline("Coordinator", actor(item.coordinator), item.coordinator.block_id, item.coordinator.pane_name)
+    byline("Coordinator", item.coordinator)
   end
-  if item.owner_block ~= "" and item.owner_block == item.block_id and owner_name(item, true) == actor(item, true) then
-    byline("Claimed and last updated by", actor(item), item.block_id, item.pane_name)
+  if item.owner_block ~= "" and item.owner_block == item.block_id and actor_name(item, true) == actor_name(item) then
+    byline("Claimed and last updated by", item)
   else
-    if item.owner_block ~= "" then byline("Claimed by", owner_name(item), item.owner_block, item.owner_pane_name) end
-    byline("Last updated by", actor(item), item.block_id, item.pane_name)
+    if item.owner_block ~= "" then byline("Claimed by", item, true) end
+    byline("Last updated by", item)
   end
   return { title = group and "Progress" or "Status", paragraphs = rows }
 end
@@ -1418,7 +1433,7 @@ local function recent_activity(item, now)
     -- them readable without guessing which history row they came from.
     local paragraphs = {}
     for _, comment in ipairs(item.recent_comments or {}) do
-      paragraphs[#paragraphs + 1] = { ui.identity_span(author(comment)), { "  Commented", "info" },
+      paragraphs[#paragraphs + 1] = { agent_span(comment, false, { place = true }), { "  Commented", "info" },
         { "\n" .. comment.body .. (comment.truncated and "…" or ""), "text" } }
     end
     paragraphs[#paragraphs + 1] = styled("Open History for all events. Update Rex on the board host for the timeline.", "muted")
@@ -1433,7 +1448,7 @@ local function recent_activity(item, now)
       action = event.action == "updated" and "Edited comment" or "Commented"
     elseif event.category == "claim" then symbol = status_icons["in progress"] end
     -- Keep the separator and age together when the byline wraps.
-    local line = { ui.identity_span(author(event)), { "  " .. action, style },
+    local line = { agent_span(event, false, { place = true }), { "  " .. action, style },
       { "  ·  " .. event_time(event.at, { now = now }), "muted", keep_together = true } }
     if event.subject_id ~= item.id then
       line[#line + 1] = { "\n#" .. event.subject_id .. " " .. event.subject_title, "title" }
@@ -1501,7 +1516,9 @@ local function relations(item, compact)
     local title = (row.kind == "project" and "Project " or "") .. "#" .. row.id .. " " .. ui.text(row.title)
     local value = { { title, "text" } }
     if row.relation == "conflict" then
-      value[#value + 1] = { "\n" .. owner(row, true) .. "  ·  " .. row.repo .. ":" .. row.path, "muted" }
+      value[#value + 1] = "\n"
+      value[#value + 1] = agent_span(row, true, { place = true, style = "muted" })
+      value[#value + 1] = { "  ·  " .. row.repo .. ":" .. row.path, "muted" }
     end
     entries[#entries + 1] = {
       id = table.concat({ row.relation, row.id, row.repo or "", row.path or "" }, "\0"),
@@ -1528,7 +1545,7 @@ local function describe(item, keep_position, compact)
     local parent = parent_label(item)
     local latest = (item.recent_history or {})[1]
     local byline = { { latest and latest.action == "created" and "Posted by " or "Last updated by ", "muted" },
-      ui.identity_span(author(item)) }
+      agent_span(item, false, { place = true }) }
     if latest and latest.at then
       byline[#byline + 1] = { "  ·  " .. event_time(latest.at, { now = details.as_of }), "muted" }
     end
@@ -1645,7 +1662,9 @@ activity.on_open = history.on_open
 ready.on_open, project_rows.on_open = records.on_open, records.on_open
 
 local function source_label(item)
-  if list == activity then return author(item, true) .. "  " .. item.summary .. " #" .. item.subject_id .. "  " .. activity_text(item) end
+  if list == activity then
+    return author_name(item) .. "  " .. item.summary .. " #" .. item.subject_id .. "  " .. activity_text(item)
+  end
   if list == history then return event_item(item) .. "  " .. event_change(item) end
   if list == scopes then return item.repo .. "  " .. item.path end
   if list == artifacts then return item.title .. "  " .. item.location end

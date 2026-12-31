@@ -861,7 +861,27 @@ duration such as `<1m`, `12m`, `1h 05m` or `2d 4h`. It takes the same values. A
 time ahead of the clock reads `<1m`, and unrecognized input returns nil. The third
 value is the age in seconds, for comparing it with a limit.
 
-### Agent and shell names
+### Agents
+
+Show an agent with `ui.agent`, which returns one span, `<harness icon> name`, for any row, cell or document. Never put the icon and the name together by hand.
+
+```lua
+render = function(item, width)
+  return { { { "Owner ", "muted" }, ui.agent({ name = item.agent, program = item.program, block = item.block_id,
+    here = this_computer }, { style = "title", width = width - 6 }) } }
+end
+```
+
+- The name shows in the first frame. A stored `program` is final and runs nothing. Without one, the component asks the agent's Rex pane after the frame, once for all rows that show it, and the icon joins the name when the answer arrives.
+- An unknown harness, a closed pane or a failed lookup leaves the bare name. A failed or empty answer is asked for again after a few seconds, then ever less often, up to every five minutes. A name or a pane label never tells the harness.
+- `block` can name its computer, as in `block:…@studio`. `here` is what the data calls this computer. The name can be the computer's label in Rex or its name in Mesh. Pass `host = false` when an ID without a computer could belong to another one, so that no local pane answers for it.
+- `width` shortens the name and drops the `suffix`, then the icon, before the name is lost. `icons = false` takes the Unicode set.
+- Sort, search and copy use the name in your data. The span's icon is left out of copied text.
+- `ui.agent_harness(identity)` returns only the harness, and `ui.agent_pane(identity)` the label and title of the pane, both nil until known.
+
+A document is built once and drawn often, so `ui.rich_text` asks its *live* parts again on every draw. A span or a field with `live = function() return part end` is replaced in place when its text changes, except during a text selection. `ui.agent` returns such a span. Give your own field a `live` function when its value comes from `ui.query`.
+
+### Program and shell names
 
 Use `ui.identity(name, program, icons)` for a one-cell program icon followed
 by one space and the visible name. Read `ui.pane_program(rex, block)` when
@@ -871,7 +891,7 @@ separate icon slot, use `ui.identity_glyph(program, icons)`. In a mixed
 process list, `ui.process_name(name, icons)` decorates known agent and shell
 names and leaves other executables unchanged. Keep original
 names in the data, sort, search and clipboard callbacks. Wrap a rendered
-byline in `ui.identity_span` when adding it to a rich text reader. Its
+name in `ui.identity_span` when adding it to a rich text reader. Its
 `plain_text()` and selected text omit the display prefix.
 
 ### Lists and tables

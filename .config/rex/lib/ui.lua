@@ -5,7 +5,7 @@ local ui = { remote = not not launch_bundle }
 local modules = {
   "theme", "motion", "effects", "refresh", "query", "controls", "preferences",
   "collection", "navigation", "editor", "search", "document", "files", "help",
-  "selection", "notify", "panes", "split", "app", "charts", "host", "forms",
+  "selection", "agent", "notify", "panes", "split", "app", "charts", "host", "forms",
   "operation", "folders",
 }
 local esc = "\27"

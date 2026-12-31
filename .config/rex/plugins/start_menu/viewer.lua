@@ -43,6 +43,8 @@ local function agent_icon(name)
   return ui.glyph(ui.icons[name] and name or "agent")
 end
 local function agent_style(name) return agent_styles[name] or "info" end
+-- What starts here is the harness itself, with the icon the menu's settings give it.
+local function agent_span(name) return { agent_icon(name) .. " " .. name, agent_style(name) } end
 
 local function agent_tabs()
   local result, used = {}, {}
@@ -237,7 +239,7 @@ local card = ui.card{
     if not row then return end
     local agent = row.session and row.session.agent or agent_for(row)
     if row.command and row.command.run ~= "" then return end
-    return { { row.session and "Resumes with " or "Opens with ", "muted" }, { agent, agent_style(agent) } }
+    return { { row.session and "Resumes with " or "Opens with ", "muted" }, agent_span(agent) }
   end,
   body = ui.widget({ draw = function(_, width, height)
     local row, lines = list:current(), {}

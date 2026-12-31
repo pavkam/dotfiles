@@ -3505,10 +3505,21 @@ do
     e.kind, e.action, e.pane_name = "project", "state", ""
     e.changes = { completed = { before = 8, after = 9 }, effective_status = { before = "open", after = "done" },
       satisfied = { before = 0, after = 1 } }
-    pane.host.session.list_blocks = function() return { blocks = { { block_id = "block:writer", label = "Build queue" } } } end
+    local run, decode, looked_up = pane.host.exec, pane.host.json.decode, 0
+    pane.host.json.decode = function(value) return type(value) == "table" and value.block and value or decode(value) end
+    pane.host.exec = function(argv, opts)
+      if argv[1] ~= "rex" then return run(argv, opts) end
+      looked_up = looked_up + 1
+      if argv[#argv] == "--json" then return { ok = true, stdout = { block = { label = "Build queue" } } } end
+      return { ok = false, stderr = "no open block has ID" }
+    end
     e.route = { origin = "worker" }
     e.block_id = "block:writer@worker"
     key(pane, "refresh")
+    has(pane.focus.value, "Rex block  block:writer@worker")
+    screen(pane)
+    check(looked_up == 0, "Drawing runs no command")
+    for _ = 1, 3 do pane:poll_work(os.clock() + 1) screen(pane) end
     has(pane.focus.value, "Current pane  Build queue")
     local frame = screen(pane, 58, 15)
     for _, pair in ipairs({ "8    → 9", "open → done", "0    → 1" }) do has(frame, pair) end
@@ -4242,7 +4253,7 @@ do
   project.watching = false
   show_tab("tree")
   project.coordinator = { agent = "Lead", block_id = "block:lead" }
-  has(show_tab("details"), "Coordinator " .. ui.identity("Lead", "agent"))
+  has(show_tab("details"), "Coordinator Lead")
   has(screen(board), "block:lead")
   has(key(board, "delete"), "Permanently delete project #1")
   key(board, "open")
@@ -5129,7 +5140,7 @@ do
     local activity = { summary = "Claimed task", subject_id = 12, subject_title = "Ship",
       agent = "Builder", pane_name = "Alpha" }
     local changed = reply(local_view, { revision = 2, items = {}, activity = activity })
-    has(changed, "Claimed task #12 · " .. ui.identity("Alpha · Builder", "agent"))
+    has(changed, "Claimed task #12 · Alpha · Builder")
     has(changed, "No history")
     local_view:on_tick(os.time() + 2)
     local emptied = reply(local_view, { revision = 3, items = {} })

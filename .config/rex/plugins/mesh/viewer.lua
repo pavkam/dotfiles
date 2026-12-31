@@ -129,7 +129,7 @@ local nodes, channels = tree(), tree()
 local function messages()
   return ui.records{
     items = {}, empty = "Loading…", wheel_select = true, whole_records = true,
-    render = function(post, w) return model.post_rows(post, data.host, w) end,
+    render = function(post, w) return model.post_rows(post, data, w) end,
     search_text = function(post)
       local words = { post.from, post.channel or "", post.message }
       for _, to in ipairs(post.to) do words[#words + 1] = to.address end

@@ -107,9 +107,11 @@ describe("Mesh model", function()
   end)
 
   it("fits a message into its rows at every width", function()
-    for _, row in ipairs(fixture().posts) do
+    local data = fixture()
+    data.host = "laptop"
+    for _, row in ipairs(data.posts) do
       for width = 30, 120 do
-        for _, line in ipairs(model.post_rows(row, "laptop", width)) do assert.is_true(ui.measure(line) <= width) end
+        for _, line in ipairs(model.post_rows(row, data, width)) do assert.is_true(ui.measure(line) <= width) end
       end
     end
   end)
@@ -127,12 +129,16 @@ describe("Mesh model", function()
     assert.equal(builder, roots[1].children[3].target)
     local builds = roots[1].children[3]
     assert.same({ "agent-builder", "laptop" }, { builds.label, builds.host })
+    -- The harness is unknown here, so the row starts with the bare name. The role is in words.
+    local row = model.leaf(builds, fixture(), 90, 94)[1]
+    assert.equal("agent-builder", row[1][1])
+    assert.equal("laptop", row[3][1])
+    assert.equal("dev", row[#row][1])
     local icons = {}
     for i, role in ipairs({ "lead", "Test lead", "UX reviewer", "QA", "ux", "developer", "linux admin", "" }) do
-      builds.agent.role = role
-      local row = model.leaf(builds, fixture(), 90, 94)[1]
-      assert.equal("laptop", row[4][1])
-      icons[i] = icon_kind(row[1][1])
+      local data = fixture()
+      data.nodes[2].agents[1].role = role
+      icons[i] = icon_kind(model.document(data, "agent", builder).fields[2].icon)
     end
     assert.same({ "role_lead", "role_lead", "role_review", "role_test", "role_design", "role_build", "agent", "agent" }, icons)
     assert.are_not.equal(roots[1].children[1].id, roots[2].children[1].id)
