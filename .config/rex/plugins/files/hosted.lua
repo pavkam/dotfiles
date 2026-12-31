@@ -26,10 +26,12 @@ local function workflow_title(text, id)
 end
 
 -- target: where the Files backend runs (dot.backend), this machine by default.
-function M.new(ui, rex, target)
+-- place: the SSH destination of the repository, nil on this machine.
+-- owner_of(): the page that shows the project. Its queries and reads end with it.
+function M.new(ui, rex, target, place, owner_of)
   target = type(target) == "table" and target or { exec = rex.exec }
   local backend = require("dot.backend")
-  local host = ui.effects(rex)
+  local host = {}
   local branch_glyph = ui.glyph("branch", "unicode")
   status_names.merged = branch_glyph .. " Merged" -- registry glyph; ⑂ lacks font coverage
 
@@ -57,16 +59,88 @@ function M.new(ui, rex, target)
     return project
   end
 
-  function host:fetch(mode, apply, ...)
-    -- Repeated reads of the same item coalesce.
-    local key = mode .. "/" .. tostring((...) or "")
-    if not self.project or (self.readers and self.readers[key]) then return end
-    local read = request(24, mode, assert(rex.json.encode(self.project)), ...)
-    self:effect(key, function(exec) apply(decode(read(exec))) end)
+  -- After these only the user asks again. Each try counts against their account.
+  local function limited(err) return err:find("^Rate limited") ~= nil end
+  local function refused(err) return limited(err) or err:find("authentication", 1, true) ~= nil end
+
+  -- One failed section keeps the rows of its last good answer beside the reason.
+  local function keep_sections(data, old)
+    local failed, total, reason = 0, 0, nil
+    for name, section in pairs(data) do
+      if type(section) == "table" and section.items then
+        total = total + 1
+        local err, known = section.error, old and old[name]
+        if err then
+          failed = failed + 1
+          if limited(err) or refused(err) and not reason then reason = err end
+          if #section.items == 0 and known and known.items and #known.items > 0 then
+            data[name] = { items = known.items, next_cursor = known.next_cursor, error = err }
+          end
+        end
+      end
+    end
+    -- Without access to one section the others are still worth asking for.
+    if reason and (limited(reason) or failed == total) then host.refused = reason end
+    return data
   end
 
-  function host:poll() return self:poll_named() end
-  function host:cancel() self:cancel_effects() end
+  -- An answer of the provider as a query. Its readers share the rows, so a view
+  -- that adds to them takes its own copy.
+  local function provider_query(mode, ...)
+    local project, args = host.project, {...}
+    local key = { "files", "hosted", place or false, project.provider, project.host, project.path,
+      project.remote or false, mode }
+    for _, value in ipairs(args) do key[#key + 1] = tostring(value) end
+    local read = request(24, mode, assert(rex.json.encode(project)), ...)
+    return { key = key, stale = 60, retry = 0, fetch = function(exec, context)
+      if host.refused then return nil, host.refused end
+      local data = decode(read(exec))
+      if not data.error then return keep_sections(data, context.data) end
+      if refused(data.error) then host.refused = data.error end
+      return nil, data.error
+    end }
+  end
+
+  local function own(value)
+    if type(value) ~= "table" then return value end
+    local out = {}
+    for key, item in pairs(value) do out[key] = own(item) end
+    return out
+  end
+
+  -- take(data, error) gets a copy of its own. After a failure data is the last
+  -- good answer, or nil when there was none.
+  local function observe(owner, name, mode, take, ...)
+    owner:observe(name, provider_query(mode, ...), function(data, result) take(data and own(data), result.error) end)
+  end
+
+  -- A read that the user asked for, such as a further page. Repeats join it.
+  local function once(owner, mode, apply, ...)
+    local name = "provider:" .. mode .. "/" .. tostring((...) or "")
+    if owner.readers and owner.readers[name] then return end
+    local read = request(24, mode, assert(rex.json.encode(host.project)), ...)
+    owner:effect(name, function(exec) apply(decode(read(exec))) end)
+  end
+
+  -- Ctrl+R asks again, whatever the last answer was.
+  function host:retry() self.refused = nil end
+
+  -- True until the first answer.
+  function host.loading(_, name)
+    local owner = owner_of and owner_of()
+    local result = owner and ui.observed(owner, name or "files.activity")
+    return result ~= nil and result.status == "loading"
+  end
+
+  function host.cancel()
+    local owner = owner_of and owner_of()
+    if not owner then return end
+    owner:unobserve("files.activity")
+    owner:unobserve("files.related")
+    for name in pairs(owner.readers or {}) do
+      if type(name) == "string" and name:find("^provider:") then owner:cancel_named(name) end
+    end
+  end
 
   function host:set_activity(data)
     self.data = data
@@ -90,11 +164,18 @@ function M.new(ui, rex, target)
     end
   end
 
-  function host:activity(force, view)
-    if self.data and not force then return end
-    self:fetch("activity", function(data)
-      self:set_activity(data)
-      if view then view:update() end
+  -- view: the list on screen. Without one the rows only mark commits, so one
+  -- answer is enough and Ctrl+R in another tab leaves the provider alone.
+  function host:activity(view)
+    self.view = view or self.view
+    if not self.project then return end
+    local def = provider_query("activity")
+    def.enabled = view ~= nil or not self.data
+    owner_of():observe("files.activity", def, function(data, result)
+      self.failed = result.error
+      if data then self:set_activity(own(data)) end
+      if self.view then self.view:update() end
+      if data and not view then self:activity() end
     end)
   end
 
@@ -127,14 +208,16 @@ function M.new(ui, rex, target)
     return refs, seen
   end
 
-  function host:commit(sha, seed, apply, refs)
-    self:fetch("commit", function(data)
+  function host.commit(_, sha, seed, apply, refs, owner)
+    observe(owner or owner_of(), "files.related", "commit", function(data, err)
+      data = data or { error = err }
       local result, errors = {}, {}
       local kinds = { reviews = "review", issues = "issue", runs = "run" }
       for _, part in ipairs({ "reviews", "issues", "runs" }) do
         local group = data[part]
-        if not group or group.error then
-          errors[#errors + 1] = part .. ": " .. ((group and group.error) or data.error or "Unavailable")
+        local failed = not group and (data.error or "Unavailable") or group and group.error or err
+        if failed then errors[#errors + 1] = part .. ": " .. failed end
+        if not group or group.error and #group.items == 0 then
           for _, row in ipairs(seed) do
             if row.kind == kinds[part] then result[#result + 1] = row end
           end
@@ -306,24 +389,25 @@ function M.new(ui, rex, target)
     end
     local function load_more(view, node, visited)
       local section = host.data[node.parent_id]
-      if not section or not section.next_cursor or (host.readers and host.readers["activity/"]) then return end
+      if not section or not section.next_cursor then return end
       visited = visited or {}
       visited[section.next_cursor] = true
-      host:fetch("page", function(page)
+      once(owner_of(), "page", function(more)
+        -- A refresh starts again from the first page.
         if host.data[node.parent_id] ~= section then return end
-        section.page_error = page.error
+        section.page_error = more.error
         local first
-        if not page.error then
+        if not more.error then
           local seen = {}
           for _, row in ipairs(section.items) do seen[row.id] = true end
-          for _, row in ipairs(page.items) do
+          for _, row in ipairs(more.items) do
             if not seen[row.id] then
               section.items[#section.items + 1] = row
               seen[row.id] = true
               if node.parent_id ~= "reviews" or show[row.state] ~= false then first = first or row.id end
             end
           end
-          section.next_cursor = page.next_cursor
+          section.next_cursor = more.next_cursor
           if visited[section.next_cursor] then section.next_cursor = nil end
           if node.parent_id ~= "issues" then host:set_activity(host.data) end
         end
@@ -331,7 +415,7 @@ function M.new(ui, rex, target)
         view:update()
         if selected and selected.id == node.id then
           if first then view:select_id(first)
-          elseif node.parent_id == "reviews" and section.next_cursor and not page.error then
+          elseif node.parent_id == "reviews" and section.next_cursor and not more.error then
             load_more(view, node, visited)
           elseif not section.next_cursor then
             local rows = node.parent_id == "reviews" and visible_rows(section.items) or section.items
@@ -350,7 +434,8 @@ function M.new(ui, rex, target)
       end,
       render_branch = function(node)
         return { { node.icon .. " ", node.color }, { node.label, "title" },
-          { "  " .. (node.error and "Unavailable" or node.count), node.error and "warning" or "muted" } }
+          { "  " .. (node.error and (node.known and node.count .. " · Not up to date" or "Unavailable") or node.count),
+            node.error and "warning" or "muted" } }
       end,
       render = function(node)
         if node.more then return ui.load_more_row(nil, node.error) end
@@ -396,19 +481,21 @@ function M.new(ui, rex, target)
     end
     function view:update()
       local data, roots = host.data, {}
-      self.empty = data and data.error or ""
-      if data and not data.error then
+      self.empty = not data and host.failed or ""
+      if data then
         for _, spec in ipairs(specs) do
           local section = data[spec[1]]
           local rows = spec[1] == "reviews" and visible_rows(section.items) or section.items
-          local group = { id = spec[1], kind = "group", label = spec[2], icon = spec[3], color = spec[4],
+          local known = #section.items > 0
+          local group = { id = spec[1], kind = "group", known = known, label = spec[2], icon = spec[3], color = spec[4],
             collapsed = spec[1] ~= "reviews" or #rows > 5, children = {}, count = #rows, error = section.error,
             url = "https://" .. host.project.host .. "/" .. host.project.path .. spec[5] }
           if #rows < #section.items then group.count = #rows .. " of " .. #section.items end
+          if known and group.error then group.children[1] = notice_node(group.id, "⚠ " .. group.error, group.error) end
           for _, row in ipairs(rows) do
             group.children[#group.children + 1] = row
           end
-          if #rows == 0 then
+          if #rows == 0 and not (known and group.error) then
             local empty = #section.items > 0 and "No loaded reviews match these states" or "No " .. group.label:lower()
             group.children[1] = notice_node(group.id, group.error or empty, group.error)
           end
@@ -422,7 +509,9 @@ function M.new(ui, rex, target)
       self:set_roots(roots)
     end
     function view:refresh(force)
-      if force or not host.data then host:activity(force, self) else self:update() end
+      if force then host:retry() end
+      host:activity(self)
+      self:update()
     end
     view:update()
     return view
@@ -438,6 +527,11 @@ function M.new(ui, rex, target)
         step and assert(rex.json.encode(step)))
       page:read_async(log, nil, function(result)
         local data = decode(result)
+        if not data.text and page.shown_log then
+          notice.hidden, notice.left = false, { { "⚠ Not up to date · " .. (data.error or "No output"), "warning" } }
+          return true
+        end
+        page.shown_log = data.text ~= nil
         local notes = {}
         if data.approximate then notes[#notes + 1] = "Approximate step times" end
         if data.truncated then notes[#notes + 1] = "Earlier output omitted" end
@@ -549,12 +643,13 @@ function M.new(ui, rex, target)
         local sha = data[key .. "_sha"]
         rows[#rows + 1] = { id = "more:" .. key .. ":" .. group.next_cursor, label = "Load more", label_style = "accent",
           value = "", action = "Load more", on_open = function()
-            if host.readers then return end
-            host:fetch("pull_page", function(page)
-              group.error = page.error
-              if not page.error then
-                for _, row in ipairs(page.items) do group.items[#group.items + 1] = row end
-                group.next_cursor = page.next_cursor
+            once(owner, "pull_page", function(more)
+              -- A refresh meanwhile starts again from the first page.
+              if data[key] ~= group or update() ~= data then return end
+              group.error = more.error
+              if not more.error then
+                for _, row in ipairs(more.items) do group.items[#group.items + 1] = row end
+                group.next_cursor = more.next_cursor
               end
               update(data)
             end, sha or item.number, sha and "runs" or key, group.next_cursor)
@@ -664,7 +759,15 @@ function M.new(ui, rex, target)
         fields = fields, sections = sections,
       }, true)
     end
-    display = function(data)
+    -- err: why the last read failed. data is then what was known before.
+    display = function(data, err)
+      if not data and not err then return snapshot end
+      if not data and (snapshot or view.items and #view.items > 0) then
+        message = err
+        return
+      end
+      local stale = data and err
+      data = data or { error = err }
       if is_run then
         if data.run and not data.run.error then item = data.run end
         message = data.run and data.run.error
@@ -676,29 +779,42 @@ function M.new(ui, rex, target)
           or "No " .. item.title:lower())
         view:set_items(data.items or {})
       else
-        message = data.error
+        message = stale or data.error
         if data.error then return end
         snapshot = data
         -- Finish a copy against the visible document before applying new bytes.
         if view:selection() or app.grab then next_date = 0 else document(data) end
       end
+      if stale then message = stale end
     end
-    local function refresh()
-      if self.readers then return end
+    local function read()
       if item.section == "related" then
-        if item.commit_refs then return self:commit(item.sha, item.items, display, item.commit_refs) end
-        return self:fetch("activity", function(data)
+        if item.commit_refs then
+          return self:commit(item.sha, item.items, display, item.commit_refs, app)
+        end
+        return observe(app, "files.detail", "activity", function(data, err)
+          if not data then return display(nil, err) end
           self:set_activity(data)
-          display({ items = self:related(item.sha, item.branch, item.subject), error = data.error })
+          display({ items = self:related(item.sha, item.branch, item.subject) }, err)
         end)
       end
       if group and item.section == "reviews" then
-        return self:fetch("activity", function(data)
+        return observe(app, "files.detail", "activity", function(data, err)
+          if not data then return display(nil, err) end
           self:set_activity(data)
-          display(data.reviews or data)
+          display(data.reviews, err or data.reviews.error)
         end)
       end
-      self:fetch(group and item.section or item.kind, display, item.number)
+      observe(app, "files.detail", group and item.section or item.kind, display, item.number)
+    end
+    local function refresh(_, reason)
+      if reason ~= "manual" then return read() end
+      self:retry()
+      -- Rows that came with the pane were not observed yet. Ask for them even
+      -- when another view has a fresh answer.
+      local first = not app.observers
+      read()
+      if first then ui.refetch(app) end
     end
     if item.section == "related" then
       view.source_search = {
@@ -754,13 +870,11 @@ function M.new(ui, rex, target)
     end
     if list then shortcuts[#shortcuts + 1] = { "Esc", "Close this pane" } else ui.reader_shortcuts(shortcuts) end
     app = ui.app{
-      compact_max = 50, navigation_hints = false,
+      host = rex, compact_max = 50, navigation_hints = false,
       body = body,
       focus = view, search = list and view or nil, counter = function(app) return view:counter(app.width) end,
       on_details = group and function(_, row) open(row) end or nil,
-      busy = function() return self.readers end,
       on_tick = function(_, now)
-        if self:poll() then return true end
         if next_date and now >= next_date and not view:selection() and not app.grab then document(snapshot, now) return true end
       end, on_refresh = refresh,
       actions = function()
@@ -800,9 +914,10 @@ function M.new(ui, rex, target)
         end
       end,
     }
-    if group then display(item)
+    -- Related activity comes with the rows that are known already.
+    if group and item.items then display(item)
     else
-      if not is_run then display({}) end
+      if not list then display({}) end
       refresh()
     end
     return app:run{ id = "hosted-details", app = "rex-files" }

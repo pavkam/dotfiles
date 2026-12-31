@@ -908,9 +908,16 @@ do
   local jobs_pane
   activities.runs.items[1] = { kind = "run", id = "run:8", number = 8, sequence = 8, title = "Build",
     workflow = "Build", state = "success", sha = string.rep("a", 40), branch = "main" }
+  -- As from JSON, each answer is a table of its own.
+  local function decoded(value)
+    if type(value) ~= "table" then return value end
+    local out = {}
+    for name, item in pairs(value) do out[name] = decoded(item) end
+    return out
+  end
   local hosted_host = {
     session = { new_split = function(spec) jobs_pane = spec return "child" end },
-    json = { encode = function() return "{}" end, decode = function(v) return v end },
+    json = { encode = function() return "{}" end, decode = decoded },
     block = { call = function(...)
       count("list_dir")
       return host.block.call(...)
@@ -960,7 +967,7 @@ do
     end
     -- A read asked for by the refresh starts from the loop.
     hosted:poll_named()
-    hosted:on_tick(os.time())
+    settle()
     for name, n in pairs(expected) do check(reads[name] == n, "Expected active read: " .. name) end
     for name in pairs(reads) do check(expected[name], "Refreshed an inactive source: " .. name) end
   end
@@ -968,15 +975,16 @@ do
   settle()
   screen(hosted)
   local loading = key(hosted, "backtab")
-  check(hosted:busy() and loading:find("━", 1, true) and not loading:find("Loading", 1, true))
+  check(hosted:working() and loading:find("━", 1, true) and not loading:find("Loading", 1, true))
+  settle()
   key(hosted, "tab")
-  check(jobs[1].killed and not hosted:busy() and not hosted.pulse_start)
+  check(jobs[1].killed and not hosted:working() and not hosted.pulse_start)
   jobs[1].done = true
-  hosted:on_tick(os.time())
+  settle()
   refresh_reads({ list_dir = 1, status = 1 })
   key(hosted, "backtab")
   jobs[#jobs].done = true
-  hosted:on_tick(os.time())
+  settle()
   local tree = hosted.focus
   local count_jobs = #jobs
   check_modes(hosted, "GitHub", nil, "https://github.com/org/repo/pulls")
@@ -1047,9 +1055,9 @@ do
   key(hosted, "quit")
   key(hosted, "clear")
   refresh_reads({ activity = 1 })
-  check(hosted.focus == tree and hosted:busy())
+  check(hosted.focus == tree and hosted:working())
   jobs[#jobs].done = true
-  hosted:on_tick(os.time())
+  settle()
   key(hosted, "tab")
   refresh_reads({ list_dir = 1, status = 1 })
   local before = #jobs
@@ -1128,7 +1136,7 @@ do
     page:handle("down")
     check(page:selection_value() == run.url)
     page:handle("open")
-    check(jobs_pane.layout.block.options.command[4].hosted_item == run)
+    check(jobs_pane.layout.block.options.command[4].hosted_item.id == run.id)
     page:handle("down")
     check(page:selection_value() == sha)
     page:handle("open")
@@ -1172,6 +1180,7 @@ do
     data.runs = { items = {} }
     data.files = { items = {}, error = "File access denied" }
     key(page, "refresh")
+    for _ = 1, 4 do page:poll_work() end
     local refreshed = screen(page, 124, 36)
     has(refreshed, "No workflow runs")
     has(refreshed, "File access denied")
@@ -1188,12 +1197,17 @@ do
   check(commit.readers.refresh and not commit.focus.loaded, "Commit opens before Git replies")
   jobs[#jobs].done = true
   check(commit:poll_named())
+  -- A provider answer needs a turn to start and one to arrive.
+  local function turn(app)
+    for _ = 1, 4 do app:poll_work() end
+    return app:on_tick(os.time())
+  end
   local reader = commit.focus
   local index = assert(reader.value:find("main.lua", 1, true)) - 1
   reader.anchor, reader.cursor = index, index + #"main.lua"
-  commit:on_tick(os.time())
+  turn(commit)
   jobs[#jobs].done = true
-  commit:on_tick(os.time())
+  turn(commit)
   check(reader:selected_text() == "main.lua" and not reader.value:find("Related change", 1, true))
   reader.anchor = nil
   check(commit:on_tick(os.time()))
@@ -1201,12 +1215,14 @@ do
   check(reads.show == 1 and reads.commit == 1, "Completing a hosted read should reuse local commit details")
   activities.issues.items, activities.runs.items = {}, {}
   key(commit, "refresh")
-  jobs[#jobs].done = true
-  check(commit:poll_named())
-  commit:on_tick(os.time())
-  jobs[#jobs].done = true
-  commit:on_tick(os.time())
+  -- Git and the provider are read side by side.
+  for _ = 1, 3 do
+    turn(commit)
+    for _, job in ipairs(jobs) do job.done = true end
+  end
+  turn(commit)
   has(screen(commit, 120, 32), "No related activity")
+  check(reads.show == 2 and reads.commit == 2, "One refresh reads the commit and its activity once")
   key(commit, "web")
   local args = jobs_pane.layout.block.options.command[4]
   check(args.hosted_item.section == "related" and #args.hosted_item.items == 0)
@@ -1214,10 +1230,10 @@ do
   has(screen(related), "No loaded matches")
   has(screen(related), "Search provider")
   key(related, "refresh")
-  check(related:busy())
-  related:on_tick(os.time())
+  turn(related)
+  check(related:working())
   jobs[#jobs].done = true
-  related:on_tick(os.time())
+  turn(related)
   has(screen(related), "No loaded matches")
   for _, item in ipairs(ui.palette_items(related)) do
     check(item.action ~= "web", "Empty Related has no external URL")

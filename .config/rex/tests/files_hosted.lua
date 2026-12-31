@@ -11,7 +11,20 @@ local rex = {
     return { running = function() return busy end, wait = function() return { ok = true, stdout = job_replies[argv[#argv]] or reply } end }
   end },
 }
-local host = provider.new(ui, rex)
+local function new_page() return ui.app{ host = rex, body = ui.label{ text = "" } } end
+-- A provider with the page that owns its reads.
+local function new_provider(toolkit)
+  local owner = new_page()
+  return provider.new(toolkit, rex, nil, nil, function() return owner end), owner
+end
+-- An answer needs a turn to start and one to arrive.
+local function settle(page)
+  local changed = false
+  for _ = 1, 4 do changed = page:poll_work() or changed end
+  return changed
+end
+local function is(row, expected) return row ~= nil and row.id == expected.id end
+local host, owner = new_provider(ui)
 host.head = "main"
 host.project = { provider = "GitLab", host = "gitlab.com", path = "group/repo" }
 local sha = string.rep("a", 40)
@@ -30,15 +43,17 @@ local opened
 local landing = host:overview(function(row) opened = row end)
 landing:refresh()
 landing:refresh()
-assert(started == 1 and not host:poll())
+settle(owner)
+assert(started == 1 and host:loading())
 busy = false
-assert(host:poll())
+assert(settle(owner) and not host:loading())
 host:activity()
+settle(owner)
 assert(started == 1)
 local branch = host:related("different", "topic")
-assert(#branch == 1 and branch[1] == local_review)
+assert(#branch == 1 and is(branch[1], local_review))
 local exact = host:related(sha, nil, "Fix #3")
-assert(#exact == 3 and exact[1] == issue and exact[2] == current and exact[3] == lint)
+assert(#exact == 3 and is(exact[1], issue) and is(exact[2], current) and is(exact[3], lint))
 assert(#host:related("different", nil, "Other owner/repo#3") == 0)
 assert(table.concat(host:issue_refs("Fix #3 & #3, then #11; skip group/repo#12"), ",") == "3,11")
 assert(#host:related("upstream") == 1)
@@ -71,7 +86,7 @@ do
   assert(mobile:find("MR !1") and mobile:find("Fork") and not mobile:find("topic → main", 1, true))
   assert(frame(51):find("topic → main", 1, true))
   assert(frame(120):find("topic → main", 1, true) and page.boxes[1].w == 120)
-  assert(started == 1 and landing:current() == fork)
+  assert(started == 1 and is(landing:current(), fork))
 end
 landing:select_id("reviews")
 landing:handle("left")
@@ -80,7 +95,7 @@ draw(50, 10)
 landing:handle("click", 2, 3) -- the issue group's disclosure arrow
 assert(landing:select_id(issue.id))
 landing:handle("open")
-assert(opened == issue)
+assert(is(opened, issue))
 landing:handle("left")
 assert(landing:current().id == "issues")
 landing:filter("an issue outside the loaded page")
@@ -91,15 +106,15 @@ landing:handle("left")
 assert(not landing:select_id(issue.id))
 
 landing:filter("passed")
-assert(landing:current() == current and #landing.rows == 1)
+assert(is(landing:current(), current) and #landing.rows == 1)
 landing:handle("open")
-assert(opened == current and not current.children and started == 1)
+assert(is(opened, current) and not opened.children and started == 1)
 landing:filter("")
 landing:select_id("runs")
 landing:handle("right")
 assert(landing:select_id(previous.id))
 landing:handle("open")
-assert(opened == previous and started == 1)
+assert(is(opened, previous) and started == 1)
 local job = { id="job:22", kind="job", title="Compile", number=22, state="success" }
 
 -- Slash has the same repository-wide scope from a group, a run, or an
@@ -136,14 +151,16 @@ do
 end
 
 landing:refresh(true)
+ui.refetch(owner)
 reply = { reviews={items={}}, issues={items={}, error="Check access"}, runs={items={}} }
-assert(host:poll())
+assert(settle(owner))
 landing:select_id("issues")
 landing:handle("right")
 assert(draw(56, 12):find("Check access") and draw(56, 12):find("No pipelines"))
+assert(draw(56, 12):find("Text search") and draw(56, 12):find("Not up to date"), "A failed section keeps its rows")
 host:commit(sha, exact, function(data) opened = data end)
 reply = { reviews={items={fork}}, runs={items={}, error="Offline"} }
-assert(host:poll() and opened.error:find("Offline") and #opened.items == 4)
+assert(settle(owner) and opened.error:find("Offline") and #opened.items == 4)
 
 -- Each expanded group owns its continuation. Selecting it appends in place.
 do
@@ -168,12 +185,12 @@ do
   tree:handle("open")
   job_replies.r2 = {items={fork, new_review}, next_cursor="r3"}
   job_replies.i2 = {items={another_issue}}
-  assert(host:poll() and tree:current().id == another_issue.id)
+  assert(owner:poll_work() and tree:current().id == another_issue.id)
   assert(#data.reviews.items == 2 and #data.issues.items == 2 and #data.runs.items == 1)
   assert(not tree:select_id("issues:more") and tree:select_id("reviews:more"))
   job_replies.r3 = {error="Offline"}
   tree:handle("open")
-  assert(host:poll() and tree:current().more and #data.reviews.items == 2)
+  assert(owner:poll_work() and tree:current().more and #data.reviews.items == 2)
   assert(tree:current().error == "Offline")
   job_replies.r3 = {items={final_review}}
   local action_y
@@ -183,14 +200,14 @@ do
   assert(action_y)
   tree:handle("click", action_y, 8)
   tree:handle("click", action_y, 8)
-  assert(host:poll() and tree:current().id == final_review.id)
+  assert(owner:poll_work() and tree:current().id == final_review.id)
   assert(not tree:select_id("reviews:more") and #data.reviews.items == 3)
   assert(tree:select_id("runs"))
   tree:handle("right")
   assert(tree:select_id("runs:more"))
   job_replies.p2 = {items={current}}
   tree:handle("open")
-  assert(host:poll() and tree:current().id == current.id and not tree:select_id("runs:more"))
+  assert(owner:poll_work() and tree:current().id == current.id and not tree:select_id("runs:more"))
 
   -- A slow page from before a refresh must not append to its replacement group.
   data.reviews.next_cursor = "old"
@@ -201,13 +218,13 @@ do
   host:set_activity({reviews=fresh, issues=data.issues, runs=data.runs})
   tree:update(true)
   job_replies.old = {items={final_review}}
-  assert(host:poll() and #fresh.items == 1 and fresh.next_cursor == "fresh")
+  assert(owner:poll_work() and #fresh.items == 1 and fresh.next_cursor == "fresh")
 end
 
 -- Visibility affects the review tree and review searches, including later pages.
 -- Keep every loaded item so both controls can be reversed without another read.
 for _, name in ipairs({ "GitHub", "GitLab" }) do
-  local backend = provider.new(ui, rex)
+  local backend, backend_page = new_provider(ui)
   backend.project = { provider=name, host="example.org", path="group/repo" }
   local merged = {kind="review", id="review:7", number=7, state="merged", title="Integrated"}
   local closed = {kind="review", id="review:8", number=8, state="closed", title="Declined"}
@@ -229,9 +246,9 @@ for _, name in ipairs({ "GitHub", "GitLab" }) do
   job_replies["only-closed"] = {items={closed}, next_cursor="drafts"}
   job_replies.drafts = {items={local_review, fork}}
   -- The next page is asked for by the answer before it, and starts a turn later.
-  assert(backend:poll() and not backend:poll() and started == reads + 2)
-  assert(backend:poll() and not backend:poll() and started == reads + 3)
-  assert(backend:poll() and tree:current().id == local_review.id)
+  assert(backend_page:poll_work() and not backend_page:poll_work() and started == reads + 2)
+  assert(backend_page:poll_work() and not backend_page:poll_work() and started == reads + 3)
+  assert(backend_page:poll_work() and tree:current().id == local_review.id)
   assert(not tree:select_id(merged.id) and not tree:select_id(closed.id) and tree:select_id("reviews"))
   assert(tree:current().count == "2 of 5")
   local lookups = {}
@@ -278,11 +295,11 @@ for _, name in ipairs({ "GitHub", "GitLab" }) do
   assert(tree:select_id("issues"))
   job_replies.leave = {items={closed}, next_cursor="resume"}
   local pending = started
-  assert(backend:poll() and started == pending and tree:current().id == "issues")
+  assert(backend_page:poll_work() and started == pending and tree:current().id == "issues")
   assert(tree:select_id("reviews:more"))
   tree:handle("open")
   job_replies.resume = {items={older}, next_cursor="resume"}
-  assert(backend:poll() and not tree:select_id("reviews:more") and tree:current().id == fork.id)
+  assert(backend_page:poll_work() and not tree:select_id("reviews:more") and tree:current().id == fork.id)
   tree:show_review_state("merged", true)
   assert(tree:select_id(merged.id) and not tree:select_id(closed.id))
   tree:filter("Declined")
@@ -298,12 +315,14 @@ local detail_ui = setmetatable({ app = function(options)
   function app:run() return self end
   return app
 end }, { __index = ui })
-local detail_host = provider.new(detail_ui, rex)
+local detail_host = provider.new(detail_ui, rex, nil, nil, new_page)
 detail_host.project = host.project
 local function reader(item, data)
+  -- Each reader is a pane of its own, with nothing known yet.
+  ui.queries(rex).entries = {}
   local app = detail_host:detail(item)
   reply = data
-  assert(detail_host:poll())
+  assert(settle(app))
   return app
 end
 local function capture(app, width, height)
@@ -353,7 +372,7 @@ local gl_text = copy_all(gl_job)
 assert(gl_text:find("Status  × Failed\nStage  deploy\nReason  script_failure", 1, true))
 assert(not gl_text:find("Steps", 1, true))
 
-detail_host.project = { provider = "GitHub", path = "org/repo" }
+detail_host.project = { provider = "GitHub", host = "github.com", path = "org/repo" }
 do
   job.steps = { {number=1, title="Checkout", state="success"}, {number=2, title="Test", state="failed"} }
   local pane = reader(current, {run=current, checks={items={job}}})
@@ -435,8 +454,7 @@ do
   refreshed.display_title = "Workflow #12345678.2"
   reply = { run = refreshed, checks = data.checks }
   pane:handle("refresh")
-  detail_host:poll() -- a read asked for by a refresh starts a turn later
-  assert(detail_host:poll())
+  assert(settle(pane))
   local narrow = capture(pane, 22, 18)
   assert(narrow:find("Workflow #12345678", 1, true) and narrow:find("Run #5", 1, true), narrow)
   local wide = capture(pane, 120, 18)
@@ -500,11 +518,11 @@ assert(page:on_tick(since + 180) and started == reads_before)
 assert(page.focus.value:find("3m ago", 1, true))
 for _, finish in ipairs({ { "success", "✓ Passed" }, { "failure", "× Failed" } }) do
   local old = copy_all(page)
-  page:on_refresh()
+  page:handle("refresh")
   local source = finish[1] == "success" and "2024-01-02T16:17:18Z" or "2024-01-02T21:47:18+05:30"
   reply = { state = finish[1], fields = { { "Finished", source }, { "Reason", source } },
     steps = { { title = "Build the executable", state = finish[1] } } }
-  assert(page:on_tick(os.time()) and page.focus:selected_text() == old)
+  assert(settle(page) and page.focus:selected_text() == old)
   page:handle("left")
   assert(page:on_tick(os.time()))
   capture(page, 24, 20)
@@ -516,8 +534,8 @@ for _, finish in ipairs({ { "success", "✓ Passed" }, { "failure", "× Failed" 
   local last_style = page.focus.style_runs[#page.focus.style_runs]
   assert(last_style.style == (finish[1] == "success" and "success" or "danger"))
 end
-page:on_refresh()
+page:handle("refresh")
 reply = { error = "Provider unavailable" }
-assert(page:on_tick(os.time()) and page:message() == reply.error)
+assert(settle(page) and page:message() == reply.error)
 assert(page.focus:selected_text():find("× Failed", 1, true))
 print("Passed hosted Files tree pagination, job states, timestamps, narrow detail layout and selection checks")

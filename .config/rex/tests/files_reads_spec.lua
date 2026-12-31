@@ -33,7 +33,7 @@ describe("Files reads over SSH", function()
       master = { ok = false, code = 255, stdout = "", stderr = "" } }
     local function start(argv, options)
       local job = { argv = argv, options = options or {}, step = step(argv) }
-      function job:running() return false end
+      function job.running() return false end
       function job:wait() return answers[self.step] or { ok = false, code = 1, stdout = "", stderr = "No answer" } end
       function job.kill() end
       jobs[#jobs + 1] = job

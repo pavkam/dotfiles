@@ -281,7 +281,7 @@ end
 local function new_host()
   if not rex.json then return end
   local module = dofile(helper_dir() .. "hosted.lua")
-  return module.new(ui, rex, files_backend("/"))
+  return module.new(ui, rex, files_backend("/"), ssh_host, function() return app end)
 end
 local active, pages, badges = "files", {}, {}
 -- Feedback goes to the visible page's shared notice. message keeps the last
@@ -444,7 +444,7 @@ end
 
 local next_log_time
 local function expire_notice(_, now)
-  local updated = hosted and hosted:poll()
+  local updated = false
   if next_log_time and now >= next_log_time then next_log_time, updated = nil, true end
   if early and app then
     local text, kind = early[1], early[2]
@@ -454,8 +454,6 @@ local function expire_notice(_, now)
   end
   return updated
 end
-
-local function hosted_busy() return hosted and hosted.readers end
 
 local function open_viewer(label, options)
   if manager and options.worktree then
@@ -526,7 +524,9 @@ end
 
 local function open_related(items, sha, branch, subject, commit_refs)
   if not sha and not branch then return notice("Select a commit or branch", "info") end
-  if #items == 0 and hosted and hosted.readers then return notice("Loading related activity…", "info") end
+  if #items == 0 and hosted and hosted:loading(commit_refs and "files.related") then
+    return notice("Loading related activity…", "info")
+  end
   open_hosted({ kind = "group", section = "related", title = "Related · " .. (branch or sha:sub(1, 8)),
     sha = sha, branch = branch, subject = subject, commit_refs = commit_refs, items = items })
 end
@@ -641,7 +641,8 @@ if rex.args.commit_id then
     diff.patch = read(exec, (table.unpack or unpack)(patch_args(id)))
     if diff.patch then return patch_rows(diff.patch) end
   end
-  local function refresh_commit(_, _, exec)
+  local function refresh_commit(_, reason, exec)
+    if hosted and reason == "manual" then hosted:retry() end
     local rows
     if view == overview then rows = load_overview(exec) else rows = load_diff(exec) end
     if rows then
@@ -662,7 +663,8 @@ if rex.args.commit_id then
   end
   function tabs:on_change(_, index)
     app:cancel_named("refresh")
-    if hosted and hosted.readers then
+    -- Its last answer stays, and comes back with the overview.
+    if hosted and index ~= 1 then
       hosted:cancel()
       overview.loaded = nil
     end
@@ -677,11 +679,15 @@ if rex.args.commit_id then
     body = ui.column{ tabs, overview }, focus = overview, keys = keys,
     hints = function()
       local list = { { "↵", view == overview and "Diff" or "Overview", action = "open" } }
-      if hosted and (#related > 0 or not hosted.readers) then list[#list + 1] = { "⌃O", "Related ↓", "info", action = "web" } end
+      if hosted and (#related > 0 or not hosted:loading("files.related")) then
+        list[#list + 1] = { "⌃O", "Related ↓", "info", action = "web" }
+      end
       return list
     end,
-    counter = function(self) return hosted_busy() and "Loading related…" or view:counter(self.width) end,
-    busy = hosted_busy, on_refresh = refresh_commit,
+    counter = function(self)
+      return hosted and hosted:loading("files.related") and "Loading related…" or view:counter(self.width)
+    end,
+    on_refresh = refresh_commit,
     on_tick = function(self, now)
       local dirty = expire_notice(self, now)
       if document and view == overview and (overview_dirty or (next_date and now >= next_date))
@@ -871,7 +877,7 @@ local function git_metrics(tab, view)
       local group = hosted.data[key]
       local count = #group.items
       total = total + count
-      local value = group.error and "?" or count .. (group.next_cursor and "+" or "")
+      local value = group.error and count == 0 and "?" or count .. (group.next_cursor and "+" or "")
       add(icon, style, value, label .. (value == "1" and "" or "s"), short)
     end
     local github = hosted.project.provider == "GitHub"
@@ -912,7 +918,7 @@ local function layout_summary(page, tab, view, w, h)
   local source = page.source
   summary.hidden = h < 3 or (source and not source.ready)
     or (not source and tab == "log" and not view.loaded)
-    or (not source and tab == "hosted" and (not hosted.data or hosted.data.error))
+    or (not source and tab == "hosted" and not hosted.data)
   if summary.hidden then return end
   local metrics, item
   if source then
@@ -1015,7 +1021,7 @@ if rex.args.log_ref then
     search = view, counter = false,
     on_layout = function(self, w, h) layout_summary(self, "log", view, w, h - 1) end,
     on_details = function(_, item) if not item.more then view:on_open(item) end end,
-    busy = hosted_busy, on_tick = expire_notice,
+    on_tick = expire_notice,
     hints = function()
       local item = view:current()
       local list = { { "↵", item and item.more and "100 older" or "Open", "success", action = "open" }, ui.move_hint,
@@ -1448,7 +1454,9 @@ local header = ui.status{
   segments = function(_, w)
     if active == "worktrees" then return {} end
     if active == "hosted" then
-      return { { text = hosted.project.path, tail = true }, { text = app.source and "All activity" or "Reviews · 30 per page" } }
+      local state = hosted.failed and hosted.data and "Not up to date · " .. hosted.failed
+      return { { text = hosted.project.path, tail = true },
+        { text = state or app.source and "All activity" or "Reviews · 30 per page" } }
     end
     if active == "branches" then
       return { { text = repo.head, icon = branch_icon }, { text = pages.branches.label } }
@@ -1646,7 +1654,7 @@ app = ui.app{
   end,
   counter = file_counter,
   message = function() return active == "files" and files.message or nil end,
-  busy = hosted_busy, on_tick = expire_notice, on_refresh = refresh,
+  on_tick = expire_notice, on_refresh = refresh,
   before_frame = function() if not manager then follow_folder() end end,
   on_layout = function(self, w, height)
     tabs.hidden = height <= 2
@@ -1740,9 +1748,9 @@ if manager then
       missed = find
       local where
       panel.visit(function(exec)
-        local place, loc, err = find(exec), nil, nil
+        local place = find(exec)
         where = place
-        loc, err = fs.locate(place, exec)
+        local loc, err = fs.locate(place, exec)
         -- Right after exit the local shell may not have reported its directory
         -- yet; go back to the local folder Files last showed.
         if not loc and place and place.kind == "local" then loc = panel.home end
