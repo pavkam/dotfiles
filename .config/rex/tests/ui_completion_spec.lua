@@ -136,10 +136,35 @@ describe("path completion", function()
     hasnt(screen, "Not up to date")
   end)
 
+  it("offers the hosts of the pane while the names are read", function()
+    local app, input = open{ hosts = { "box" } }
+    for char in ("ssh://"):gmatch(".") do app:handle("insert", char) end
+    app.pages[1]:animate({}, os.clock() + 1)
+    has(draw(app), "› box") -- the first frame, before any command
+    assert.equal(0, #jobs)
+    pass(app, 0.01)
+    local screen = answer(app, { "alpha" })
+    has(screen, "alpha")
+    has(screen, "› box")
+    app:handle("tab")
+    assert.equal("ssh://box/", input.value)
+  end)
+
+  it("takes no known host that was not on screen", function()
+    local app, input = open{ hosts = { "box" } }
+    for char in ("ssh://"):gmatch(".") do app:handle("insert", char) end
+    app:handle("tab")
+    has(draw(app), "› box")
+    assert.equal("ssh://", input.value)
+    pass(app, 0.01)
+    has(answer(app, { "alpha" }), "alpha")
+    assert.equal("ssh://", input.value)
+  end)
+
   it("offers the hosts of the pane when the names can't be read", function()
     local app, input = open{ hosts = { "box" } }
-    enter(app, "ssh://")
-    answer(app, false)
+    has(enter(app, "ssh://"), "› box")
+    has(answer(app, false), "› box")
     pass(app, 1)
     has(answer(app, false), "› box")
     app:handle("tab")

@@ -73,11 +73,16 @@ function ui.form_field(opts)
     local found, err = opts.complete(text)
     form.due, form.asked = nil, true
     if found and found.key then
-      page:observe(input, found, function(rows, result)
+      local first = page:observe(input, found, function(rows, result)
         if text ~= input.value then return end
         show(rows)
         accept(result.fetching)
       end)
+      -- Rows known without the read, such as the hosts of the pane.
+      if first and first.placeholder and not first.error then
+        show(first.data)
+        accept(true)
+      end
     else
       form.problem = err
       show(found)
