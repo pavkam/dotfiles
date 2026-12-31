@@ -18,6 +18,7 @@
 !/.config/rex/tests/support/
 !/.config/rex/tests/ui.lua
 !/.config/rex/tests/plugins.lua
+!/.config/rex/tests/plugins_io.lua
 !/.config/rex/tests/ui_motion.lua
 !/.config/rex/tests/ui_effects.lua
 !/.config/rex/tests/ui_read_steps.lua

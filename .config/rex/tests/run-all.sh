@@ -13,11 +13,12 @@ report() { # name status
   else fails=$((fails + 1)); echo "FAIL $1 :: $(grep -m3 -E 'rror|assert|traceback|FAIL' "$log" | tr '\n' ' ' | cut -c1-300)" >> "$out"; fi
 }
 if [ "$which" != py ]; then
-  rexdo=" files_actions files_archive files_location files_native files_operations files_replace notes_actions notes_routing plugins ui ui_bundle ui_read_steps "
+  rexdo=" files_actions files_archive files_location files_native files_operations files_replace notes_actions notes_routing plugins plugins_io ui ui_bundle ui_read_steps "
   for t in tests/*.lua; do
     name=$(basename "$t" .lua)
     case $name in *_spec|ui_bench|burst) continue ;; esac
-    if [[ "$rexdo" == *" $name "* ]]; then cmd=(rex do "$PWD/$t"); else cmd=(lua "$PWD/$t"); fi
+    [ "$name" = plugins ] && continue # plugins_io runs all its checks
+    if [[ "$rexdo" == *" $name "* ]]; then cmd=(rex "do" "$PWD/$t"); else cmd=(lua "$PWD/$t"); fi
     timeout 300 "${cmd[@]}" > "$log" 2>&1; rc=$?
     if [ $rc = 0 ] && grep -qE '^(lua: |Error)|stack traceback' "$log"; then rc=1; fi
     report "[${cmd[0]}] $name" $rc
