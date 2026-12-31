@@ -357,6 +357,29 @@ describe("Files manager reads", function()
   end)
   end
 
+  it("reads the new folder again when asked while a write still lists the old one", function()
+    local execute
+    answer("/a")
+    transfer.confirm = function(_, _, run) execute = run end
+    ops.remove = function() return true end
+    choose("one")
+    app:handle("remove")
+    app:effect("write", function(exec)
+      execute{ exec = exec, step = function() end, log = function() end }
+    end)
+    panel.visit({ path = "/c" })
+    answer("/c")
+    app:refresh()
+    poll()
+    -- It does not wait for the listing of the other folder.
+    assert.equal("/a /c", open_reads())
+    answer("/c", { entry("/c/four") })
+    assert.equal("four", names())
+    answer("/a")
+    assert.equal("four", names())
+    assert.equal("", open_reads())
+  end)
+
   it("goes up twice when asked twice before the answer", function()
     dirs["/"] = { entry("/a", "directory") }
     answer("/a")

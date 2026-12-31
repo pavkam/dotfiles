@@ -249,6 +249,7 @@ function M.new(ui, fs, ops, opts)
   -- gives its place to the reason.
   local function read_failed(err)
     panel.list.loading, panel.failed = nil, err
+    panel.shown = (panel.shown or 0) + 1
     if panel.counts then return end
     panel.entries, panel.list.empty = {}, failure_state(panel.loc, err)
     populate(true)
@@ -261,7 +262,7 @@ function M.new(ui, fs, ops, opts)
 
   -- Read the folder on screen again. Keys and frames go on meanwhile.
   local function refresh(quiet, done)
-    if visiting() or panel.writing then
+    if visiting() or panel.writing and same(panel.writing, panel.loc) then
       panel.again = true
       return
     end
@@ -312,7 +313,7 @@ function M.new(ui, fs, ops, opts)
   local function load(exec)
     if reading() and not visiting() then app:cancel_named("folder") end
     local loc, shown = panel.loc, panel.shown
-    panel.writing = true
+    panel.writing = loc
     local found, err = read_folder(loc, exec)
     panel.writing = nil
     if panel.shown ~= shown then
