@@ -79,7 +79,8 @@ describe("Writes of Files", function()
         assert(not sent[words], "Sent twice: " .. name)
         sent[words] = true
       end
-      local what = fault and fault(#steps, name, work)
+      local what = fault and fault(#steps, name, work, argv)
+      if type(what) == "table" then return what end
       if what == "gone" then return nil, "timed out" end
       local result = exec(argv)
       if what == "lost" then return { ok = false, code = 255, stdout = "", stderr = "" } end
@@ -242,6 +243,22 @@ describe("Writes of Files", function()
       assert.same({ item = "other", old = "other" }, contents(dir))
       assert.equal("", private(dir))
     end
+  end)
+
+  it("names no private folder that the refused step has removed itself", function()
+    local dir = folder()
+    local item = identified(dir .. "/item")
+    local result = operate(function(_, step, _, argv)
+      if step ~= "rename-publish" then return nil end
+      for _, word in ipairs(argv) do
+        if word:find("/.rex-files.", 1, true) then sh('rmdir "$1"', word) end
+      end
+      return { ok = false, code = 1, stdout = "", stderr = "No space left on device" }
+    end, function(work) return ops.move(item, { path = dir .. "/to/new" }, work) end)
+    assert.is_nil(result.ok)
+    assert.equal("No space left on device", result.err)
+    assert.equal("content", contents(dir).item)
+    assert.equal("", private(dir))
   end)
 
   it("handles two hard links to one file in one operation", function()

@@ -306,10 +306,10 @@ function M.new(ui, fs, icons)
         if themed_icons then parts[#parts + 1] = {item.file_style.icon .. " ", item.file_style.color} end
         local note, style
         if spec.note and not item.renamed then note, style = spec.note(item.job) end
-        local name
-        name, note = ui.name_and_note(item.name, note, w - ui.measure(parts))
+        local name, room
+        name, note, room = ui.name_and_note(item.name, note, w - ui.measure(parts))
         parts[#parts + 1] = {name, selected and "selected" or "text"}
-        if note ~= "" then parts[#parts + 1] = {note, style or "muted"} end
+        if note ~= "" then parts[#parts + 1] = {note, style or "muted", width = room, align = "right"} end
         if split_name(item, w) then
           return {parts, {{"→ ", "muted"}, {ui.fit_tail(item.renamed, w - 2), "accent"}}}
         elseif item.renamed then

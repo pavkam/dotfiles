@@ -260,6 +260,8 @@ local function new(fs, work)
         if lost then return nil, not_confirmed(fail, dst, src.path, dst.path, stage), "unsure" end
         if not moved then
           local empty = fs.run(dst, { "rmdir", child(stage, "out"), child(stage, "back"), stage }, timeout, exec)
+          -- rmdir also fails when one of them was never made.
+          empty = empty or look(dst, stage)[1].missing
           return nil, empty and fail or (fail .. ". Check the original and " .. display(dst, stage))
         end
         if moved == "restored\n" then

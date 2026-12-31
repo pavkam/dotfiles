@@ -227,14 +227,14 @@ function ui.operation(opts)
 end
 
 -- A name with a note at the right end of w cells. The note gives way first.
--- Returns both, the note with the space before it.
+-- Returns both and the width of the column for the note, to align it right.
 function ui.name_and_note(name, note, w)
   local kept = math.min(ui.width(name), math.max(8, math.floor(w / 2)))
   local room = w - kept - 2
-  if not note or room < 4 then return ui.fit_tail(name, w), "" end
+  if not note or room < 4 then return ui.fit_tail(name, w), "", 0 end
   note = ui.fit_head(note, room)
   name = ui.fit_tail(name, w - ui.width(note) - 2)
-  return name, (" "):rep(w - ui.width(name) - ui.width(note)) .. note
+  return name, note, w - ui.width(name)
 end
 
 -- The look at the present state that a question makes before its action can be
@@ -288,11 +288,11 @@ function ui.item_prompt(owner, opts)
       local prefix = mark ~= "" and mark .. " " or ""
       local note, note_style
       if item.note then note, note_style = item.note() end
-      local name
-      name, note = ui.name_and_note(item.label, note, w - ui.width(prefix))
+      local name, room
+      name, note, room = ui.name_and_note(item.label, note, w - ui.width(prefix))
       local color = active and "title" or (not result and item.style) or "text"
       return ui.label{ spans = { { prefix, style }, { name, color },
-          { note, note_style or "muted" } },
+          { note, note_style or "muted", width = room, align = "right" } },
         background = selected and focus and "selection" or nil,
         glow = result and ui.motion_enabled() and os.clock() - result.at or nil }
     end,
