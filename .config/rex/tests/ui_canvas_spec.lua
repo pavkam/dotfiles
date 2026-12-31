@@ -4,17 +4,16 @@
 local tasks = require("tests.support.tasks")
 
 describe("The canvas", function()
-  local ui, old_rex, old_clock, clock
+  local ui, old_rex, clock
 
   local function plain(text) return (text:gsub("\27%[[%d;]*m", "")) end
   before_each(function()
-    old_rex, old_clock, clock = rawget(_G, "rex"), os.clock, 100
+    old_rex, clock = rawget(_G, "rex"), os.clock()
     _G.rex = { args = {} }
     ui = dofile(tasks.root .. "/lib/ui.lua")
     ui.set_motion(true)
-    os.clock = function() return clock end
   end)
-  after_each(function() _G.rex, os.clock = old_rex, old_clock end)
+  after_each(function() _G.rex = old_rex end)
 
   local function blinking(text)
     return ui.widget({ focusable = false, text = text }, {
@@ -75,7 +74,9 @@ describe("The canvas", function()
       app:handle("insert", "a")
       for _, w in ipairs({ 1, 7, 8, 20, 40, 90 }) do
         local frame = app:frame(w, 8)
-        for y = 1, app.footer_offset do assert.are.equal(w, ui.width(plain(frame[y] or "")), w .. " cells, row " .. y) end
+        for y = 1, app.footer_offset do
+          assert.are.equal(w, ui.width(plain(frame[y] or "")), w .. " cells, row " .. y)
+        end
         if w >= 20 then
           assert.are.equal(inline, plain(frame[1]):find("Header", 1, true) ~= nil)
           assert.truthy(plain(frame[1]):find("a", app.search_x, true))
@@ -87,11 +88,11 @@ describe("The canvas", function()
   it("tints only the widget that changed", function()
     local left, right = ui.label{ text = "one", width = 5 }, ui.label{ text = "two" }
     local app, motion = ui.app{ body = ui.row{ left, right } }, ui.transitions()
-    local frame = app:frame(12, 3)
+    app:frame(12, 3)
     motion:observe(app, 12, 3, clock)
     left.text = "new"
     clock = clock + 1
-    frame = app:frame(12, 3)
+    local frame = app:frame(12, 3)
     motion:observe(app, 12, 3, clock)
     local shown = motion:paint(frame, clock)
     assert.are_not.equal(frame[1], shown[1])
