@@ -25,8 +25,9 @@ def digest(*parts):
 
 
 def names(agent, data):
+    use = data.get("tool_use_id")
     return (digest(agent, data["session_id"]), digest(str(data.get("agent_id") or "")),
-            digest(str(data.get("tool_name") or "")))
+            digest(str(data.get("tool_name") or "")), digest(str(use)) if use else None)
 
 
 def remove(prefix):
@@ -68,7 +69,7 @@ def tell(path, agent, data):
 
 
 def asked(agent, data):
-    session, member, tool = names(agent, data)
+    session, member, tool, use = names(agent, data)
     if data.get("hook_event_name") == "Notification":
         # Claude confirms an ordinary permission prompt separately. A long-running tool alone
         # says nothing about whether it was approved immediately.
@@ -82,18 +83,25 @@ def asked(agent, data):
     confirmed = agent != "claude" or data.get("tool_name") in PROMPTS
     # A later use of the same tool gets a new timer. The old timer can only take its own file.
     state = "confirmed" if confirmed else "pending"
-    path = STATE / f"{session}-{member}-{tool}-{uuid.uuid4().hex}-{state}.open"
+    path = STATE / f"{session}-{member}-{tool}-{use or 'unknown'}-{uuid.uuid4().hex}-{state}.open"
     path.touch(mode=0o600, exist_ok=False)
     if confirmed:
         tell(path, agent, data)
 
 
 def settled(agent, data):
-    session, member, tool = names(agent, data)
+    session, member, tool, use = names(agent, data)
     event = str(data.get("hook_event_name"))
     # Another tool or a helper that finishes says nothing about the one that waits.
     if event.startswith("PostToolUse"):
-        remove(f"{session}-{member}-{tool}")
+        # A previous call to the same tool can finish after the next prompt opens.
+        # Fall back to the tool name only when either event omitted the call ID.
+        prefix = f"{session}-{member}-{tool}"
+        if use:
+            remove(f"{prefix}-{use}")
+            remove(f"{prefix}-unknown")
+        else:
+            remove(prefix)
     elif event in ("Stop", "StopFailure", "SubagentStop", "PostToolBatch"):
         remove(f"{session}-{member}")
     else:

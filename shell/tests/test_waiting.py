@@ -111,6 +111,25 @@ sys.exit(3)
         self.hook.tell(second, "codex", EVENT)
         self.assertEqual(len(self.calls()), 1)
 
+    def test_late_completion_cannot_cancel_next_use_of_the_same_tool(self):
+        first = dict(EVENT, tool_use_id="old-call")
+        second = dict(EVENT, tool_use_id="new-call")
+        self.run_hook(first)
+        self.run_hook(second)
+        current, = self.markers()
+        for event in ("PostToolUse", "PostToolUseFailure"):
+            self.run_hook(dict(first, hook_event_name=event), action="settled")
+            self.assertEqual(self.markers(), [current])
+        self.run_hook(dict(second, hook_event_name="PostToolUse"), action="settled")
+        self.assertEqual(self.markers(), [])
+        self.assertEqual(self.calls(), [])
+
+    def test_tool_name_is_the_fallback_when_either_event_lacks_an_id(self):
+        for asking, done in (({}, {"tool_use_id": "id"}), ({"tool_use_id": "id"}, {})):
+            self.hook.asked("claude", {**EVENT, **asking})
+            self.hook.settled("claude", dict(EVENT, hook_event_name="PostToolUse", **done))
+            self.assertEqual(self.markers(), [])
+
     def test_cleanup_respects_session_member_and_tool(self):
         for extra in ({}, {"session_id": "other"}, {"agent_id": "helper"}):
             self.hook.asked("claude", {**EVENT, **extra})
