@@ -341,10 +341,8 @@ local function row_parts(item)
   if item.kind == "comment" then return glyph("comment"), "info", first_line(item.description) end
   return icon(item), color(item), item.title
 end
-local function assignee(item)
-  -- Keep the host, omit a Rex registration's pane UUID.
-  return ((item.assignee or ""):gsub("%-%x%x%x%x%x%x%x%x%-%x+%-%x+%-%x+%-%x+@", "@"))
-end
+local structure = dofile(ui.plugin_dir() .. "structure.lua")(ui, rex)
+local function assignee(item) return structure.short(item.assignee) end
 local function row_detail(item, style, width)
   if item.kind == "comment" then
     return { agent_span(item, false, { place = true, style = style, width = width }), contact_block(item) }
@@ -356,6 +354,9 @@ local function row_detail(item, style, width)
       width = width and math.max(0, width - ui.measure(spans)) })
   elseif item.assignee then
     spans[2] = { "  " .. G.sep .. "  " .. assignee(item), "info" }
+  elseif structure.lead_name(item) then
+    spans[2] = { "  " .. G.sep .. "  ", style }
+    spans[3] = structure.lead_span(structure.lead_name(item), "info", width and math.max(1, width - ui.measure(spans)))
   end
   return spans
 end
@@ -572,13 +573,14 @@ local function compact_tree_row(item, width, flat)
   end
   local room = width - ui.measure(first) - (#tail > 0 and ui.measure(tail) + 2 or 0)
   local title = item.title ~= "" and item.title or (item.kind .. " #" .. item.id)
-  if item.assignee then
+  local owner = item.assignee and assignee(item) or structure.lead_name(item)
+  if owner then
     local gap = #tail > 0 and 1 or 2
     local space = room - math.min(ui.width(title), 10) - gap
     if space >= 4 then
-      local name = ui.fit_head(assignee(item), space)
+      local span = item.assignee and { ui.fit_head(owner, space), "info" } or structure.lead_span(owner, "info", space)
       if #tail > 0 then tail[#tail + 1] = " " end
-      tail[#tail + 1], room = { name, "info" }, room - ui.width(name) - gap
+      tail[#tail + 1], room = span, room - ui.measure({ span }) - gap
     end
   end
   -- The age joins the priority only while a readable part of the title stays.
@@ -679,6 +681,10 @@ local function tree_row(item, width, flat)
       end
     end
     if blocked then lines[#lines + 1] = { { "", width = indent }, { blocked, "warning" } } end
+    if structure.lead_name(item) then
+      lines[#lines + 1] = { { "", width = indent }, { "Lead ", "muted" },
+        structure.lead_span(structure.lead_name(item), "info", math.max(1, width - indent - 5)) }
+    end
   end
 
   local role, record, held = attribution(item)
@@ -716,8 +722,8 @@ end
 local function record_signature(item)
   return table.concat({ item.kind or "", item.effective_status or "", tostring(item.priority or ""), item.title or "",
     tostring(item.satisfied or ""), tostring(item.completed or ""), tostring(item.total or ""),
-    item.assignee or "", item.owner_agent or "", item.owner_block or "", item.owner_program or "", item.pane_program or "",
-    tostring(item.limit_minutes or ""), tostring(item.timeout_stage or "") }, "\31")
+    item.assignee or "", item.lead or "", item.owner_agent or "", item.owner_block or "", item.owner_program or "",
+    item.pane_program or "", tostring(item.limit_minutes or ""), tostring(item.timeout_stage or "") }, "\31")
 end
 local list
 local records = ui.records{
@@ -738,7 +744,7 @@ local records = ui.records{
     local _, record, held = attribution(item)
     local _, _, block = contact_fields(record, held)
     return table.concat({ title, item.kind == "comment" and author_name(item) or summary(item),
-      item.description or "", item.kind or "", item.id or "", item.assignee or "", assignee(item),
+      item.description or "", item.kind or "", item.id or "", item.assignee or "", assignee(item), structure.lead_name(item) or "",
       actor_name(record, held), block or "", item.agent or "", item.owner_agent or "", item.pane_name or "",
       item.owner_pane_name or "", blocker_label(item) or "", item.decision_request or "", item.project_title or "" }, " ")
   end,
@@ -1077,6 +1083,10 @@ local function write_command(request)
   end
   return command(request, request.op == "block" or request.op == "decide" or request.op == "set_limits", label)
 end
+
+structure.env.command, structure.env.write_command, structure.env.decode = command, write_command, decode
+structure.env.icon, structure.env.backend, structure.env.title_case = icon, backend, title_case
+structure.env.app, structure.env.board = function() return app end, function() return board end
 
 local function returns(item)
   if item.return_limit then return ("Returns used %d/%d"):format(item.return_limit - item.ttl, item.return_limit) end
@@ -1571,6 +1581,7 @@ local function metadata(item, now)
     local bar = progress_spans(item, 12)
     if item.effective_status ~= "open" then bar[#bar + 1] = { "  " .. G.sep .. "  " .. item.effective_status, tone(item) } end
     rows[#rows + 1] = bar
+    if structure.lead_name(item) then rows[#rows + 1] = { { "Lead ", "muted" }, structure.lead_span(structure.lead_name(item), "info") } end
   else
     local status = styled(icon(item) .. " " .. title_case(item.effective_status), tone(item))
     if item.priority ~= nil then status[#status + 1] = { "  " .. G.sep .. "  Priority " .. item.priority, "muted" } end
@@ -2329,6 +2340,7 @@ local function deletable_project()
   if project and project.kind == "project" then return project end
 end
 local closed_statuses = { done = true, cancelled = true, superseded = true }
+structure.env.closed = closed_statuses
 -- The task or lane that Block and Cancel act on: the selected row of the
 -- outline, or the record open in a Details pane.
 local function status_target()
@@ -2392,6 +2404,15 @@ function edit_limits(item, key)
       load_page{ keep_content = true }
     end })
 end
+-- The project or lane that merging, compacting and lane leads act on: the selected row of
+-- the outline, or the record open in a Details pane.
+local function structure_target()
+  if collection_title or waiting_for_page() or unavailable_board() or app.source or route.read_only then return end
+  local item
+  if tree_active() then item = records:current()
+  elseif state.id or project_tab() then item = state.item end
+  if item and (item.kind == "project" or item.kind == "lane") and item.version then return item end
+end
 local function can_cancel(item)
   return not collection_title and item and not closed_statuses[item.kind == "task" and item.status or item.effective_status]
 end
@@ -2412,6 +2433,7 @@ app = ui.app{
     if deletable_project() then
       actions[#actions + 1] = { label = "Delete project", key = "Delete", action = "delete", section = "Project" }
     end
+    for _, action in ipairs(structure.actions(structure_target())) do actions[#actions + 1] = action end
     local target, limited = status_target(), limits_target()
     if limited then
       actions[#actions + 1] = { label = "Set " .. limited.kind .. " time limits", short = "Time limits",
@@ -2781,13 +2803,22 @@ app.board_write = app:mutation{
   -- by then. It is a notice, because the next read replaces the board's own problem.
   run = function(exec, request)
     local data, problem = decode(exec(write_command(request)))
+    if type(data) == "table" and data.error then data, problem = nil, data.error end
     if data then return data end
-    return nil, ("%s #%d: %s"):format(title_case(request.op), request.id, problem or "No answer")
+    local name, id = structure.name(request)
+    return nil, ("%s #%d: %s"):format(name, id, problem or "No answer")
   end,
-  on_success = function(_, request)
-    if request.op == "delete" then forget_deleted_project() end
+  on_success = function(data, request)
+    if request.op == "delete" or structure.ops[request.op] then forget_deleted_project() end
+    local after
+    if request.op == "merge_projects" or request.op == "merge_lanes" then
+      -- The source is gone: the row that took its tasks is the sensible selection.
+      after = function() if tree_active() then records:select_id(request.id) end end
+    end
     -- Keep a fold that was made while the write ran.
-    load_page{ keep_content = request.op ~= "delete", fold = state.fold_request }
+    load_page{ keep_content = request.op ~= "delete", fold = state.fold_request, after = after }
+    local text = structure.notice(data, request)
+    if text then app:notify(text, "success") end
   end,
 }
 function app:on_key(key)

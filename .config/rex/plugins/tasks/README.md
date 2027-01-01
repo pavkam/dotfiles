@@ -193,6 +193,23 @@ its lanes, tasks, comments, history, file scopes, reminders and artifact referen
 The files those references point to stay in place. Deleting the last project leaves
 History empty.
 
+**Ctrl+P** also offers these for the selected project or lane, in the Progress
+tree or in its Details. They are not offered on a read-only board, and each asks
+first with Cancel as the default:
+
+- **Merge project into…** picks another open project, asks whether lanes with the
+  same title are joined, and says that the project disappears. The board returns
+  the counts, which the notice repeats, and the row that took the lanes is selected.
+- **Compact project…** asks the board for a dry run first and shows the counts:
+  what is kept (tasks and their results) and what is removed (comments, history,
+  dependencies and coordination records). It cannot be undone.
+- **Merge lane into…** picks another lane of the same project.
+- **Set lane lead…** picks an agent from `mesh list`, or **No lead**. A lane with a
+  lead shows it with the agent glyph in the tree, in its row and in its Details.
+
+A refusal, such as an active team or a claimed task, shows as a notice that names
+what to finish first. Nothing has changed then.
+
 Use **↑ / ↓** to select a row. **← / →** fold or expand a branch and move
 between parents and children. Clicking a disclosure arrow also folds the branch.
 Progress keeps the tree full width. **Enter** or a double-click opens a lane
@@ -552,13 +569,76 @@ The clock retries delivery for about a day. The viewer remains available.
 | `team` | `project`, positive `wip`, optional project `version`. Start or resize the team without dropping below active usage. |
 | `join` | `project`. Register this block as pending or refresh its existing entry. |
 | `assign` | `project`, numeric `member`, `role=builder\|reviewer\|ux\|remove`, optional `lane` and project `version`. |
-| `give` | Task `id`, Mesh `assignee` (empty to clear), optional task `version`. Task creation also accepts `assignee`. |
+| `give` | Task or lane `id`, Mesh `assignee` (empty to clear), optional `version`. On a lane it sets the [lane lead](#merge-compact-and-delegate). Task creation also accepts `assignee`, and lane creation `lead`. |
 | `ask`, `answer` | Task ID for a question, question comment ID for its answer, both in `id`. Supply `description`. |
 | `request_decision` | Task `id`, current `version`, `questions` as a JSON array encoded in a string, optional `assignee` and optional open member question ID in `question`. Moves the task to Needs decision. |
 | `ttl` | Task `id`, current `version` and positive integer `ttl` for the total return limit. The task reports remaining `ttl` and original `return_limit`. |
 | `review` | Task `id`, submitted task `version` and findings in `description`. Returns the review comment. |
 | `recover` | `project`, current project `version`, replacement reason in `description`. Returns the team snapshot. |
-| `brief`, `wait` | With `project`, includes `team` on managed projects. Read empty lists as absent or empty collections in Rex JSON. |
+| `brief`, `wait` | With `project`, includes `team` on managed projects, with each lane's lead under `lane_leads`. Read empty lists as absent or empty collections in Rex JSON. |
+
+## Merge, compact and delegate
+
+Three operations change the shape of a board, and a lane can have a lead. They run under the
+board lock like every other write, also on a master or another computer, and a team project
+accepts them from its lead only.
+
+```sh
+project merge TARGET SOURCE [SOURCE …] [--join-lanes]   # each source in turn, one line each in the reply
+project merge-lanes TARGET_LANE SOURCE_LANE [SOURCE_LANE …]
+project compact PROJECT [--dry-run]
+project lane PROJECT "Docs" --lead docs-dev              # a new lane with a lead
+project assign LANE docs-dev                             # name or change the lead. --anyone clears it
+```
+
+**Merge projects.** Every lane of the source, with its tasks, comments and artifacts, moves under the
+target. IDs stay, so links, cursors and open records keep working. With `--join-lanes` a source lane
+whose title equals a target lane's, ignoring case, is merged into that lane as `merge-lanes` does.
+The source's own comments move too, and its description becomes a comment of the target that starts
+with “Merged project #S “Title””. Its project prerequisites move to the target, without the links that
+would point the target at itself. Watches move. Events of the moved work now belong to the target
+project, so its History and timeline show them, and one `merged` event records the merge. The
+source project is then removed the way delete removes one, without what moved. The target may have a
+team. Moved tasks are new work in it, with the usual return budget.
+
+The board refuses, and changes nothing, when the source equals the target, when either is not a project,
+or when the source has live coordination that a move would orphan: an active team, a registered
+coordinator, open reminders, or tasks claimed in progress, in review, integrating or blocked by an
+owner. Finish the source with `project finish`, or release the claims and cancel the reminders, first.
+A project prerequisite cycle that the merge would create also refuses it.
+
+**Merge lanes.** Both lanes must belong to the same project. Tasks keep their claims, status,
+prerequisites and file scopes. Lane comments and artifacts, watches and team members restricted to
+the source lane move to the target lane. The target keeps its own time limits, and takes the source's
+lane lead only when it has none. The source lane is removed. One `merged` event records it.
+
+**Compact.** Throws away what was intermediary and keeps what the work was and what came of it. It
+keeps the project, its lanes and its tasks with their IDs, titles, descriptions, status, priority,
+color, icon and `superseded_by`, every live artifact, and for a closed task without an artifact its
+last comment as the result. It removes all other comments, every history and timeline event of the
+project (one `compacted` event stays, with the counts), dependencies of its items, watches, read
+positions, reminders and deliveries, team state, file scopes, comment requests, inquiry receipts,
+claims and assignments, lane leads and detached artifacts. Dependencies that other projects have
+on its tasks stay. Unfinished tasks keep their description. The versions of the kept items change, so
+an editor that holds an older one has to read again. Compact is the only operation that discards
+history without deleting the project, and it cannot be undone.
+
+It refuses while the project has an active team, a coordinator, claimed tasks, or tasks that wait for a
+decision, and says to run `project finish` or settle them first. `--dry-run` reports the same counts
+and changes nothing.
+
+**Lane leads.** A lane can name a lead: a Mesh agent by name or address, or `human`, resolved like a
+task `assignee`. The project lead sets it with `project lane … --lead`, `project assign LANE TARGET` or
+the `give` operation, and clears it with an empty target. The lead of a lane hears about the lane's
+tasks instead of the project lead: questions, submissions, reviews, returned claims and the
+second [time limit](#time-limits) alert. The project lead still hears about blocked tasks, and about
+escalations and decisions. In a team, the lane lead, when it is a Rex pane, has the lead's rights for
+the tasks of that lane only. It answers questions, moves tasks, edits, plans and assigns them,
+creates tasks in the lane, and gives roles restricted to the lane to pending members or releases the
+ones restricted to it. Integrating, closing reviewed work, the lane itself, other lanes and finishing the
+project stay with the project lead. A lead outside Rex, or `human`, is told but holds no rights.
+`list kind=lane`, `show`, `brief` and the team roster return each lead as `lead`, and `project show`
+lists it beside the lane.
 
 ## Plan and claim work
 
@@ -590,14 +670,16 @@ project tasks PROJECT --lane LANE --status todo
 
 | Command | Tells |
 | --- | --- |
-| `join`, `ask`, `review` | The lead |
-| `submit` | The reviewers of the lane and the lead |
+| `join` | The lead |
+| `ask`, `review` | The lead of the task's lane, or the project lead when the lane has none |
+| `submit` | The reviewers of the lane and the lead of the lane, or the project lead |
 | `answer` | Who asked |
 | `assign PROJECT MEMBER ROLE` | The member |
-| `move` | The task's owner, when someone else moves it, except to integrating. The lead, when the owner blocks or returns it |
+| `assign LANE TARGET`, `lane … --lead TARGET` | The new lane lead |
+| `move` | The task's owner, when someone else moves it, except to integrating. The lead of the lane, or the project lead, when the owner returns it. Both leads, when the owner blocks it |
 | `finish` | Every member |
 
-`show` adds the mesh address of the lead, the members and whoever asked a question. `project --help` lists all commands.
+`merge`, `merge-lanes` and `compact` tell nobody. `show` adds the mesh address of the lead, the members and whoever asked a question, and lists each lane with its lead. `project --help` lists all commands.
 
 ### Operations
 
@@ -614,7 +696,7 @@ acknowledgements belong to the caller's block.
 
 | Operation | Arguments and result |
 | --- | --- |
-| `create` | `kind=project\|lane\|task\|comment`. A lane takes a project `parent`, a task takes a lane, and a comment takes a project, lane or task. Work items require `title`. A comment requires its body in `description`. A project or lane takes the [time limits](#time-limits) `blocked_minutes`, `progress_minutes` and `review_minutes`, from 1 to 525600. |
+| `create` | `kind=project\|lane\|task\|comment`. A lane takes a project `parent` and an optional `lead`, a task takes a lane, and a comment takes a project, lane or task. Work items require `title`. A comment requires its body in `description`. A project or lane takes the [time limits](#time-limits) `blocked_minutes`, `progress_minutes` and `review_minutes`, from 1 to 525600. |
 | `get`, `update` | `id`. Update any combination of `title`, `description`, `color` (#RRGGBB), `icon`, the task's `status` and `superseded_by`, or the time limits of a project or lane, where 0 removes one. Pass the last observed `version` to detect intervening changes. Projects and lanes return the limits that apply as `time_limits`. A timed task returns `status_since`, `limit_minutes` and the Unix time of the next step as `timeout_due`. `timeout_stage` is `owner` or `lead` once they were warned, `timeout_lead_next` is true while the next warning goes to a lead other than the owner, and `timeout_missed` is true if that message did not arrive. `show`, `list`, `claim` and the `tree`, `work` and `details` screens return the task fields too. |
 | `set_limits` | Project or lane `id`, current `version` and one or more time limits. For the interactive board only. |
 | `show` | `id`. Returns `item` and the first 100 entries of each related list under `pages` in one board read. Lanes have comments, artifacts and tasks. Tasks have comments, artifacts, needs, paths and conflicts. `project show` fetches any remaining pages. |
@@ -644,6 +726,9 @@ acknowledgements belong to the caller's block.
 | `search` | Pass `query` and the active `tab`, with its `id` or timeline `actor_event` when applicable. Results use the same cursor and scope as the tab. Search on `tree` includes folded work and comments within the requested scope and pages by item ID. In the viewer, press **/** and type. The active tab updates after a short pause. **Enter** opens the selected match and **Esc** restores the original list. |
 | `screen` | Optional item `id`, `tab`, `limit`, `cursor`. Root API views are `projects`, `tree`, `history`, `timeline`, `inbox`, and `ready`. Record API views include `details`, `work`, `comments`, `dependencies`, `history`, `timeline`, `artifacts`, `scopes`, and `conflicts` where applicable. Timeline accepts the same `actor_event` filter as the API. The root `tree` tab returns rows in outline order plus ancestor `context` on continuation pages. Pass `folded` as comma-separated branch IDs to hide their descendants. On the same view, pass the last `revision` as `since` and any `watch_revision` as `since_watch` to detect both public and private changes. With `screen` or `revision`, use `since` and `timeout=0..60` to wait for a commit. |
 | `cancel` | Task or lane `id`, optional `version`. Cancels the task, or every unfinished task in the lane. Finished tasks keep their status. |
+| `merge_projects` | Target project `id`, source project `from`, optional target `version` and `join_lanes`. Returns `{merged: {project, from, lanes, tasks}, item}`. See [Merge, compact and delegate](#merge-compact-and-delegate). |
+| `merge_lanes` | Target lane `id`, source lane `from` in the same project, optional target `version`. Returns `{merged: {lane, from, tasks}, item}`. |
+| `compact` | Project `id`, optional `version` and `dry_run`. Returns `{compacted: {project, lanes, tasks, removed: {comments, events, artifacts, links, other}}, dry_run}`. Irreversible. |
 | `delete` | Project `id`, optional `version`. Permanently removes the project, its descendants, history and coordination data. Releases dependencies on the deleted work. |
 
 Use `tab=tree` for the board. The API also accepts `tab=projects` for clients that need a project summary. Pass a project `id` to scope `tree`, `history`, `timeline`, `inbox` and `ready` to that project.

@@ -293,6 +293,99 @@ class ProjectCommand(Cluster):
                               (("edit", lane), "Name something to change")):
             self.assertIn(problem, self.project("agent-lead", *args, error=True))
 
+    def test_a_lane_lead_hears_and_answers_for_its_lane(self):
+        lead, builder, dev = "agent-lead", "agent-builder", "agent-dev"
+        for agent in (lead, builder, dev):
+            self.join("a", agent)
+        project = self.project(lead, "create", "Docs", "--wip", "1")["id"]
+        lane = self.project(lead, "lane", project, "Guides", "--lead", dev)
+        self.assertEqual(lane["lead"], "agent-dev@a")
+        self.assertEqual(lane["told"], [{"to": "agent-dev@a", "status": "received"}])
+        self.assertIn(f"You lead lane #{lane['id']}", self.mail(dev)[0][1])
+        other = self.project(lead, "lane", project, "Other")
+        self.assertNotIn("lead", other)
+        member = self.project(builder, "join", project)["member"]
+        self.project(lead, "assign", project, member, "builder")
+        self.mail(lead), self.mail(builder)
+        task = self.project(lead, "task", lane["id"], "Write", "--ready")["id"]
+        self.project(builder, "claim", project)
+        shown = self.project(lead, "show", project)
+        self.assertEqual([(row["id"], row.get("lead")) for row in shown["lanes"]],
+                         [(lane["id"], "agent-dev@a"), (other["id"], None)])
+        self.assertEqual(shown["team"]["lane_leads"], [{"lane": lane["id"], "title": "Guides", "lead": "agent-dev@a"}])
+        self.assertEqual(self.project(lead, "show", lane["id"])["item"]["lead"], "agent-dev@a")
+        self.assertEqual(self.project(lead, "api", "list", "kind=lane", f"project={project}")["items"][0]["lead"],
+                         "agent-dev@a")
+
+        question = self.project(builder, "ask", task, "Which tone?")
+        self.assertEqual([t["to"] for t in question["told"]], ["agent-dev@a"])
+        self.assertIn("Which tone?", self.mail(dev)[0][1])
+        self.assertEqual(self.mail(lead), [])
+        answered = self.project(dev, "answer", question["id"], "Plain")
+        self.assertEqual(answered["told"][0]["to"], "agent-builder@a")
+        self.assertIn("Plain", self.mail(builder)[0][1])
+        self.assertIn("Only the team lead", self.project(dev, "assign", project, member, "reviewer", error=True))
+        blocked = self.project(builder, "move", task, "blocked")
+        self.assertEqual([t["to"] for t in blocked["told"]], ["agent-dev@a", "agent-lead@a"])
+        self.assertIn("is now blocked", self.mail(lead)[0][1])
+        self.mail(dev)
+        self.project(dev, "move", task, "in-progress")
+        submitted = self.project(builder, "submit", task, "abc", "--evidence", "ok")
+        self.assertEqual([t["to"] for t in submitted["told"]], ["agent-dev@a"])
+        self.assertIn("No reply needed", self.mail(dev)[0][1])
+        self.assertEqual(self.mail(lead), [])
+        self.assertIn("project lead", self.project(dev, "move", task, "integrating", error=True))
+
+        self.assertEqual(self.project(lead, "assign", lane["id"], "--anyone")["kind"], "lane")
+        self.assertNotIn("lead", self.project(lead, "show", lane["id"])["item"])
+        moved = self.project(lead, "assign", other["id"], "agent-dev")
+        self.assertEqual((moved["lead"], moved["told"][0]["to"]), ("agent-dev@a", "agent-dev@a"))
+
+    def test_merge_and_compact_commands(self):
+        lead = "agent-lead"
+        self.join("a", lead)
+        target = self.project(lead, "create", "Target")["id"]
+        source = self.project(lead, "create", "Source", "--description", "Why")["id"]
+        third = self.project(lead, "create", "Third")["id"]
+        build = self.project(lead, "lane", target, "Build")["id"]
+        twin = self.project(lead, "lane", source, "build")["id"]
+        docs = self.project(lead, "lane", third, "Docs")["id"]
+        self.project(lead, "task", build, "One", "--ready")
+        moved = self.project(lead, "task", twin, "Two", "--ready")["id"]
+        self.project(lead, "task", docs, "Three")
+        self.project(lead, "comment", moved, "A remark")
+        merged = self.project(lead, "merge", target, source, third, "--join-lanes")
+        self.assertEqual(merged["merged"], [{"project": target, "from": source, "lanes": 1, "tasks": 1},
+                                            {"project": target, "from": third, "lanes": 1, "tasks": 1}])
+        self.assertEqual(merged["item"]["id"], target)
+        self.assertEqual(self.project(lead, "show", moved)["item"]["project"], target)
+        self.assertEqual([p["id"] for p in self.project(lead, "list")], [target])
+        shown = self.project(lead, "show", target)
+        self.assertEqual(sorted(row["title"] for row in shown["lanes"]), ["Build", "Docs"])
+        notes = self.project(lead, "api", "list", "kind=comment", f"parent={target}")["items"]
+        self.assertIn(f"Merged project #{source}", notes[0]["description"] + notes[-1]["description"])
+        fresh = self.project(lead, "lane", target, "Spare")["id"]
+        self.assertIn("different", self.project(lead, "merge", target, target, error=True))
+        self.assertIn("different", self.project(lead, "merge-lanes", build, build, error=True))
+        spare = self.project(lead, "lane", target, "Spare two")["id"]
+        self.assertEqual(self.project(lead, "merge-lanes", build, fresh, "999", error=True),
+                         f"Merged #{fresh}, but then #999: No matching item #999")
+        self.assertEqual(self.project(lead, "merge-lanes", build, spare, docs)["merged"],
+                         [{"lane": build, "from": spare, "tasks": 0}, {"lane": build, "from": docs, "tasks": 1}])
+        self.assertEqual(len(self.project(lead, "tasks", target)), 3)
+
+        plan = self.project(lead, "compact", target, "--dry-run")
+        self.assertTrue(plan["dry_run"])
+        self.assertEqual(plan["compacted"]["removed"]["comments"], 3)
+        self.assertEqual(len(self.project(lead, "show", moved)["comments"]), 1)
+        self.project(lead, "api", "coordinate", f"id={target}")
+        self.assertIn("registered coordinator", self.project(lead, "compact", target, error=True))
+        self.project(lead, "api", "uncoordinate", f"id={target}")
+        done = self.project(lead, "compact", target)
+        self.assertEqual((done["dry_run"], done["compacted"]["removed"]["comments"]), (False, 3))
+        self.assertNotIn("comments", self.project(lead, "show", moved))
+        self.assertEqual(len(self.project(lead, "tasks", target)), 3)
+
 
 if __name__ == "__main__":
     import unittest

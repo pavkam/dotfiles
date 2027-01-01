@@ -13,7 +13,7 @@ from pathlib import Path
 
 from .. import _output as output
 from ..mesh import MeshError, hostname, identity, service
-from . import human, jsonx, questions, remote, timeouts
+from . import assignment, human, jsonx, questions, remote, timeouts
 from .engine import show_lists
 from .values import Failure
 
@@ -29,10 +29,10 @@ WAIT_AWAY = 12
 # Seconds until a wait asks an unreachable board again.
 AGAIN = 5
 # Display details that say nothing to an agent.
-NOISE = {"deleted", "satisfied", "color", "icon", "pane_program", "owner_program"}
+NOISE = {"deleted", "satisfied", "color", "icon", "pane_program", "owner_program", "lead_endpoint", "lead_id", "lead_host"}
 
 # The fields of a reply that hold the ID of an item.
-ITEMS = {"id", "item", "subject_id", "project", "lane", "parent", "task", "question", "requires", "superseded_by", "decision_question"}
+ITEMS = {"id", "item", "from", "subject_id", "project", "lane", "parent", "task", "question", "requires", "superseded_by", "decision_question"}
 # The fields of an API call that take a number from a reply.
 NUMBERS = ITEMS | {"cursor", "artifact", "actor_event"}
 # Stands for the computer in a message until its reader is known. No text of an agent can contain it.
@@ -187,10 +187,11 @@ class Board:
         told, seen = [], {self.block}
         for person in filter(None, people):
             block = bare(person.get("block_id"))
-            if not block or block in seen:
+            key = block or person.get("address")
+            if not key or key in seen:
                 continue
-            seen.add(block)
-            address = self.address(block)
+            seen.add(key)
+            address = person.get("address") or self.address(block)
             row = {"to": address or person.get("pane_name") or block}
             told.append(row)
             try:
@@ -210,6 +211,25 @@ class Board:
 
 def leader(brief):
     return (brief.get("team") or {}).get("lead") or brief.get("coordinator")
+
+
+def lane_person(address, endpoint):
+    endpoint = endpoint or ""
+    return {"address": address, "pane_name": assignment.name(address),
+            "block_id": endpoint[4:] if endpoint.startswith("rex:") else ""}
+
+
+def delegate(brief, lane):
+    """Whom a lane's lead is, to tell like a person, or None when the project lead keeps the lane."""
+    row = next((r for r in rows(brief.get("items")) if r["id"] == lane), None)
+    if not row or not row.get("lead"):
+        return None
+    return lane_person(row["lead"], row.get("lead_endpoint"))
+
+
+def leads(brief, lane):
+    """Who hears about a task of this lane: its lane lead, or else the project lead."""
+    return [delegate(brief, lane) or leader(brief)]
 
 
 def named(item):
@@ -297,7 +317,18 @@ def create(board, args):
 
 
 def lane(board, args):
-    return board.call("create", kind="lane", parent=args.project, title=args.title, description=args.description, **limits(args))
+    item = board.call("create", kind="lane", parent=args.project, title=args.title, description=args.description,
+                      lead=args.lead, **limits(args))
+    return saved(item, lambda: lead_told(board, item))
+
+
+def lead_told(board, item):
+    """Tell a new lane lead what it leads. The lane is already saved, so a problem is only reported."""
+    if not item.get("lead"):
+        return []
+    return board.tell([lane_person(item["lead"], item.get("lead_endpoint"))],
+                      f"You lead lane #{item['id']} “{line(item['title'], 80)}” of project #{item['project']}. Read it with "
+                      f"project show {cmd(item['id'])}. The project lead keeps integration and finishing. No reply needed.")
 
 
 def after(item, step):
@@ -357,7 +388,9 @@ def move(board, args):
         owner = {"block_id": before.get("owner_block"), "pane_name": before.get("owner_pane_name")}
         told = board.tell([owner], news + " No reply needed.") if status != "integrating" else []
         if bare(before.get("owner_block")) == board.block and status in ("blocked", "todo", "backlog"):
-            told += board.tell([leader(board.brief(item["project"]))], news)
+            brief = board.brief(item["project"])
+            # The project lead hears about every blocked task, whoever leads the lane.
+            told += board.tell([*leads(brief, item["lane"]), *([leader(brief)] if status == "blocked" else [])], news)
         return told
     return saved(item, tell)
 
@@ -379,7 +412,7 @@ def ask(board, args):
 
     def tell():
         item, brief = board.together(lambda: board.call("get", id=args.task), lambda: board.brief(note["project"]))
-        return board.tell([leader(brief)], f"Question #{note['id']} on {named(item)}: {quoted(args.text, note['id'])} "
+        return board.tell(leads(brief, item["lane"]), f"Question #{note['id']} on {named(item)}: {quoted(args.text, note['id'])} "
                                            f"Answer with project answer {cmd(note['id'])} TEXT.")
     return saved(note, tell)
 
@@ -413,13 +446,13 @@ def submit(board, args):
         what = f"{named(item).capitalize()} is submitted at version {item['version']}: {line(args.location, 300)}."
         return [*board.tell(reviewers, f"{what} Review exactly that, then run "
                                        f"project review {cmd(item['id'])} {item['version']} TEXT."),
-                *board.tell([leader(brief)], f"{what} See project show {cmd(item['id'])}. No reply needed.")]
+                *board.tell(leads(brief, item["lane"]), f"{what} See project show {cmd(item['id'])}. No reply needed.")]
     return saved(item, tell)
 
 
 def review(board, args):
     note = board.call("review", id=args.task, version=args.version, description=args.text)
-    return saved(note, lambda: board.tell([leader(board.brief(note["project"]))], (
+    return saved(note, lambda: board.tell(leads(board.brief(note["project"]), note["lane"]), (
         f"Review of task #{args.task} at version {args.version} is comment #{note['id']}. "
         f"Read it with project show {cmd(args.task)}. No reply needed.")))
 
@@ -446,7 +479,8 @@ def assign(board, args):
     if not args.role:
         if bool(args.member) == args.anyone or args.lane:
             raise Failure("Use project assign TASK TARGET, project assign TASK --anyone, or project assign PROJECT MEMBER ROLE.")
-        return board.call("give", id=args.project, assignee=args.member or "", version=args.version)
+        item = board.call("give", id=args.project, assignee=args.member or "", version=args.version)
+        return saved(item, lambda: lead_told(board, item)) if item["kind"] == "lane" else item
     if args.anyone or not args.member or not args.member.isdecimal() or not int(args.member):
         raise Failure("Use project assign PROJECT MEMBER ROLE with a positive member number.")
     args.member = int(args.member)
@@ -476,6 +510,36 @@ def finish(board, args):
     except Failure as error:
         reply["warning"] = f"The project is finished, but you still watch it: {error}"
     return reply
+
+
+def merge(board, args):
+    """Each source in turn. A failure says which ones are already in, since those stay merged."""
+    done = []
+    for source in args.sources:
+        try:
+            reply = board.call("merge_projects", id=args.target, join_lanes=True if args.join_lanes else None,
+                               **{"from": source})
+        except Failure as error:
+            raise Failure(f"Merged {', '.join('#%d' % m['from'] for m in done)}, but then #{source}: {error}"
+                          if done else str(error)) from None
+        done.append(reply["merged"])
+    return {"merged": done, "item": reply["item"]}
+
+
+def merge_lanes(board, args):
+    done = []
+    for source in args.sources:
+        try:
+            reply = board.call("merge_lanes", id=args.target, **{"from": source})
+        except Failure as error:
+            raise Failure(f"Merged {', '.join('#%d' % m['from'] for m in done)}, but then #{source}: {error}"
+                          if done else str(error)) from None
+        done.append(reply["merged"])
+    return {"merged": done, "item": reply["item"]}
+
+
+def compacting(board, args):
+    return board.call("compact", id=args.project, dry_run=True if args.dry_run else None)
 
 
 def wait(board, args):
@@ -550,11 +614,16 @@ def parser():
   project list
   project create "Search indexing" --wip 1
   project lane 12 "Index"
+  project lane 12 "Docs" --lead docs-dev
   project task 13 "Build index" --path search:src/index --ready
   project edit 13 --progress-minutes 120
   project claim 12
   project assign 14 search-dev
   project assign 15 human
+  project assign 16 docs-dev
+  project merge 12 13 14 --join-lanes
+  project merge-lanes 16 17
+  project compact 12 --dry-run
   project escalate 14 --questions '[{"type":"single","prompt":"Where should the index live?","options":["Memory","Disk"]}]'
   project comment 14 "Approach: rebuild in place"
   project submit 14 1a2b3c4 --evidence "Index tests passed"
@@ -623,6 +692,8 @@ A TEXT, --description, --evidence, --text or --questions of - is read from stand
     command = sub(lane, "Add a lane to a project.", "project")
     command.add_argument("title")
     command.add_argument("--description")
+    command.add_argument("--lead", metavar="TARGET",
+                         help="a Mesh agent or address, or human, that leads the lane for the project lead")
     timed(command)
     command = sub(task, "Add a task to a lane. It starts in backlog unless ready or asking for a decision.", "lane")
     command.add_argument("title")
@@ -659,13 +730,30 @@ A TEXT, --description, --evidence, --text or --questions of - is read from stand
     sub(team, "Start a team that you lead, or change its size.", "project").add_argument(
         "--wip", type=positive, required=True, help="how many tasks may be in progress at once")
     sub(join, "Join the team of a project. Tells the lead.", "project")
-    command = sub(assign, "Assign a task to a Mesh agent, including human or yourself (me), or give a team member a role.")
-    command.add_argument("project", type=item_id, metavar="ID", help="task ID, or project ID for a team role")
+    command = sub(assign, "Assign a task to a Mesh agent, including human or yourself (me), name the lead of a lane, "
+                          "or give a team member a role.")
+    command.add_argument("project", type=item_id, metavar="ID",
+                         help="task ID, lane ID to name its lead, or project ID for a team role")
     command.add_argument("member", nargs="?", metavar="TARGET", help="Mesh name or address, or a member number with ROLE")
     command.add_argument("role", nargs="?", choices=ROLES)
     command.add_argument("--lane", type=item_id, help="restrict a team role to this lane")
-    command.add_argument("--anyone", action="store_true", help="clear a task assignment")
+    command.add_argument("--anyone", action="store_true", help="clear a task assignment or a lane lead")
     command.add_argument("--version", type=positive, help="refuse if somebody changed it since this version")
+    command = sub(merge, "Merge projects into one: the lanes, tasks, comments and artifacts of each SOURCE move to TARGET "
+                         "with their IDs, and the source projects are removed. Refused for a source that has a team, a "
+                         "coordinator, open reminders or claimed tasks.", "target")
+    command.add_argument("sources", type=item_id, nargs="+", metavar="SOURCE")
+    command.add_argument("--join-lanes", action="store_true",
+                         help="merge a source lane into the lane of the target that has the same title, ignoring case")
+    command = sub(merge_lanes, "Merge lanes of one project into one: the tasks, comments and artifacts of each SOURCE_LANE "
+                               "move to TARGET_LANE and the source lanes are removed.", name="merge-lanes")
+    command.add_argument("target", type=item_id, metavar="TARGET_LANE")
+    command.add_argument("sources", type=item_id, nargs="+", metavar="SOURCE_LANE")
+    command = sub(compacting, "Throw away the history of a project and keep what it did: its lanes, tasks, artifacts and "
+                              "the last comment of a closed task without one. Comments, events, dependencies, watches, "
+                              "reminders and claims go, for good. Refused while the project has a team, a coordinator or "
+                              "claimed tasks. Finish it first. This cannot be undone.", "project", name="compact")
+    command.add_argument("--dry-run", action="store_true", help="only report what it would keep and throw away")
     sub(finish, "Release the lead and the team of a finished project. Tells the members.", "project")
     sub(wait, "Wait for unread changes of a project. Run it in the background.", "project").add_argument(
         "--timeout", type=float, metavar="SECONDS", help="stop waiting after this time. The default is never")

@@ -39,6 +39,8 @@ def local_request(block, agent, request, pane, clock=True):
     if op in ("create", "give", "request_decision") and "assignee" in request:
         if op != "give" or request["assignee"] != "":
             request["assignee"] = assignment.resolve(request["assignee"], block)
+    if op == "create" and request.get("lead") and isinstance(request["lead"], str):
+        request["lead"] = assignment.resolve(request["lead"], block)
     state = request.get("status")
     claiming = op in ("claim", "queue") or (op == "update" and isinstance(state, str) and state in engine.ACTIVE)
     registration = assignment.registration(block) if claiming else None
@@ -70,7 +72,7 @@ def local_request(block, agent, request, pane, clock=True):
         # The transaction recomputes the deadlines after the operation, including
         # when a read discovers a file edit. Wake the clock only for schedule changes.
         result, before, state, outdated = files.transaction(path, engine.is_write(op), run)
-        changed = outdated or op in ("remind", "cancel_reminder", "delete") or before != reminders.deadlines(state)
+        changed = outdated or op in ("remind", "cancel_reminder", "delete", "merge_projects", "compact") or before != reminders.deadlines(state)
         if clock and (changed or not (waiting or polling)):
             reminders.ensure_clock(path, changed, outdated)
         return result
@@ -170,7 +172,7 @@ def request(args):
     agent = args[1] if len(args) > 1 else ""
     viewer = len(args) > 2 and args[2] == "--viewer"
     req.pop("_viewer_action", None)
-    if viewer and req.get("op") in ("block", "decide", "set_limits"):
+    if viewer and req.get("op") in ("block", "decide", "set_limits", "merge_projects", "merge_lanes", "compact", "give"):
         req["_viewer_action"] = True
     # A viewer opened from a pane asks for the board its agent works on, and
     # notes the board a person picked instead.

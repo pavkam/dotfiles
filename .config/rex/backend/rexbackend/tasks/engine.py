@@ -3,7 +3,7 @@ import re
 from collections import deque
 from itertools import islice
 
-from . import assignment, coordination, decisions, scheduling, system, team, timeline, timeouts
+from . import assignment, coordination, decisions, restructure, scheduling, system, team, timeline, timeouts
 from .values import (DEFAULTS, add_event, assign, clean, copy, event_record, events, fail, first, is_int,
                      item_record, lua_string, next_id, number, ordered, page_size, pair, prefix, same, trim,
                      casefold, version)
@@ -25,7 +25,7 @@ FIELDS = "title description color icon status superseded_by " + " ".join(timeout
 EDITABLE = words(FIELDS)
 PAGING = "limit cursor"
 OPTIONS = {
-    "create": "kind parent ttl questions assignee request_id request_since " + FIELDS, "update": "id version " + FIELDS,
+    "create": "kind parent ttl questions assignee lead request_id request_since " + FIELDS, "update": "id version " + FIELDS,
     "delete": "id version", "cancel": "id version",
     "depend": "id requires", "undepend": "id requires", "get": "id", "show": "id",
     "list": "kind parent project lane status " + PAGING,
@@ -34,6 +34,7 @@ OPTIONS = {
     "screen": "id tab since since_watch folded actor_event timeout hide_finished " + PAGING,
     "revision": "id since timeout",
     "give": "id assignee version",
+    "merge_projects": "id from version join_lanes", "merge_lanes": "id from version", "compact": "id version dry_run",
     "claim": "project lane task", "queue": "project lane revision " + PAGING, "prioritize": "id priority version",
     "scope": "id repo path version", "unscope": "id repo path version", "scopes": "id " + PAGING,
     "conflicts": "id " + PAGING,
@@ -49,7 +50,7 @@ OPTIONS.update(decisions.OPTIONS)
 OPTIONS.update(timeouts.OPTIONS)
 OPTIONS = {op: words(keys) for op, keys in OPTIONS.items()}
 WRITES = words("create update delete cancel depend undepend give claim prioritize scope unscope watch unwatch ack "
-               "attach detach coordinate uncoordinate remind cancel_reminder") | (
+               "attach detach coordinate uncoordinate remind cancel_reminder merge_projects merge_lanes compact") | (
                    set(team.OPTIONS) | set(decisions.OPTIONS) | set(timeouts.OPTIONS))
 SCHEDULED = words("claim queue prioritize scope unscope scopes conflicts")
 COORDINATED = words("watch unwatch watches inbox wait ack attach detach artifacts coordinate uncoordinate brief")
@@ -175,7 +176,7 @@ def recompute(t, item, links):
 SEARCH_KEYS = ("title", "description", "kind", "id", "effective_status", "agent", "owner_agent",
                "pane_name", "owner_pane_name", "at", "block_id", "action", "changes", "summary", "detail",
                "subject_title", "category", "notification", "path", "repo", "location", "relation",
-               "decision_request", "project_title", "assignee")
+               "decision_request", "project_title", "assignee", "lead")
 
 
 def contains(text, needle):
@@ -471,6 +472,10 @@ class Tracker:
         decisions.initialize(self, row, args)
         if "assignee" in args:
             row.update(assignment.fields(self, row, args["assignee"]))
+        if args.get("lead"):
+            if kind != "lane":
+                fail("Only a lane has a lead")
+            row.update(assignment.lead_fields(args["lead"]))
         if kind == "task" and row["status"] in ACTIVE:
             row["owner_block"], row["owner_agent"], row["owner_pane_name"] = self.block, self.agent, self.pane_name
             row["owner_program"] = self.pane_program
@@ -546,13 +551,7 @@ class Tracker:
 
         # Keep only the structural keys needed to resume a tree cursor or close
         # an open record. IDs and revisions must never point at different work.
-        for key in removed:
-            row = db.items[key]
-            marker = {k: row[k] for k in ("id", "kind", "project", "lane", "parent") if k in row}
-            marker["deleted"] = 1
-            db.state.setdefault("removed_files", {})[str(key)] = marker
-            db.items[key] = dict(DEFAULTS, **marker)
-        db.purged_items.update(removed)
+        restructure.bury(db, removed)
         db.purged_events.update(k for k, e in db.events.items() if e.get("project") == pid or e.get("item") in removed)
         for key in db.purged_events:
             db.events.pop(key, None)
@@ -624,6 +623,11 @@ class Tracker:
         version(item, args)
         if op == "delete":
             return self.delete_project(item)
+        if op in ("merge_projects", "merge_lanes", "compact"):
+            result = getattr(restructure, op)(self, item, args)
+            if "item" in result:
+                timeouts.annotate(self.db, result["item"])
+            return result
         if op == "cancel":
             self.cancel(item)
         elif op == "update":
@@ -877,8 +881,8 @@ class Tracker:
                     text = " ".join(lua_string(part) for part in (
                         row["kind"], "#%d" % row["id"], row.get("title"), row.get("description"),
                         row.get("effective_status"), row.get("decision_request"), row.get("assignee"),
-                        assignment.name(row.get("assignee")), row.get("agent"), row.get("owner_agent"),
-                        row.get("pane_name"), row.get("owner_pane_name")))
+                        assignment.name(row.get("assignee")), row.get("lead"), assignment.name(row.get("lead")),
+                        row.get("agent"), row.get("owner_agent"), row.get("pane_name"), row.get("owner_pane_name")))
                     if contains(text, needle):
                         rows.append(row)
             result = self.page(rows, args)
@@ -901,7 +905,7 @@ class Tracker:
                             not isinstance(value, bool) and isinstance(value, (int, float)) and value == 0):
                         continue
                     text = search_literal(value) if isinstance(value, (list, dict)) else lua_string(value)
-                    if contains(text, needle) or key == "assignee" and contains(assignment.name(text), needle):
+                    if contains(text, needle) or key in ("assignee", "lead") and contains(assignment.name(text), needle):
                         hits.append(row)
                         break
             if hits or data.get("next_cursor") is None:
@@ -1072,13 +1076,13 @@ class Tracker:
                 fail(key + " cannot be null")
         if args.get("limit") is not None:
             page_size(args)
-        for key in ("cursor", "id", "actor_event"):
+        for key in ("cursor", "id", "actor_event", "from"):
             if args.get(key) is not None:
                 number(args[key], key)
         for key in ("folded", "tab"):
             if args.get(key) is not None:
                 clean(args[key], key)
-        for key in ("hide_finished", "live"):
+        for key in ("hide_finished", "live", "join_lanes", "dry_run"):
             if args.get(key) is not None and not isinstance(args[key], bool):
                 fail(key + " must be a boolean")
         if args.get("since_watch") is not None and (not is_int(args["since_watch"]) or args["since_watch"] < 0):

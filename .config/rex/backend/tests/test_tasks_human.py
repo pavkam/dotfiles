@@ -47,6 +47,26 @@ class Views(unittest.TestCase):
         self.assertNotIn(ESCAPE, self.shown("show", {"item": task}, tty=True, NO_COLOR="1"))
         self.assertNotIn(ESCAPE, self.shown("show", {"item": task}, tty=True, TERM="dumb"))
 
+    def test_merges_compactions_and_lane_leads_read_as_text(self):
+        target = {"kind": "project", "id": 1, "title": "Target", "effective_status": "open"}
+        text = self.shown("merge", {"merged": [{"project": 1, "from": 2, "lanes": 3, "tasks": 4}], "item": target})
+        for part in ("merged project #2 into #1: 3 lanes, 4 tasks", "project #1", "Target"):
+            self.assertIn(part, text)
+        lane = {"kind": "lane", "id": 5, "title": "Docs", "effective_status": "open"}
+        text = self.shown("merge-lanes", {"merged": [{"lane": 5, "from": 6, "tasks": 2}], "item": lane})
+        self.assertIn("merged lane #6 into #5: 2 tasks", text)
+        body = {"project": 1, "lanes": 2, "tasks": 9, "removed": {"comments": 5, "events": 40, "artifacts": 0, "links": 3, "other": 7}}
+        text = self.shown("compact", {"compacted": body, "dry_run": True})
+        for part in ("Would compact project #1 (dry run, nothing changed)", "kept 2 lanes and 9 tasks",
+                     "would throw away 5 comments, 40 events, 0 detached artifacts, 3 dependencies"):
+            self.assertIn(part, text)
+        self.assertIn("Compacted project #1", self.shown("compact", {"compacted": body, "dry_run": False}))
+        led = {"kind": "lane", "id": 5, "title": "Docs", "effective_status": "open", "lead": "docs-1234abcd-1234-1234-1234-123456789abc@hub"}
+        roster = self.shown("show", {"item": target, "lanes": [led], "team": {"wip": 1, "used": 0, "lane_leads": [
+            {"lane": 5, "title": "Docs", "lead": "docs@hub"}]}})
+        self.assertIn("lead docs@hub", roster)
+        self.assertIn("lane lead docs@hub", roster)
+
     def test_lists_events_and_the_rest(self):
         rows = [{"kind": "project", "id": 1, "title": "Search", "effective_status": "open", "total": 4, "completed": 1},
                 {"board": "hub", "error": "Not reachable\x1b[1m"}]

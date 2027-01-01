@@ -8,7 +8,7 @@ import math
 import re
 import time
 
-from . import coordination, scheduling
+from . import assignment, coordination, scheduling
 from .values import Failure, events, fail, is_int, number, pair, prefix, version
 
 DEFAULT, MOST = 60, 525600
@@ -78,10 +78,18 @@ def lead_of(db, project):
     return row or {}
 
 
+def lead_for(db, item):
+    """The lead who hears about a task: the one of its lane, except for a blocked task, which the project lead hears of."""
+    lane = assignment.lane_block(db.items.get(item.get("lane")))
+    if lane and item.get("effective_status") != "blocked":
+        return lane
+    return lead_of(db, item["project"]).get("block_id") or ""
+
+
 def timer(db, item, old, now):
     """Where a timed task stands, or None without anyone to tell. old is its last timer. A stage lasts only while the
     status entry, the owner and the passed limit do."""
-    owner, lead = item.get("owner_block") or "", lead_of(db, item["project"]).get("block_id") or ""
+    owner, lead = item.get("owner_block") or "", lead_for(db, item)
     if not owner and not lead:
         return None
     entry, at = entered(db, item)
@@ -142,8 +150,7 @@ def annotate(db, item):
                 item["status_since"] = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(row["since"]))
             if row.get("stage"):
                 item["timeout_stage"] = row["stage"]
-                if row["stage"] == "owner" and row["owner"] and lead_of(db, item["project"]).get("block_id") not in (
-                        None, "", row["owner"]):
+                if row["stage"] == "owner" and row["owner"] and lead_for(db, item) not in ("", row["owner"]):
                     item["timeout_lead_next"] = True
                 if (notice(db, row) or {}).get("status") == "missed":
                     item["timeout_missed"] = True
@@ -172,6 +179,8 @@ def notice(db, row):
 def person(db, item, block):
     if block and block == item.get("owner_block"):
         return item.get("owner_pane_name") or item.get("owner_agent") or block
+    if block and block == assignment.lane_block(db.items.get(item.get("lane"))):
+        return assignment.name(db.items[item["lane"]].get("lead")) or block
     row = lead_of(db, item["project"])
     return row.get("pane_name") or row.get("agent") or block
 
@@ -191,7 +200,7 @@ def miss(t, row):
 def step(t, row, now):
     """One step for a task whose time has passed. Each one gives its own ten minutes."""
     db, item = t.db, t.item(row["task"])
-    owner, lead = row["owner"], lead_of(db, item["project"]).get("block_id") or ""
+    owner, lead = row["owner"], lead_for(db, item)
     if row.get("stage") == "lead" and row["to"] == (lead or owner):
         return reset(t, item, owner, lead, now)
     sent = notice(db, row)
@@ -331,7 +340,7 @@ def message(db, row, current, now):
     soon = "In " + left(current["due"], now)
     text += "%s has been %s for %s. The limit is %s. " % (
         name, state, duration(now - current["since"]), duration(current["minutes"] * 60))
-    lead = lead_of(db, item["project"]).get("block_id")
+    lead = lead_for(db, item)
     act = "%s, or return it with project move %s todo. " % (ADVICE[state], ref(item["id"]))
     longer = "project edit %s --%s-minutes N gives this lane longer. " % (ref(item["lane"]), FIELDS[state][:-8])
     end = ("the task needs a decision by the user, because no return is left after this one"

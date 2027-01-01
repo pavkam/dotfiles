@@ -34,6 +34,8 @@ def item(row, extra=""):
         tail.append("by " + (row.get("owner_pane_name") or row.get("owner_agent")))
     if row.get("assignee") and (row.get("status") == "needs decision" or not row.get("owner_block")):
         tail.append("for " + assignment.name(row["assignee"]))
+    if row.get("kind") == "lane" and row.get("lead"):
+        tail.append("lead " + assignment.name(row["lead"]))
     if row.get("board"):
         tail.append("on " + row["board"])
     if row.get("priority"):
@@ -134,6 +136,9 @@ def people(reply):
     if team.get("lead"):
         rows.append(f"{output.paint('lead', 'label')} {tint(team['lead'].get('pane_name', ''))} "
                     f"{output.paint(team['lead'].get('address', ''), 'muted')}")
+    for lane in team.get("lane_leads") or []:
+        rows.append(f"{output.paint('lane lead', 'label')} {tint(assignment.name(lane.get('lead', '')))} "
+                    f"{output.paint('lane #' + str(lane.get('lane', '')) + ' ' + lane.get('title', ''), 'muted')}")
     for member in team.get("members") or []:
         rows.append(f"{output.paint('member ' + str(member.get('member', '')), 'label')} {tint(member.get('pane_name', ''))} "
                     f"{member.get('role', '')} {output.paint(member.get('address', ''), 'muted')}")
@@ -171,6 +176,32 @@ def detail(reply):
     return "\n".join(p for p in out if p)
 
 
+def merged(data):
+    """What a merge moved, one line per source, then the target."""
+    lines = []
+    for row in data["merged"]:
+        if "project" in row:
+            lines.append(f"{output.paint('merged', 'ok')} project #{row['from']} into #{row['project']}: "
+                         f"{row['lanes']} lanes, {row['tasks']} tasks")
+        else:
+            lines.append(f"{output.paint('merged', 'ok')} lane #{row['from']} into #{row['lane']}: {row['tasks']} tasks")
+    return "\n".join(lines + [item(data["item"])])
+
+
+def compacted(data):
+    """What a compaction keeps and what it throws away."""
+    body, removed = data["compacted"], data["compacted"]["removed"]
+    head = "Would compact" if data.get("dry_run") else "Compacted"
+    note = " (dry run, nothing changed)" if data.get("dry_run") else ""
+    kept = f"{body['lanes']} lanes and {body['tasks']} tasks, with their descriptions, statuses and results"
+    gone = ", ".join(f"{removed.get(key, 0)} {label}" for key, label in (
+        ("comments", "comments"), ("events", "events"), ("artifacts", "detached artifacts"),
+        ("links", "dependencies"), ("other", "watches, reminders and other records")))
+    return "\n".join((f"{output.paint(head, 'heading')} project #{body['project']}{note}",
+                      f"{output.paint('kept', 'ok')} {kept}",
+                      f"{output.paint('threw away' if not data.get('dry_run') else 'would throw away', 'warn')} {gone}"))
+
+
 def view(op, data):
     """Styled text for the commands with a purpose-built view, None for the generic rendering."""
     if op == "api":
@@ -179,6 +210,10 @@ def view(op, data):
         # A computer that could not answer comes with its problem.
         return "\n".join(item(r) if is_item(r) else f"{output.paint('board', 'label')} {tint(r.get('board', ''))} "
                          f"{output.paint(r['error'], 'error')}" for r in data) if data else output.paint("Nothing to show.", "muted")
+    if op in ("merge", "merge-lanes") and isinstance(data, dict) and "merged" in data:
+        return merged(data)
+    if op == "compact" and isinstance(data, dict) and "compacted" in data:
+        return compacted(data)
     if isinstance(data, dict) and isinstance(data.get("item"), dict) and is_item(data["item"]) and "told" not in data:
         return detail(data)
     if op == "queue" and isinstance(data, dict) and "items" in data:

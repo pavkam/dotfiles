@@ -21,6 +21,7 @@ The store package, one module per concern:
 |---|---|
 | `__init__` | Handles requests, `--resolve`, `--digest`, `--stdio`, `--peer`, `--mesh`, `--mesh-answer`, `--mark-master` and the reminder clock |
 | `engine`, `scheduling`, `coordination`, `timeline`, `values` | Board logic, one locked snapshot per request |
+| `restructure` | Merging projects and lanes and compacting a project: items change parent with their IDs, a lane or project is replaced by a structural marker, and events are rewritten or purged |
 | `files`, `jsonx` | The board on disk: `.tasks/` JSON documents in the exact bytes the earlier Lua store wrote, a redo journal, symlink-safe paths |
 | `repository` | Which board a directory uses, and the repository identity cross-host boards share |
 | `boards` | Which board a pane opens, and the boards offered to choose from (`--boards`) |
@@ -137,6 +138,18 @@ sequenceDiagram
 - **A lost reply:** a write is sent again only when it surely never ran: ssh is not installed or had no session, by its own log (`ssh -E`, which the other computer can't write to), or the far side named a missing python3 or backend before it ran anything. An exit code alone, such as 75, 127 or 255, proves nothing. After any other end without a whole reply it fails with "Check the board before you repeat a change" and goes nowhere else. The comment editor sends a request ID, so that repeating it by hand makes one comment. The board remembers the last 200 of these.
 - A shipped store ships itself onward (a request from an SSH host to the master), so the zipapp carries `boot.py`.
 
+## Restructuring a board
+
+`merge_projects`, `merge_lanes` and `compact` change the shape of a board in one transaction, so they use the same lock, journal and forwarding as any write. Three pieces of the store exist for them:
+
+- **Moved files.** An item keeps its ID when its parent changes. `Board.moved` names the items whose file has to move: `files.collect` deletes the old document and writes the new one in the same journal, and records the new fingerprint, so reading the board never sees a user edit. Comments follow their parent's directory.
+- **Edited events.** An event that names the old project, lane or parent is rewritten in place, and `Board.rewritten` makes `collect` write its history batch again. An event that only describes a removed item is purged like the events of a deleted project, and `db.index` is reset so that readers do not see it.
+- **Markers.** A removed project, lane or comment leaves the structural marker that `delete` leaves, in `removed_files`, so IDs are never reused and tree cursors stay valid. `event_floor` keeps the revision from going back after a compaction.
+
+A compaction removes every event of the project and then logs one `compacted` event, so History explains itself. Items lose their own events, so the title of a subject comes from the item when the audit has none (`timeline.title_at`).
+
+A lane names its lead in the fields `lead`, `lead_endpoint`, `lead_id` and `lead_host`, the way a task names its assignee, resolved before the transaction by `local_request`. `team.guard` gives a lane lead the lead's rights for tasks of that lane, except integrating and closing. `timeouts.lead_for` picks who hears the second time limit alert.
+
 ## Reminder clock
 
 A request that changes reminders, and any wait or poll, makes sure the board's clock runs. A detached `tasks --supervise <board>` takes a non-blocking `flock` on `.tasks/.clock-2` and exits when another clock holds it. The clock sleeps until the next deadline or a change of `.clock`, takes the due steps of [time limits](#time-limits), publishes due reminders to the inbox and delivers notices and requests over Mesh. It exits when no work remains. It commits delivery state before sending and retries an unreachable mailbox or a missing receipt every 30 seconds up to 20 times for reminders. Assignment and decision requests use increasing intervals for about a day. Mesh deduplicates retries by ID.
@@ -163,6 +176,7 @@ A request that changes reminders, and any wait or poll, makes sure the board's c
 - `backend/tests/test_tasks_mesh.py`: one board for agents on two computers, with two real daemons and clones, and what another computer cannot do.
 - `backend/tests/test_tasks_assignments.py` covers reservations, decision versions, mailbox identity, retries and phone replies after inbox expiry.
 - `backend/tests/test_tasks_timeouts.py`: every step of a time limit at a controlled time, settings and permissions, delivery, and real clocks beside an older one and after an update.
+- `backend/tests/test_tasks_restructure.py`: merging, compacting and lane leads on real boards, including the files they leave.
 - `backend/tests/test_tasks_*.py`: files and JSON bytes, the engine on historical boards, coordination and reminders (including the detached clock), discovery, repository location and identity.
 - `tests/tasks.py`, `tests/task_*.py`: the CLI end to end, with faked `ssh` and `rex` for transport and masters.
 - `tests/task_*_e2e.py` on the [SSH rig](testing.md): the master and messages over a real sshd, shipping the backend into each sandbox.

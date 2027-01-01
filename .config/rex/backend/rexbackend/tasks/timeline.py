@@ -24,10 +24,13 @@ def title_at(db, item, through):
     if item is None:
         return ""
     for e in reversed(events(db, item)):
-        if e["id"] <= through and e.get("action") in ("created", "updated"):
+        if e["id"] <= through and e.get("action") in ("created", "updated", "compacted"):
             title = (e.get("changes") or {}).get("title")
             if title:
                 return excerpt(title[1])
+    if not events(db, item):
+        # A compacted project keeps its items but not the events that named them.
+        return excerpt((db.items.get(item) or {}).get("title"))
     return ""
 
 
@@ -79,8 +82,18 @@ def describe(db, event, changes):
         if field("status") == "in progress":
             detail = "Assigned to " + (field("owner_agent") or "lead")
         return "handoff", "Decision recorded", detail
-    if action == "assigned task":
+    if action in ("assigned task", "assigned lane lead"):
         return assignment.describe(changes)
+    if action == "merged":
+        source = field("merged", 1)
+        what = ("lane" if kind == "lane" else "project") + " #" + lua_string(source)
+        label = "Merged " + what + (" “" + field("from_title", 1) + "”" if text(field("from_title", 1)) else "")
+        counts = ["%s %s" % (lua_string(field(key)), key) for key in ("lanes", "tasks") if field(key) is not None]
+        return "work", label, ", ".join(counts) or None
+    if action == "compacted":
+        counts = ["%s %s" % (lua_string(field(key, 1) - field(key)), key)
+                  for key in ("comments", "events", "artifacts", "links") if field(key, 1) is not None]
+        return "work", "Compacted project", ("Removed " + ", ".join(counts)) if counts else None
     if action == "blocked by user":
         return "dependency", "Blocked by user", None
     if action == timeouts.RESET:

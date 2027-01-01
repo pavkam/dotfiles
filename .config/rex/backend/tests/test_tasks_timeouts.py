@@ -82,6 +82,40 @@ class Rig(unittest.TestCase):
         return [e["action"] for e in reversed(self.act("history", id=item, limit=100)["items"])]
 
 
+class LaneLeadTests(Rig):
+    def lead_of_lane(self, pane=REVIEWER):
+        from rexbackend.mesh import hostname
+        self.act("give", id=self.lane, assignee={"assignee": "dev@hub", "assignee_endpoint": "rex:" + pane,
+                                                  "assignee_id": "id-dev", "assignee_host": hostname()})
+
+    def test_the_lane_lead_gets_the_second_alert_and_the_project_lead_hears_of_blocks(self):
+        self.act("coordinate", id=self.project)
+        self.lead_of_lane()
+        for state, heard in (("in progress", REVIEWER), ("in review", REVIEWER), ("blocked", LEAD)):
+            with self.subTest(state):
+                self.now = START
+                task = self.task()
+                if state != "in progress":
+                    self.act("update", OWNER, id=task, status=state)
+                self.assertNotIn("timeout_lead_next", self.get(task))
+                [(block, _)] = self.at(HOUR)
+                self.assertEqual(block, OWNER)
+                self.assertTrue(self.get(task)["timeout_lead_next"])
+                [(block, text)] = self.at(HOUR + GRACE)
+                self.assertEqual(block, heard)
+                self.assertIn("the-owner holds it", text)
+                last = dict(self.at(HOUR + 2 * GRACE))
+                self.assertEqual(set(last), {OWNER, heard})
+
+    def test_a_lane_lead_outside_rex_leaves_the_project_lead_to_hear(self):
+        self.act("coordinate", id=self.project)
+        self.act("give", id=self.lane, assignee={"assignee": "editor@hub", "assignee_endpoint": "openclaw:editor",
+                                                  "assignee_id": "id-editor", "assignee_host": "hub"})
+        self.task()
+        self.at(HOUR)
+        self.assertEqual(self.who(HOUR + GRACE), [LEAD])
+
+
 class StepTests(Rig):
     def test_a_message_sent_within_a_second_still_says_ten_minutes(self):
         self.act("coordinate", id=self.project)

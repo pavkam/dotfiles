@@ -1,5 +1,5 @@
 """Optional project rules for cooperative agents. All decisions use the board lock."""
-from . import coordination, scheduling, timeouts
+from . import assignment, coordination, scheduling, timeouts
 from .values import clean, events, fail, number, pair, trim, version
 
 OPTIONS = {
@@ -17,8 +17,12 @@ def lead(t, group):
     return coordination.coordinator(t, group["project"]) or {}
 
 
-def require_lead(t, group):
-    if lead(t, group).get("block_id") != t.block:
+def require_lead(t, group, lane=None):
+    """The project lead, or for work of one lane the agent it delegated that lane to. A person at the interactive board
+    (the viewer's own actions) needs neither."""
+    if t.viewer:
+        return
+    if lead(t, group).get("block_id") != t.block and not (lane and assignment.lead_of_lane(t, lane)):
         fail("Only the team lead can do that. Check the project brief")
 
 
@@ -72,6 +76,9 @@ def missing_reviews(group, task):
 
 def snapshot(t, group):
     work = []
+    lanes = [{"lane": lane["id"], "title": lane["title"], "lead": lane["lead"]}
+             for lane in sorted(t.rows("lane", {"project": group["project"]}), key=lambda row: row["id"])
+             if lane.get("lead")]
     for task in active(t, group):
         row = {k: task.get(k) for k in ("id", "title", "lane", "owner_block", "owner_pane_name",
                                          "status", "effective_status", "version", "ttl", "return_limit", "user_hold")}
@@ -125,8 +132,8 @@ def snapshot(t, group):
         actions.append({"action": "finish" if state == "done" else "check backlog, prerequisites and conflicts"})
     return {"wip": group["wip"], "used": len(work), "lead": lead(t, group), "members": group["members"],
             "questions": group["questions"], "active": work, "role": member(t, group).get("role", "observer"),
-            "decisions": pending, "lead_queue": t.rows("task", {"project": group["project"], "lead_only": True}),
-            "next": actions}
+            "lane_leads": lanes, "decisions": pending,
+            "lead_queue": t.rows("task", {"project": group["project"], "lead_only": True}), "next": actions}
 
 
 def configure(t, project, group, args):
@@ -171,12 +178,17 @@ def register(t, project, group):
 
 
 def assign(t, project, group, args):
-    require_lead(t, group)
     key = number(args.get("member"), "member")
     row = next((r for r in group["members"] if r["member"] == key), None)
+    role, lane = args.get("role"), args.get("lane")
+    if lead(t, group).get("block_id") != t.block:
+        # A lane lead staffs its own lane: it takes pending members into it and releases the ones restricted to it.
+        target = (row or {}).get("lane") if role == "remove" else lane
+        if not (target and assignment.lead_of_lane(t, target) and (
+                role == "remove" or not row or row["role"] == "pending" or row.get("lane") == target)):
+            require_lead(t, group)
     if not row:
         fail("Unknown member. Have the pane join first and read its member number from the brief")
-    role, lane = args.get("role"), args.get("lane")
     if role not in ("builder", "reviewer", "ux", "remove"):
         fail("Choose builder, reviewer, ux or remove")
     if lane is not None and (role == "remove" or t.item(lane, {"lane"})["project"] != project["id"]):
@@ -216,8 +228,8 @@ def collaborate(t, op, args):
         fail("Start team mode on this project first")
     text = message(args)
     if op == "answer":
-        require_lead(t, group)
         question = next((q for q in group["questions"] if q["id"] == item["id"]), None)
+        require_lead(t, group, question and t.db.items[question["task"]].get("lane"))
         if not question:
             fail("No open question with that comment ID")
         task = t.item(question["task"])
@@ -293,9 +305,11 @@ def evidence(t, item):
     return current, previous
 
 
-def transition(t, group, item, args, is_lead):
+def transition(t, group, item, args, is_lead, delegated=False):
     old, state = item["status"], args.get("status")
-    if not is_lead:
+    if delegated and not is_lead and (old == "integrating" or state in ("integrating", "done")):
+        fail("Only the project lead integrates reviewed work and closes it")
+    if not (is_lead or delegated):
         if (item["owner_block"] != t.block or not scheduling.holding(item)
                 or member(t, group).get("role") != "builder"):
             fail("Only the current owner or lead may change this task")
@@ -329,7 +343,7 @@ def transition(t, group, item, args, is_lead):
         if any(q["task"] == item["id"] for q in group["questions"]):
             fail("Answer the open questions before integration")
     elif state == "done":
-        last = t.db.events[item["version"]]
+        last = t.db.events.get(item["version"]) or {"changes": {}}
         if old != "integrating" or last["changes"].get("effective_status") != ["in review", "integrating"]:
             fail("Integrate the reviewed version first. Return changed work to in progress")
 
@@ -355,6 +369,10 @@ def guard(t, op, args):
     if not group:
         return
     is_lead = lead(t, group).get("block_id") == t.block
+    # The lane lead acts as the lead for the tasks of its lane, not for the lane or project itself.
+    own = item.get("lane") is not None and assignment.lead_of_lane(t, item["lane"])
+    delegated = not is_lead and own and (item["kind"] == "task" or (
+        item["kind"] == "lane" and (op == "cancel" or (op == "create" and args.get("kind") == "task"))))
     if op == "create":
         if args.get("kind") == "comment":
             return
@@ -365,13 +383,14 @@ def guard(t, op, args):
         if item["kind"] == "comment":
             fail("Team comments are append-only. Post a follow-up")
         if item["kind"] == "task":
-            return transition(t, group, item, args, is_lead)
+            return transition(t, group, item, args, is_lead, delegated)
     if op in ("attach", "detach") and item["kind"] == "task":
         if item["status"] not in ("in progress", "blocked") or not item["owner_block"]:
             fail("Return work to in progress before changing deliverables")
         if item["owner_block"] == t.block and member(t, group).get("role") == "builder":
             return
-    require_lead(t, group)
+    if not delegated:
+        require_lead(t, group)
     if op == "uncoordinate":
         if item["effective_status"] != "done" or group["questions"]:
             fail("Finish the team project and resolve its questions before releasing the lead")

@@ -121,6 +121,26 @@ describe("Tasks palette actions", function()
     assert.has_error(get, "Task board unavailable")
   end)
 
+  it("passes the merge, compact and lane lead operations to the board like any other write", function()
+    local fake = client({})
+    local action = fake.actions.task_tracker
+    assert.are.same({ "string?", "string?", "integer?", "boolean?", "boolean?" },
+      { action.args.lead, action.args.assignee, action.args.from, action.args.join_lanes, action.args.dry_run })
+    local ctx = { block_id = fake.pane.block_id }
+    fake.tracker = function() return { ok = true, stdout = json.encode({ id = 2 }) } end
+    action.run(ctx, { op = "merge_projects", id = 2, from = 1, version = 4, join_lanes = true })
+    assert.are.same({ "merge_projects", 2, 1, 4, true },
+      { fake.request.op, fake.request.id, fake.request.from, fake.request.version, fake.request.join_lanes })
+    action.run(ctx, { op = "merge_lanes", id = 4, from = 3 })
+    assert.are.same({ "merge_lanes", 4, 3 }, { fake.request.op, fake.request.id, fake.request.from })
+    action.run(ctx, { op = "compact", id = 1, dry_run = true })
+    assert.are.same({ "compact", true }, { fake.request.op, fake.request.dry_run })
+    action.run(ctx, { op = "create", kind = "lane", parent = 1, title = "Beds", lead = "archon@aelita" })
+    assert.are.equal("archon@aelita", fake.request.lead)
+    action.run(ctx, { op = "give", id = 3, assignee = "" })
+    assert.are.equal("", fake.request.assignee)
+  end)
+
   it("groups the board and master commands under Tasks", function()
     local actions = client({ block_id = "block:pane" }).actions
     assert.are.equal("Toggle Tasks", actions.open_tasks.title)

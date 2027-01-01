@@ -10,7 +10,7 @@ Use `project` for the board and `mesh` for messages. Every command prints one li
 
 - **Join mesh first.** Mesh then proves which pane is yours, also in Codex, which can inherit another pane's block. Without mesh the board trusts `REX_BLOCK` and nobody hears about your handoffs.
 - **The board** is the one of the folder you run the command in. Use `--repository DIR` for another. `project list` also shows the projects for this repository on your other computers. Their IDs read `12@hub`. Use them as they are, in every command.
-- **Handoffs tell people.** `join`, team role changes, `ask`, `answer`, `submit`, `review`, `move` and `finish` send one mesh message to whoever has to know. `told` in the reply lists them. Don't send the same news again. Tell anyone listed as `not sent` yourself, or your lead when they left. The board sends task assignments and decisions separately in the background.
+- **Handoffs tell people.** `join`, team role changes, `ask`, `answer`, `submit`, `review`, `move` and `finish` send one mesh message to whoever has to know: for a task in a lane that has a lead, that lane lead, and otherwise the project lead. `told` in the reply lists them. Don't send the same news again. Tell anyone listed as `not sent` yourself, or your lead when they left. The board sends task assignments and decisions separately in the background.
 
 ## Commands
 
@@ -23,10 +23,14 @@ project comment ID "Approach: rebuild in place"
 
 # Lead
 project create "Search indexing" --description "Why and what" --wip 1    # starts a team that you lead
-project lane PROJECT "Index"
+project lane PROJECT "Index"                   # --lead TARGET hands the lane to a Mesh agent
 project task LANE "Build index" --description - --path search:src/index --needs ID --ready
 project assign PROJECT MEMBER reviewer         # builder, reviewer, ux or remove, --lane to restrict
 project assign TASK TARGET                     # a Mesh name or address, including human. Use --anyone to clear
+project assign LANE TARGET                     # names the lead of a lane. --anyone clears it
+project merge TARGET SOURCE …  [--join-lanes]  # moves whole projects into TARGET, with the IDs of their work
+project merge-lanes TARGET_LANE SOURCE_LANE …  # merges lanes of one project
+project compact PROJECT --dry-run              # then without --dry-run: drops comments and history, keeps work and results
 project edit TASK --needs ID --priority 5      # change a plan
 project team PROJECT --wip 2                   # start team mode on a project, or resize it
 project answer QUESTION "Keep it. Resume."
@@ -88,6 +92,12 @@ JSON
 - Needs decision asks `human` through Mesh by default. Use `--assign TARGET` on task creation or escalation to ask a specific agent. A single choice with up to six short options gets buttons. Grouped questions take one written reply.
 - A decision returns work to the lead. Read the decision comment in `project show TASK`. Check `mesh_reply.text` for a written reply and `decision_answers` for structured answers. Check whether the task is assigned or queued for the lead, and confirm the previous writer has stopped before editing or redistributing. Treat earlier submissions as historical.
 - Attach an immutable commit, patch or report and test evidence. In team mode submit for review, freeze the output and have an independent reviewer record findings against that exact task version. Assign UX review to the affected lanes, or across the project when every task needs it. For rework return to progress, attach fresh evidence and repeat review on the new version. Only the lead integrates, checks the combined result and closes.
+
+## Merge, compact and delegate
+
+- **Merge** instead of duplicating work. `project merge` moves every lane, task, comment and artifact of each source project under the target and keeps their IDs. The source project is removed and its description becomes a comment of the target. `--join-lanes` folds a source lane into the target lane with the same title, ignoring case. `project merge-lanes` does the same for lanes of one project. Both refuse, and change nothing, while the source has a team, a coordinator, open reminders or claimed tasks. Run `project finish` or release the claims first. Read `show` of the target afterwards.
+- **Compact** a finished project before you archive it. It keeps the lanes, tasks and their artifacts (for a closed task without one, its last comment) and throws away all other comments, the history, dependencies, watches, reminders and team state. It cannot be undone, so read the counts of `--dry-run` first. It refuses while the project has a team, a coordinator or claimed tasks.
+- **Delegate a lane** with `project lane PROJECT "Title" --lead TARGET` or `project assign LANE TARGET`. The lane lead hears questions, submissions and reviews of that lane instead of the project lead. In a team it answers questions, moves tasks, and staffs its lane with `project assign PROJECT MEMBER ROLE --lane LANE`. Only the project lead integrates, closes reviewed work, and finishes the project. The project lead still hears about blocked tasks, escalations and decisions. As a lane lead, answer with `project answer`, and send what only the project lead can do to the project lead.
 
 ## Keep moving
 

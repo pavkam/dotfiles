@@ -31,6 +31,9 @@ class Board:
         self.events = {}
         self.purged_items = set()
         self.purged_events = set()
+        # Items whose file moved to another directory, and events edited in place. Both must reach the disk.
+        self.moved = set()
+        self.rewritten = set()
         self.state = {key: [] for key in AUXILIARY}
         self.revision = 0
         self.previous_revision = 0
@@ -476,7 +479,8 @@ def collect(db, disk):
                 archived[key] = record
         else:
             data = document(row)
-            if data != disk.documents.get(item_id):
+            moved = item_id in db.moved and disk.paths.get(item_id) is not None
+            if data != disk.documents.get(item_id) or moved:
                 if row["kind"] == "comment":
                     parent = db.items.get(row.get("parent"))
                     if parent is None:
@@ -484,7 +488,9 @@ def collect(db, disk):
                     path = item_path(parent) + "/comments/" + key + ".md"
                 else:
                     path = item_path(row) + "/" + row["kind"] + ".json"
-                if disk.paths.get(item_id) and disk.paths[item_id] != path:
+                if moved and disk.paths[item_id] != path:
+                    changes[disk.paths[item_id]] = None
+                elif disk.paths.get(item_id) and disk.paths[item_id] != path:
                     fail("Item path changed during request: " + path)
                 if not disk.paths.get(item_id) and path in disk.entries:
                     fail("File changed during this request: " + path)
@@ -492,6 +498,7 @@ def collect(db, disk):
                 disk.fingerprints[key] = fingerprint(row, data)
     db.state["fingerprints"] = disk.fingerprints
     batches = {event_id // BATCH_SIZE for event_id in db.events if event_id > disk.last_event}
+    batches.update(event_id // BATCH_SIZE for event_id in db.rewritten if event_id in db.events)
     batches.update(event_id // BATCH_SIZE for event_id in db.purged_events)
     for batch in sorted(batches):
         start = batch * BATCH_SIZE

@@ -6,6 +6,9 @@ from .values import Failure, fail, trim
 
 FIELDS = {"assignee": "address", "assignee_endpoint": "from", "assignee_id": "id", "assignee_host": "host"}
 CLEAR = dict.fromkeys(FIELDS)
+# A lane names its lead the way a task names its assignee, under lead fields of its own.
+LEAD = {"lead": "assignee", "lead_endpoint": "assignee_endpoint", "lead_id": "assignee_id", "lead_host": "assignee_host"}
+CLEAR_LEAD = dict.fromkeys(LEAD)
 
 
 def resolve(target, caller=""):
@@ -51,6 +54,23 @@ def block(item):
     return ""
 
 
+def lead_fields(target):
+    """The lane fields for a target that the board host resolved before the transaction."""
+    if not isinstance(target, dict) or set(target) != set(FIELDS):
+        fail("Choose an agent from mesh list")
+    return {key: target[field] for key, field in LEAD.items()}
+
+
+def lane_block(lane):
+    """The Rex pane that leads a lane, or an empty string for a person or an agent outside Rex."""
+    return block({"assignee_endpoint": (lane or {}).get("lead_endpoint"), "assignee_host": (lane or {}).get("lead_host")})
+
+
+def lead_of_lane(t, lane_id):
+    """Whether the caller leads this lane. Only a verified pane holds the delegated rights."""
+    return bool(t.block) and lane_block(t.db.items.get(lane_id)) == t.block
+
+
 def registration(caller):
     """A new agent in the same pane cannot take its predecessor's assignment."""
     from ..mesh import MeshError, hostname
@@ -86,17 +106,21 @@ def fields(t, item, target):
         fail("Choose an agent from mesh list")
     holder, group = block(target), team.policy(t, item["project"])
     if holder and group and item["status"] != "needs decision":
-        if team.lead(t, group).get("block_id") != holder and not any(
+        if team.lead(t, group).get("block_id") != holder and lane_block(t.db.items.get(item["lane"])) != holder and not any(
                 m["block_id"] == holder and m["role"] == "builder" and team.in_lane(m, item["lane"])
                 for m in group["members"]):
-            fail("Assign the task to the lead or a builder of this lane")
+            fail("Assign the task to the lead, the lane lead or a builder of this lane")
     return target
 
 
 def give(t, item, args):
     from .engine import CLOSED
+    if item["kind"] == "lane":
+        target = args.get("assignee")
+        t.change(item, CLEAR_LEAD if target == "" else lead_fields(target), "assigned lane lead")
+        return
     if item["kind"] != "task":
-        fail("Only a task can be assigned")
+        fail("Only a task or a lane can be assigned")
     if item["status"] in CLOSED:
         fail("This task is closed")
     if item.get("lead_only") or item.get("user_hold"):
@@ -109,6 +133,11 @@ def give(t, item, args):
 
 
 def describe(changes):
+    if "lead" in changes:
+        before, after = changes["lead"]
+        if after:
+            return "handoff", "Assigned lane lead", name(after)
+        return "release", "Cleared lane lead", name(before)
     before, after = changes.get("assignee", [None, None])
     if after:
         return "handoff", "Assigned task", name(after)
