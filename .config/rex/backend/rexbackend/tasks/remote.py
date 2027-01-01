@@ -163,8 +163,16 @@ def receive(origin, envelope, run):
     return run(block + "@" + transport.alias(origin), agent, {**request, "repository": root}, pane)
 
 
+def inquire(target, ident, message, payload):
+    """A repeat must reach the same registration on the same host."""
+    reply = ask("notice", to=target["assignee"], target=target["assignee_id"], host=target["assignee_host"],
+                id=ident, message=message, payload=payload)
+    return (reply.get("status") == "received" and reply.get("to") == target["assignee_id"]
+            and reply.get("host") == target["assignee_host"])
+
+
 def notify(address, message, key=None):
-    """Tell an agent about its board: in its mailbox, or in its pane when it runs here without mesh."""
+    """Deliver to the Mesh inbox. The board keeps a notice when a mailbox is unavailable."""
     block, _, host = address.partition("@")
     if not system.block(block):
         return False
@@ -176,22 +184,13 @@ def notify(address, message, key=None):
                    if away and not qualified else "") + "Do not reply here."
     ident = hashlib.sha256(repr(key or (address, message, time.time())).encode()).hexdigest()[:32]
     text = "".join(c for c in message if c.isprintable() or c in "\n\t")
-    held = False
     try:
         reply = ask("notice", host=host or home, block=block, id=ident,
                     message=text[:MAX_TEXT - len(hint)] + hint)
         if reply.get("status") == "received":
             return True
-        held = away
-    except Lost:
-        # It may have arrived. The mailbox drops a repeat, a pane does not.
-        held = True
-    except Away:
-        held = away
-    except Exception as error:
+    except (Failure, MeshError, OSError) as error:
         if LIMIT in str(error):
             return False
-    # The board tries again for a while, and keeps the notice in the agent's inbox there either way.
-    if held:
-        return "held"
-    return False if away else transport.notify(block, message)
+    # A missing receipt is safe to retry. Mesh deduplicates on the stable notice ID.
+    return "held"

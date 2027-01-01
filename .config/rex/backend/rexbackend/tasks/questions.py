@@ -74,6 +74,28 @@ def request(raw):
     return {"decision_questions": form, "decision_request": "\n".join(lines)}
 
 
+def read(form, text):
+    """The structured answer in a written one, or None when it is the user's own words."""
+    if len(form) != 1:
+        return None
+    question, text = form[0], trim(text)
+    if question["type"] == "text":
+        return [{"text": text}]
+    options = question["options"]
+    names = {casefold(collapse(option)): option for option in options}
+
+    def one(part):
+        part = trim(part)
+        number = int(part) if part.isascii() and part.isdigit() and len(part) < 4 else 0
+        return names.get(casefold(collapse(part))) or (options[number - 1] if 0 < number <= len(options) else None)
+    found = [one(text)]
+    if not found[0] and question["type"] == "multiple":
+        found = [one(part) for part in text.replace("\n", ",").split(",") if trim(part)]
+    if found and all(found):
+        return [{"choices": list(dict.fromkeys(found))}]
+    return [{"other": text}] if question.get("allow_other") else None
+
+
 def answers(form, raw):
     """Validate all answers before closing a question or handing the task back."""
     if not isinstance(raw, list) or len(raw) != len(form):

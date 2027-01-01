@@ -131,6 +131,25 @@ describe("A task board", function()
     return settle()
   end
 
+  it("shows a Mesh assignment at both widths and copies the selected task", function()
+    board.tree[3].assignee = "dev-00112233-0000-0000-0000-000000000000@lab"
+    board.tree[4].assignee = "me@hub"
+    local screen = open()
+    assert.matches("Assigned to dev@lab", screen)
+    assert.not_matches("00112233", screen)
+    local y = 0
+    for line in screen:gmatch("[^\n]*\n?") do
+      y = y + 1
+      if line:find("dev@lab") then break end
+    end
+    page:handle("click", y, 16)
+    assert.are.equal("task #8 Dig", page:selection_value())
+    press("down")
+    assert.are.equal("task #9 Plant", page:selection_value())
+    assert.matches("me@hub", draw(36, 12))
+    assert.are.equal("task #9 Plant", page:selection_value())
+  end)
+
   it("reads once, then waits for news without showing work", function()
     local screen = open()
     assert.matches("Dig", screen)

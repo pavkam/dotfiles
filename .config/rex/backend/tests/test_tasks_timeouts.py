@@ -56,8 +56,8 @@ class Rig(unittest.TestCase):
         """Move to this many seconds after the start, let the clock run and give the messages it sent."""
         self.now, before = START + seconds, len(self.sent)
 
-        def deliver(block, message):
-            if "Lead check-in" in message:
+        def deliver(block, message, payload=None):
+            if payload or "Lead check-in" in message:
                 return True
             self.sent.append((block, message))
             return answer(block) if callable(answer) else answer

@@ -10,7 +10,7 @@ Use `project` for the board and `mesh` for messages. Every command prints one li
 
 - **Join mesh first.** Mesh then proves which pane is yours, also in Codex, which can inherit another pane's block. Without mesh the board trusts `REX_BLOCK` and nobody hears about your handoffs.
 - **The board** is the one of the folder you run the command in. Use `--repository DIR` for another. `project list` also shows the projects for this repository on your other computers. Their IDs read `12@hub`. Use them as they are, in every command.
-- **Handoffs tell people.** `join`, `assign`, `ask`, `answer`, `submit`, `review`, `move` and `finish` send one mesh message to whoever has to know. `told` in the reply lists them. Don't send the same news again. Tell anyone listed as `not sent` yourself, or your lead when they left.
+- **Handoffs tell people.** `join`, team role changes, `ask`, `answer`, `submit`, `review`, `move` and `finish` send one mesh message to whoever has to know. `told` in the reply lists them. Don't send the same news again. Tell anyone listed as `not sent` yourself, or your lead when they left. The board sends task assignments and decisions separately in the background.
 
 ## Commands
 
@@ -26,6 +26,7 @@ project create "Search indexing" --description "Why and what" --wip 1    # start
 project lane PROJECT "Index"
 project task LANE "Build index" --description - --path search:src/index --needs ID --ready
 project assign PROJECT MEMBER reviewer         # builder, reviewer, ux or remove, --lane to restrict
+project assign TASK TARGET                     # a Mesh name or address, including me. Use --anyone to clear
 project edit TASK --needs ID --priority 5      # change a plan
 project team PROJECT --wip 2                   # start team mode on a project, or resize it
 project answer QUESTION "Keep it. Resume."
@@ -37,6 +38,7 @@ project finish PROJECT                         # releases the team
 # Builder, or the lead when building
 project join PROJECT                           # members only
 project claim PROJECT                          # the next task you can work on
+project claim PROJECT --task TASK              # a task assigned to you
 project ask TASK "Keep the old index? I recommend yes."
 project move TASK blocked                      # tells the lead. "in progress" resumes, todo returns the claim
 project submit TASK COMMIT --evidence "Index tests passed"
@@ -59,7 +61,7 @@ The board holds claims, questions, decisions and evidence. Messages follow the m
 - Linked worktrees normally share the main checkout’s board. Elsewhere the nearest board counts. IDs belong to one board.
 - **Given a handoff** — keep its host, board, repository, project and lane. Read the brief and relevant history. On a managed team, join from your own pane and wait for the lead's assignment. On an ordinary board, watch the supplied project and follow the existing handoff. Never bootstrap another project or assume a role from a label.
 - **Leading** — reuse the matching project. Check its brief, owners, pending questions and worktrees before changing anything. Contact any existing lead. For a new development team, choose the mode before claims, as described under **Run a team**. Preserve open projects and solo boards unless intentionally adopting team rules. A project with live claims needs a coordinated handoff first.
-- **Across computers** — a project stays on the board where it started, and agents anywhere work on it from their own clone. Never start a second one for the same work. Give a new agent the ID with its computer, as in `12@hub`. Messages and notices reach it through mesh. `project@HOST` is the board itself, so answer on the board. When a board is unreachable, wait, and check it before repeating a change. Never fork a local board to bypass an outage.
+- **Across computers** — a project stays on the board where it started, and agents anywhere work on it from their own clone. Never start a second one for the same work. Give a new agent the ID with its computer, as in `12@hub`. Reply to an assignment or question from `project@HOST` with `mesh reply` and the message ID. An assignment reply becomes a comment. A decision reply hands work back to the lead. When a board is unreachable, wait, and check it before repeating a change. Never fork a local board to bypass an outage.
 
 ## Run a team
 
@@ -83,7 +85,8 @@ project escalate TASK --questions - <<'JSON'
 JSON
 ```
 
-- A user answer returns work to the lead. Read the decision comment in `project show TASK`. Its `decision_answers` entries pair the prompt with `text`, selected `choices` and any written `other` value. Check whether the task is assigned or queued for the lead, and confirm the previous writer has stopped before editing or redistributing. Treat earlier submissions as historical.
+- Needs decision asks `me` through Mesh by default. Use `--assign TARGET` on task creation or escalation to ask a specific agent. A single choice with up to six short options gets buttons. Grouped questions take one written reply.
+- A decision returns work to the lead. Read the decision comment in `project show TASK`. Check `mesh_reply.text` for a written reply and `decision_answers` for structured answers. Check whether the task is assigned or queued for the lead, and confirm the previous writer has stopped before editing or redistributing. Treat earlier submissions as historical.
 - Attach an immutable commit, patch or report and test evidence. In team mode submit for review, freeze the output and have an independent reviewer record findings against that exact task version. Assign UX review to the affected lanes, or across the project when every task needs it. For rework return to progress, attach fresh evidence and repeat review on the new version. Only the lead integrates, checks the combined result and closes.
 
 ## Keep moving

@@ -1,5 +1,5 @@
 """Bound rework, ask for a decision and return it to the current lead."""
-from . import coordination, questions, scheduling, team
+from . import assignment, coordination, inquiries, questions, scheduling, team
 from .values import events, fail, is_int, number, version
 
 PENDING = "needs decision"
@@ -7,7 +7,7 @@ DEFAULT_TTL = 3
 EXHAUSTED = "Return limit reached (%d). How should the lead proceed?"
 OVERDUE = "Time limit passed while %s, which used the last return (%d). How should the lead proceed?"
 OPTIONS = {
-    "ttl": "id ttl version", "request_decision": "id version questions question",
+    "ttl": "id ttl version", "request_decision": "id version questions question assignee",
     "block": "id version", "decide": "id version description answers recipient_version",
 }
 
@@ -84,13 +84,16 @@ def destination(t, item):
     return lead, "lead"
 
 
+def recipient_version(db, item):
+    # A host may qualify a block ID in transit. Pin the coordinator event instead.
+    return next((e["id"] for e in reversed(events(db, item["project"])) if e["action"] == "coordinator"), 0)
+
+
 def context(t, item):
     if item["kind"] != "task" or item["status"] not in (PENDING, "blocked"):
         return
     lead, target = destination(t, item)
-    # A host may qualify a block ID in transit. Pin the coordinator event instead.
-    cursor = next((e["id"] for e in reversed(events(t.db, item["project"])) if e["action"] == "coordinator"), 0)
-    item.update(recipient_version=cursor, destination=target, coordinator=lead,
+    item.update(recipient_version=recipient_version(t.db, item), destination=target, coordinator=lead,
                 project_title=t.db.items[item["project"]]["title"],
                 lane_title=t.db.items[item["lane"]]["title"])
 
@@ -106,17 +109,30 @@ def request(t, item, group, args):
         number(question, "question")
         if not group or not any(q["task"] == item["id"] and q["id"] == question for q in group["questions"]):
             fail("Choose an open question on this task")
-    t.change(item, {"status": PENDING, **form, "decision_question": question}, "requested decision")
+    # An escalation asks the user by default, even when a builder was assigned the work.
+    target = assignment.fields(t, dict(item, status=PENDING), args["assignee"]) if "assignee" in args else assignment.CLEAR
+    t.change(item, {"status": PENDING, **form, **target, "decision_question": question}, "requested decision")
 
 
-def resolve(t, item, group, args):
+def resolve(t, item, group, args, *, mesh_reply=None):
+    """Both the viewer and a verified Mesh reply use the same handoff, limits and question link."""
+    asked = inquiries.entered(t.db, item)
     context(t, item)
     if "destination" not in item:
         fail("This task no longer needs a decision")
     if not is_int(args.get("recipient_version")) or args["recipient_version"] != item["recipient_version"]:
         fail("The lead changed. Refresh the question before saving")
     answers = None
-    if "decision_questions" in item:
+    if mesh_reply:
+        written = mesh_reply["text"]
+        form = item.get("decision_questions") or []
+        answers = questions.read(form, written)
+        if answers:
+            answers, text = questions.answers(form, answers)
+        else:
+            # Grouped questions take one written reply. Keep the prompts beside the answer.
+            text = "%s\n\n%s" % (item.get("decision_request") or "", written.strip())
+    elif "decision_questions" in item:
         if "description" in args:
             fail("Use the structured answers for this decision")
         answers, text = questions.answers(item["decision_questions"], args.get("answers"))
@@ -129,9 +145,12 @@ def resolve(t, item, group, args):
     question = item.get("decision_question")
     if question:
         group["questions"] = [q for q in group["questions"] if q["id"] != question]
-    title = "User decision on #%d" % question if question else "User decision"
-    note = team.comment(t, item, title + (":\n" if answers else ": ") + text, decision_answers=answers)
-    values = dict(status="todo", owner_block="", owner_agent="", owner_pane_name="",
+    title = "User decision" if not mesh_reply or mesh_reply["endpoint"] == "cockpit:me" else "Decision from " + t.pane_name
+    if question:
+        title += " on #%d" % question
+    note = team.comment(t, item, title + (":\n" if answers or mesh_reply else ": ") + text,
+                        decision_answers=answers, mesh_reply=mesh_reply)
+    values = dict(assignment.CLEAR, status="todo", owner_block="", owner_agent="", owner_pane_name="",
                   decision_request=None, decision_questions=None, decision_question=None, user_hold=None, resume_from=None,
                   lead_only=True if target == "lead queue" else None)
     if item.get("ttl") == 0:
@@ -140,9 +159,8 @@ def resolve(t, item, group, args):
         values.update(status="in progress", owner_block=lead["block_id"], owner_agent=lead["agent"],
                       owner_pane_name=lead["pane_name"], owner_program=lead.get("pane_program", ""))
     t.change(item, values, "decided")
-    if lead:
-        t.db.state.setdefault("lead_notices", []).append(
-            {"project": item["project"], "task": item["id"], "comment": note["id"]})
+    inquiries.notify(t, item, note, asked, title)
+    return note
 
 
 def run(t, op, args):

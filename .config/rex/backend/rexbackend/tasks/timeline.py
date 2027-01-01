@@ -1,5 +1,5 @@
 """Attribute contributions using only the audit that existed at the event cursor."""
-from . import timeouts
+from . import assignment, timeouts
 from .values import collapse, event_row, events, fail, first, lua_string, number, prefix, trim
 
 STATUS_LABELS = {
@@ -78,7 +78,9 @@ def describe(db, event, changes):
         detail = "Queued for lead" if field("lead_only") else "Returned to queue"
         if field("status") == "in progress":
             detail = "Assigned to " + (field("owner_agent") or "lead")
-        return "handoff", "User decided", detail
+        return "handoff", "Decision recorded", detail
+    if action == "assigned task":
+        return assignment.describe(changes)
     if action == "blocked by user":
         return "dependency", "Blocked by user", None
     if action == timeouts.RESET:

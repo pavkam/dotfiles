@@ -338,6 +338,10 @@ local function row_parts(item)
   if item.kind == "comment" then return "›", "info", first_line(item.description) end
   return icon(item), color(item), item.title
 end
+local function assignee(item)
+  -- Keep the host, omit a Rex registration's pane UUID.
+  return ((item.assignee or ""):gsub("%-%x%x%x%x%x%x%x%x%-%x+%-%x+%-%x+%-%x+@", "@"))
+end
 local function row_detail(item, style, width)
   if item.kind == "comment" then
     return { agent_span(item, false, { place = true, style = style, width = width }), contact_block(item) }
@@ -347,6 +351,8 @@ local function row_detail(item, style, width)
     spans[2] = { "  ·  ", style }
     spans[3] = agent_span(item, true, { place = true, style = style,
       width = width and math.max(0, width - ui.measure(spans)) })
+  elseif item.assignee then
+    spans[2] = { "  ·  " .. assignee(item), "info" }
   end
   return spans
 end
@@ -446,7 +452,7 @@ end
 local function task_activity(lines, item, phase, blocked, indent, width)
   local inset = { "", width = indent }
   local claimed = item.owner_block and item.owner_block ~= ""
-  if phase or claimed then
+  if phase or claimed or item.assignee then
     local work = { inset }
     if phase then work[#work + 1] = { phase, tone(item) } end
     -- The age ends the phase line at the right edge, so what follows the phase
@@ -485,8 +491,18 @@ local function task_activity(lines, item, phase, blocked, indent, width)
         end
         work[#work + 1] = { (#work > 1 and "  " or "") .. badge, ink }
       end
-    elseif phase ~= "Manually blocked" and not item.lead_only and item.status ~= "needs decision" then
+    elseif not item.assignee and phase ~= "Manually blocked" and not item.lead_only and item.status ~= "needs decision" then
       work[#work + 1] = { " · Unassigned", "muted" }
+    end
+    if item.assignee and (not claimed or item.status == "needs decision") then
+      local label, name = "Assigned to ", assignee(item)
+      if #work > 1 and ui.measure(work) + ui.width(" · " .. label .. name) > limit then
+        finish()
+        work = { inset }
+      end
+      if #work > 1 then label = " · " .. label end
+      work[#work + 1] = { label, "muted" }
+      work[#work + 1] = { ui.fit_head(name, math.max(0, limit - ui.measure(work))), "info" }
     end
     finish()
     if step then lines[#lines + 1] = timeout_line(item, indent, step, width) end
@@ -552,6 +568,15 @@ local function compact_tree_row(item, width, flat)
   end
   local room = width - ui.measure(first) - (#tail > 0 and ui.measure(tail) + 2 or 0)
   local title = item.title ~= "" and item.title or (item.kind .. " #" .. item.id)
+  if item.assignee then
+    local gap = #tail > 0 and 1 or 2
+    local space = room - math.min(ui.width(title), 10) - gap
+    if space >= 4 then
+      local name = ui.fit_head(assignee(item), space)
+      if #tail > 0 then tail[#tail + 1] = " " end
+      tail[#tail + 1], room = { name, "info" }, room - ui.width(name) - gap
+    end
+  end
   -- The age joins the priority only while a readable part of the title stays.
   local clock, step
   if item.kind == "task" then clock, step = status_clock(item) end
@@ -628,7 +653,7 @@ local function tree_row(item, width, flat)
     elseif status then
       first[#first + 1] = { "  " .. status, tone(item) }
     end
-    if phase or blocked then
+    if phase or blocked or item.assignee then
       task_activity(lines, item, phase, blocked, indent, width)
       return lines
     end
@@ -687,7 +712,7 @@ end
 local function record_signature(item)
   return table.concat({ item.kind or "", item.effective_status or "", tostring(item.priority or ""), item.title or "",
     tostring(item.satisfied or ""), tostring(item.completed or ""), tostring(item.total or ""),
-    item.owner_agent or "", item.owner_block or "", item.owner_program or "", item.pane_program or "",
+    item.assignee or "", item.owner_agent or "", item.owner_block or "", item.owner_program or "", item.pane_program or "",
     tostring(item.limit_minutes or ""), tostring(item.timeout_stage or "") }, "\31")
 end
 local list
@@ -709,7 +734,7 @@ local records = ui.records{
     local _, record, held = attribution(item)
     local _, _, block = contact_fields(record, held)
     return table.concat({ title, item.kind == "comment" and author_name(item) or summary(item),
-      item.description or "", item.kind or "", item.id or "",
+      item.description or "", item.kind or "", item.id or "", item.assignee or "", assignee(item),
       actor_name(record, held), block or "", item.agent or "", item.owner_agent or "", item.pane_name or "",
       item.owner_pane_name or "", blocker_label(item) or "", item.decision_request or "", item.project_title or "" }, " ")
   end,
@@ -750,6 +775,7 @@ local records = ui.records{
         who = agent_span(item.coordinator, false, { width = math.max(0, width - ui.width(place)) })
       end
       rows[#rows + 1] = { { place, "muted" }, who }
+      if item.assignee then rows[#rows + 1] = { { "  Assigned to " .. assignee(item), "info" } } end
       return rows
     end
     if tree_active() and item.kind ~= "comment" then
@@ -876,7 +902,9 @@ local ready = ui.table{
   wheel_select = true, center_empty = true,
   empty = { title = "No tasks ready to claim", actions = { { "Tab", "Progress shows what is blocked" } } },
   columns = {
-    { title = "Ready to claim", key = "title", min = 12, weight = 4 },
+    { title = "Ready to claim", value = function(t)
+      return t.assignee and (t.title .. " · " .. assignee(t)) or t.title
+    end, min = 12, weight = 4 },
     { title = "Lane", value = lane_name, min = 8, fit = 28, style = "accent" },
     { title = "Pri", value = function(t) return t.priority and t.priority ~= 0 and "P" .. t.priority or "" end,
       width = 4, align = "right", style = "muted" },
@@ -1399,7 +1427,7 @@ local function event_document(event, pane)
     local shown = identity[key] ~= nil and identity[key] == change.after or
       ((key == "project" or key == "lane") and change.after == event.parent)
     -- The readable request and comment already cover these structured fields.
-    if key ~= "decision_questions" and key ~= "decision_answers"
+    if key ~= "decision_questions" and key ~= "decision_answers" and key ~= "mesh_reply" and not key:match("^assignee_")
         and key ~= "description" and key ~= "owner_program" and not key:match("pane_program$")
         and not (created and shown and change.before == nil) then
       keys[#keys + 1] = key
@@ -1545,6 +1573,7 @@ local function metadata(item, now)
     if step then rows[#rows + 1] = styled(timeout_texts(item, step)[1], "danger") end
     if returns(item) then rows[#rows + 1] = returns(item) end
     if item.lead_only then rows[#rows + 1] = styled("Queued for lead", "info") end
+    if item.assignee then rows[#rows + 1] = styled("Assigned to " .. assignee(item), "info") end
     if item.user_hold then rows[#rows + 1] = styled("Blocked by user", "warning") end
     if item.effective_status ~= item.status then rows[#rows + 1] = "Workflow · " .. item.status end
   end

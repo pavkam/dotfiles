@@ -130,6 +130,59 @@ class TwoComputers(Cluster):
         rows = store("--boards", clone_b)["items"]
         self.assertEqual([(row.get("board"), row["projects"]) for row in rows], [("a", 1), (None, 0)])
 
+    def test_assignment_claim_and_decision_replies_return_to_the_original_board(self):
+        def lead(*args, **options):
+            return self.project("a", "agent-lead", *args, **options)
+
+        def received():
+            rows = self.wait_for(lambda: self.run_mesh("b", "inbox", agent="agent-builder"), len, 15)
+            self.assertEqual(len(rows), 1)
+            self.run_mesh("b", "ack", rows[0]["id"], agent="agent-builder")
+            self.assertEqual(rows[0]["from"], "project@a")
+            return rows[0]
+
+        project = lead("create", "Art")["id"]
+        lane = lead("lane", project, "Export")["id"]
+        task = lead("task", lane, "Make a copy", "--ready")["id"]
+        self.assertIn("Nobody", lead("assign", task, "missing", error=True))
+        assigned = lead("assign", task, "agent-builder@b")
+        self.assertEqual((assigned["assignee"], assigned["assignee_host"]), ("agent-builder@b", "b"))
+        notice = received()
+        self.assertIn(f"project claim {project}@a --task {task}@a", notice["message"])
+        self.assertFalse(lead("claim", project)["claimed"])
+        claimed = self.project("b", "agent-builder", "claim", f"{project}@a", "--task", f"{task}@a")
+        self.assertEqual(claimed["task"]["id"], f"{task}@a")
+        result = self.run_mesh("b", "reply", notice["id"], "I have the file", agent="agent-builder")
+        self.assertEqual(result["status"], "received", result)
+        comment, = lead("show", task)["comments"]
+        self.assertEqual(comment["mesh_reply"]["assignee_id"], assigned["assignee_id"])
+        self.assertEqual(comment["mesh_reply"]["message_id"], notice["id"])
+        form = [dict(type="single", prompt="Which format?", options=["PNG", "SVG"])]
+        decision = lead("escalate", task, "--assign", "agent-builder", "--questions", json.dumps(form))
+        self.assertEqual(decision["status"], "needs decision")
+        question = received()
+        self.assertEqual(question["content"]["choices"], ["PNG", "SVG"])
+        answer = self.run_mesh("b", "reply", question["id"], "SVG", agent="agent-builder")
+        self.assertEqual(answer["status"], "received", answer)
+        shown = lead("show", task)
+        self.assertEqual(shown["item"]["status"], "todo")
+        self.assertNotIn("assignee", shown["item"])
+        self.assertEqual(shown["comments"][-1]["decision_answers"][0]["choices"], ["SVG"])
+        planned = lead("task", lane, "Choose a name", "--priority", 10, "--text", "What file name?",
+                       "--assign", "agent-builder")
+        self.assertEqual((planned["status"], planned["priority"]), ("needs decision", 10))
+        question = received()
+        self.assertIn("What file name?", question["message"])
+        answer = self.run_mesh("b", "reply", question["id"], "Logo.svg", agent="agent-builder")
+        self.assertEqual(answer["status"], "received", answer)
+        comment, = lead("show", planned["id"])["comments"]
+        self.assertEqual(comment["mesh_reply"]["version"], planned["version"])
+        self.assertEqual(comment["decision_answers"][0]["text"], "Logo.svg")
+        given = lead("task", lane, "Check the file", "--assign", "agent-builder", "--ready")
+        self.assertTrue(given["assignee"])
+        self.assertNotIn("assignee", lead("assign", given["id"], "--anyone"))
+        self.assertFalse((self.clones["b"] / ".tasks").exists())
+
     def test_structured_decision_round_trip_from_another_computer(self):
         def viewer(op, **fields):
             request = dict(op=op, repository=str(self.clones["b"]), board="a", **fields)
@@ -174,9 +227,7 @@ class TwoComputers(Cluster):
             self.assertEqual(self.run_mesh(host, "inbox", agent=agent), [])
         self.assertIn("task board and not an agent",
                       self.run_mesh("b", "send", "project@a", "Thanks", agent="agent-builder", error=True)["error"])
-        pasted = self.wait_for(lambda: (self.root / "pasted").read_text().splitlines()
-                               if (self.root / "pasted").exists() else [], len)
-        self.assertEqual([json.loads(row)[0] for row in pasted], [self.pane("a", "agent-stranger").block])
+        self.assertFalse((self.root / "pasted").exists())
 
 
 class Requests(unittest.IsolatedAsyncioTestCase):
@@ -200,6 +251,34 @@ class Requests(unittest.IsolatedAsyncioTestCase):
         # Another computer cannot read the result by its ID.
         self.assertEqual(await subject.answer("c", {"id": ident, "request": {}}), {"reply": {"result": {"id": 2}}})
         self.assertEqual(ran, ["b", "c"])
+
+    async def test_board_answers_bind_retries_to_the_original_sender_host_and_text(self):
+        subject, source, other = self.boards(), new_id(), new_id()
+        doc = {"id": new_id(), "source": source, "message": "Yes"}
+        subject.directory.registered = {source: {"host": "b"}, other: {"host": "b"}}.get
+        subject.run = mock.AsyncMock(side_effect=[{"result": {"task": 1}}, {"error": "Wrong sender"},
+                                                 {"error": "Already answered"}])
+        first = await subject.reply("b", doc)
+        self.assertEqual(await subject.reply("b", doc), first)
+        self.assertIn("error", (await subject.reply("a", doc))["reply"])
+        subject.run.assert_awaited_once_with("b", {"id": doc["id"], "by": source, "message": "Yes"}, "--mesh-answer")
+        self.assertEqual((await subject.reply("b", dict(doc, source=other)))["reply"]["error"], "Wrong sender")
+        self.assertEqual((await subject.reply("b", dict(doc, message="No")))["reply"]["error"], "Already answered")
+        with self.assertRaises(Unreachable):
+            await subject.reply("b", dict(doc, source=new_id()))
+
+    async def test_board_respond_distinguishes_a_stale_question_from_an_outage(self):
+        subject, sender = self.boards(), {"id": new_id(), "host": "b"}
+        subject.directory.host = "b"
+        row = dict(id=new_id(), agent=sender["id"], sender="project@a", source=boards.board("a")["id"])
+        subject.deliver = mock.AsyncMock(side_effect=[{"reply": {"error": "Old question"}},
+                                                    {"reply": {"error": "Try again", "retry": True}},
+                                                    {"lost": "No receipt"}])
+        rejected = await subject.respond(sender, row, "Yes")
+        self.assertEqual((rejected["status"], rejected["error"]), ("failed", "Old question"))
+        for _ in range(2):
+            with self.assertRaises(Unreachable):
+                await subject.respond(sender, row, "Yes")
 
     async def test_the_caller_learns_whether_something_can_have_changed(self):
         sent = []
@@ -333,6 +412,10 @@ class Holder(unittest.TestCase):
         with mock.patch.object(remote, "ask", side_effect=Failure(boards.LIMIT)), \
                 mock.patch.object(remote.transport, "notify") as pane:
             self.assertFalse(remote.notify(BLOCK, "Look"))
+            pane.assert_not_called()
+        with mock.patch.object(remote, "ask", side_effect=Failure("No agent in this pane is on the mesh.")), \
+                mock.patch.object(remote.transport, "notify") as pane:
+            self.assertEqual(remote.notify(BLOCK, "Look"), "held")
             pane.assert_not_called()
 
     def test_a_wait_goes_on_while_the_board_is_away(self):

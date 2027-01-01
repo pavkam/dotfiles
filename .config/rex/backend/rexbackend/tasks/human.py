@@ -3,7 +3,7 @@ import sys
 import time
 
 from .. import _output as output
-from . import scheduling, timeouts
+from . import assignment, scheduling, timeouts
 from .reminders import timestamp
 
 STATUS = {"done": "ok", "in progress": "warn", "in review": "warn", "integrating": "warn", "blocked": "error",
@@ -32,6 +32,8 @@ def item(row, extra=""):
     tail = []
     if row.get("owner_pane_name") or row.get("owner_agent"):
         tail.append("by " + (row.get("owner_pane_name") or row.get("owner_agent")))
+    if row.get("assignee") and (row.get("status") == "needs decision" or not row.get("owner_block")):
+        tail.append("for " + assignment.name(row["assignee"]))
     if row.get("board"):
         tail.append("on " + row["board"])
     if row.get("priority"):
@@ -138,10 +140,16 @@ def people(reply):
     if reply.get("coordinator"):
         rows.append(f"{output.paint('coordinator', 'label')} {tint(reply['coordinator'].get('pane_name', ''))}")
     text = "\n" + "\n".join(rows) if rows else ""
-    for title, key, each in (("Waiting for the user", "decisions", decision), ("Questions", "questions", question),
+    pending = "Pending decisions" if any(r.get("assignee") for r in team.get("decisions") or []) else "Waiting for the user"
+    for title, key, each in ((pending, "decisions", decision), ("Questions", "questions", question),
                              ("Active", "active", work), ("Lead queue", "lead_queue", item), ("Next", "next", step)):
         text += section(title, team.get(key), each)
     return text
+
+
+def waiting(row):
+    who = assignment.name(row.get("assignee")) or "the user"
+    return output.paint("Waiting for " + who, "warn") + "\n" + paragraph(row["decision_request"])
 
 
 def detail(reply):
@@ -149,7 +157,7 @@ def detail(reply):
     body = paragraph(reply["item"]["description"]) if reply["item"].get("description") else ""
     out = [head] + ([body] if body else []) + ([limits(reply["item"])] if reply["item"].get("time_limits") else [])
     if reply["item"].get("decision_request"):
-        out.append(f"{output.paint('Waiting for the user', 'warn')}\n{paragraph(reply['item']['decision_request'])}")
+        out.append(waiting(reply["item"]))
     lines = ((("lanes", "Lanes"), item), (("tasks", "Tasks"), item), (("needs", "Needs"), item))
     for (key, title), each in lines:
         out.append(section(title, reply.get(key), each))
@@ -194,7 +202,7 @@ def view(op, data):
         if data.get("time_limits"):
             text += "\n" + limits(data)
         if data.get("decision_request"):
-            text += f"\n{output.paint('Waiting for the user', 'warn')}\n{paragraph(data['decision_request'])}"
+            text += "\n" + waiting(data)
         return text + extra
     return None
 

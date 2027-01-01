@@ -6,6 +6,7 @@
     tasks --digest <text>                 → {digest}
     tasks --stdio                         envelope over SSH → {protocol, result|error}
     tasks --mesh <host>                   request from another computer over mesh → {result|error}
+    tasks --mesh-answer <host>            a reply to board mail over mesh → {result|error}
     tasks --peer <block> <pid> [program]  Codex contact / message (JSON on stdin)
     tasks --mark-master on|off            mark or clear this host as the Tasks master
     tasks --tick|--supervise|--resume <board>   the board's reminder clock
@@ -28,13 +29,19 @@ def read_object():
 
 
 def local_request(block, agent, request, pane, clock=True):
-    from . import engine, files, reminders, repository, timeouts
+    from . import assignment, engine, files, reminders, repository, timeouts
     path = repository.board(request.get("repository") or request.get("directory"))
     request.pop("repository", None)
     request.pop("directory", None)
     program = request.pop("pane_program", "")
     viewer = request.pop("_viewer_action", False) is True
     op = request.get("op")
+    if op in ("create", "give", "request_decision") and "assignee" in request:
+        if op != "give" or request["assignee"] != "":
+            request["assignee"] = assignment.resolve(request["assignee"])
+    state = request.get("status")
+    claiming = op in ("claim", "queue") or (op == "update" and isinstance(state, str) and state in engine.ACTIVE)
+    registration = assignment.registration(block) if claiming else None
     waiting = op == "wait"
     polling = op in ("screen", "revision")
     seconds = request.get("timeout")
@@ -48,6 +55,7 @@ def local_request(block, agent, request, pane, clock=True):
     def run(db):
         tracker = engine.new(db, block, agent, pane, program)
         tracker.viewer = viewer
+        tracker.registration = registration
         before = reminders.deadlines(db.state)
         result = tracker.run(request)
         if polling and (seconds > 0 or (op == "screen" and "since" not in request)):
@@ -139,6 +147,16 @@ def mesh(origin):
         return {"result": remote.receive(origin, read_object(), local_request)}
     except Exception as error:
         return {"error": str(error) or error.__class__.__name__}
+
+
+def mesh_answer(origin):
+    from . import inquiries
+    try:
+        return {"result": inquiries.answer(origin, read_object())}
+    except Failure as error:
+        return {"error": str(error)}
+    except Exception:
+        return {"error": "The board could not receive the answer yet.", "retry": True}
 
 
 def request(args):
@@ -258,6 +276,8 @@ def dispatch(args):
         return stdio()
     if mode == "--mesh":
         return mesh(args[1])
+    if mode == "--mesh-answer":
+        return mesh_answer(args[1])
     if mode == "--peer":
         from . import peer
         return peer.run(args[1], args[2], args[3] if len(args) > 3 else "codex", read_object())

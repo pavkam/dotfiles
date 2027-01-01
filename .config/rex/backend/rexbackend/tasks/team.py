@@ -94,7 +94,8 @@ def snapshot(t, group):
     escalated = {r.get("decision_question") for r in pending}
     actions = [{"action": "answer", "id": q["id"], "task": q["task"]}
                for q in group["questions"] if q["id"] not in escalated]
-    actions.extend({"action": "await user decision", "task": r["id"]} for r in pending)
+    actions.extend({"action": "await decision" if r.get("assignee") else "await user decision",
+                    "task": r["id"]} for r in pending)
     holds = t.rows("task", {"project": group["project"], "status": "blocked", "user_hold": True})
     actions.extend({"action": "await user release", "task": r["id"]} for r in holds)
     actions.extend({"action": "assign", "member": m["member"]} for m in group["members"] if m["role"] == "pending")
@@ -203,8 +204,9 @@ def message(args):
     return value
 
 
-def comment(t, task, text, *, decision_answers=None):
-    return t.create({"kind": "comment", "parent": task["id"], "description": text}, decision_answers=decision_answers)
+def comment(t, task, text, *, decision_answers=None, mesh_reply=None):
+    return t.create({"kind": "comment", "parent": task["id"], "description": text},
+                    decision_answers=decision_answers, mesh_reply=mesh_reply)
 
 
 def collaborate(t, op, args):

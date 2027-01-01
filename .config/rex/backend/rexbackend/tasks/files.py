@@ -33,6 +33,7 @@ class Board:
         self.purged_events = set()
         self.state = {key: [] for key in AUXILIARY}
         self.revision = 0
+        self.previous_revision = 0
         self.index = Events()
 
 
@@ -602,13 +603,15 @@ def transaction(boardpath, write, fn):
             db = Board(path)
             disk = load(db, snapshot(path, True))
             edited = edits(db, disk)
+        db.previous_revision = disk.last_event
         if edited:
             reconcile(db, edited)
         result = fn(db)
         if write or edited:
-            from . import reminders, timeouts
+            from . import inquiries, reminders, timeouts
             reminders.schedule_leads(db)
             timeouts.schedule(db)
+            inquiries.schedule(db)
             changes = collect(db, disk)
             if changes:
                 current = snapshot(path, set(changes))
