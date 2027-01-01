@@ -435,8 +435,11 @@ def collect_legacy():
             m = re.match(r"^\s*(?:export\s+)?([A-Z_]+)=(.*)$", line)
             if m and m.group(1) in ("NOTIFY_SERVER", "NOTIFY_HOST"):
                 # The backup retains obsolete remote addresses. Only the local listener hosts a mailbox.
-                if m.group(1) == "NOTIFY_SERVER" and m.group(2).strip().strip("\"'") == "local":
-                    _put(found, "mesh.cockpit", "me")
+                literal = re.fullmatch(r"""(?:([a-zA-Z0-9._:-]+)|'([^']*)'|"([^"$`\\]*)")(?:\s+#.*)?\s*""", m.group(2))
+                if not literal:
+                    kept.append(line)
+                elif m.group(1) == "NOTIFY_SERVER" and "local" in literal.groups():
+                    found.setdefault("mesh", {}).setdefault("cockpit", "me")
                 continue
             if not m or m.group(1) not in ENV_SETTINGS:
                 kept.append(line)
@@ -520,22 +523,28 @@ def migrate(dry_run=False, out=sys.stdout):
     found, notes, rewrites, used = collect_legacy()
     for note in notes:
         out.write(note + "\n")
-    if not (found or rewrites):
-        out.write("No older settings found.\n" if not os.path.exists(target) else
-                  f"{shown(target)} has everything; no older settings are left.\n")
-        return 0
     exists = os.path.exists(target)
     try:
-        current = load(target) if exists else {}
+        current = dict(load(target)) if exists else {}
     except ConfigError as e:
         out.write(f"{e}\nFix it first.\n")
         return 1
+    legacy = current.get("notify")
+    retire = isinstance(legacy, dict) and not set(legacy) - {"server", "host"}
+    if retire:
+        current.pop("notify")
+        if legacy.get("server") == "local":
+            found.setdefault("mesh", {}).setdefault("cockpit", "me")
+    if not (found or rewrites or retire):
+        out.write("No older settings found.\n" if not os.path.exists(target) else
+                  f"{shown(target)} has everything; no older settings are left.\n")
+        return 0
     merged = json.loads(json.dumps(current))
     added, differs = _merge(merged, found)
     for key in differs:
         out.write(f"{key}: config.yaml keeps its value over the older one\n")
-    sections_only = all(a.split(".")[0] not in current for a in added)
-    if exists and not added:
+    sections_only = not retire and all(a.split(".")[0] not in current for a in added)
+    if exists and not added and not retire:
         text = None
     elif exists and sections_only:
         text = "\n" + render({k: merged[k] for k in merged if k not in current})

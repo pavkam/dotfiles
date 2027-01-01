@@ -156,6 +156,25 @@ class Migrate(Isolated):
         code = settings.migrate("--dry-run" in args, out=out)
         return code, out.getvalue()
 
+    def test_legacy_mailbox_migration_respects_shell_expressions(self):
+        env = self.home / ".zshenv.local"
+        preserve = "NOTIFY_SERVER=$TARGET\nNOTIFY_HOST=laptop; export EXTRA=1\n"
+        self.write(env, "export NOTIFY_SERVER='local' # this host\n" + preserve)
+        self.assertEqual(self.run_migrate()[0], 0)
+        self.assertEqual(settings.get("mesh.cockpit"), "me")
+        self.assertEqual(env.read_text(), preserve)
+
+    def test_only_the_local_cockpit_hosts_a_subscriber(self):
+        for server in ("local", "remote.example"):
+            self.write(self.config, f"notify:\n  server: {server}\nmesh:\n  host: desk\n")
+            self.assertEqual(self.run_migrate()[0], 0)
+            data = settings.load()
+            self.assertNotIn("notify", data)
+            self.assertEqual(data["mesh"].get("cockpit"), "me" if server == "local" else None)
+            self.assertEqual(data["mesh"]["host"], "desk")
+            self.assertEqual(self.run_migrate()[0], 0)
+            self.assertEqual(settings.load(), data)
+
     def test_migrate_builds_config_yaml_from_the_older_places(self):
         self.legacy()
         code, said = self.run_migrate()

@@ -91,13 +91,14 @@ class Phone(unittest.IsolatedAsyncioTestCase):
             "requestId": body["requestId"], "duplicate": False, "push": "accepted"})
         await phone.deliver(row)
         key = phone.api.call_args.args[-1]["requestId"]
-        reply = dict(id=new_id(), requestId=key, text="Ready", replyChannel="general", **{"from": "writer@here"})
+        reply = dict(id=new_id(), requestId=key, text="Ready\u00a0now\r👩‍💻", replyChannel="general", **{"from": "writer@here"})
         phone.api = AsyncMock(side_effect=[[{**reply, "id": new_id(), "requestId": "missing"}, reply], {}])
         await phone.collect()
         await phone.forward()
         self.assertEqual(phone.health["pending_replies"], 1)
         mail = json.loads(d.store.next_pending(self.writer["id"])["document"])
         self.assertEqual(mail["channel"], "team")
+        self.assertEqual(mail["message"], "Ready now\n👩‍💻")
         self.assertEqual(mail["reply_to"], doc["id"])
 
     async def test_subscriber_rejects_overflow_before_receipt(self):

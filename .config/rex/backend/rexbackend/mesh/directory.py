@@ -227,6 +227,10 @@ class Directory:
         return member
 
     def resolve(self, target):
+        # A pane label must never take over a standing address when its host is offline.
+        if target.partition("@")[0].lower() == "me":
+            return self.find(target, [m for m in self.members.values() if m["from"] == "cockpit:me"],
+                             "No route to the me mailbox. Check mesh list and mesh routes.")
         return self.find(target, list(self.members.values()),
                          "This is a task board and not an agent. Answer on the board with the project command."
                          if target.startswith("project@") else
@@ -732,8 +736,8 @@ class Directory:
             if row["kind"] != "message":
                 raise MeshError("Only messages can be answered.")
             if row["sender"].startswith("project@"):
-                if args.get("channel"):
-                    raise MeshError("Reply to a board directly, without --channel.")
+                if args.get("channel") or args.get("content"):
+                    raise MeshError("Reply to a board directly with plain text.")
                 return await self.boards.respond(sender, row, message_text(args["message"]))
             offered = json.loads(row["content"] or "{}").get("reply_channel")
             channel = args.get("channel") or offered

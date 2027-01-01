@@ -123,13 +123,16 @@ class Cockpit:
             raise MeshError("No matching notice route.")
         if route["answered"]:
             return
-        message = message_text(answer["text"].replace("\r\n", "\n"))
+        raw = answer["text"].replace("\r\n", "\n").replace("\r", "\n")
+        message = message_text("".join(" " if c.isspace() and c not in "\n\t" else c for c in raw))
         directory = self.directory
         documents = []
         if route["sender"].startswith("project@"):
             result = await directory.boards.respond(self.member, route, message)
             if result["status"] == "failed":
-                raise MeshError("Board declined the answer.")
+                # A stale task cannot accept a decision. A transient board failure raises instead.
+                self.health["board_rejections"] = self.health.get("board_rejections", 0) + 1
+                logging.warning("Board declined reply to %s", route["id"])
         else:
             channel = route["channel"]
             original = directory.registered(route["source"])
