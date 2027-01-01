@@ -50,12 +50,22 @@ Mesh also carries the requests of [task boards](tasks.md#boards-over-mesh) betwe
 
 CPU free is the idle percentage over a one-second sample. Free memory uses Linux MemAvailable or the macOS estimate after app, wired and compressed memory. Disk free is space available on the system data volume. Memory and disk counts use bytes. The sample time is Unix seconds. Harness names indicate installed programs. Sign-in and checkout trust are separate.
 
-A machine can set `MESH_MACHINE` to a JSON object in its local environment or as one quoted export in `~/.zshenv.local`. Changes to the daemon environment take effect at restart. These are examples for separate computers.
+A machine sets `mesh.machine` in `~/.dotfiles/config.yaml` (the `MESH_MACHINE` environment variable, a JSON object, overrides it). A changed setting or daemon environment takes effect at restart. These are examples for separate computers.
 
-```sh
-export MESH_MACHINE='{"details":"Reserved for work","spawn":false}'
-export MESH_MACHINE='{"details":"Has the simulator","allow_projects":["app","docs"],"deny_projects":["archived"]}'
+```yaml
+mesh:
+  machine: {details: Reserved for work, spawn: false}
 ```
+
+```yaml
+mesh:
+  machine:
+    details: Has the simulator
+    allow_projects: [app, docs]
+    deny_projects: [archived]
+```
+
+`mesh.host` names the computer in addresses. `mesh.hosts` lists the Rex hosts to link, by label with a dash for each space. `[]` links none and leaving it out links all. `MESH_HOST` and `MESH_HOSTS` override them in the environment.
 
 All fields are optional. The note is public to linked accounts. Use one printable line up to 256 characters and share no private information. With no override, ordinary Rex access applies. Set `spawn` to false to prevent Mesh from starting any worker. A nonempty allow list restricts project names. Deny takes precedence, ignoring case and a trailing `.git`. `mesh machines --project NAME` shows the project decision separately from the launch switch. Both must permit a new worker. Unknown fields or malformed settings disable launches. These rules govern Mesh dispatch. They do not change the account’s other permissions.
 
@@ -74,18 +84,20 @@ Any registered agent with direct Rex access can request a worker. Mail links alo
 
 ## OpenClaw
 
-The Linux computer hosting the Gateway can opt in with `~/.config/mesh/openclaw.json` (under `XDG_CONFIG_HOME` if set). Install the matching Fleet tool in that Gateway first. The file names an absolute CLI or wrapper and one entry per participant. Names are unique on this host. IDs are OpenClaw agent IDs.
+The Linux computer hosting the Gateway can opt in with `mesh.openclaw` in `~/.dotfiles/config.yaml`. Install the matching Fleet tool in that Gateway first. The setting names an absolute CLI or wrapper and one entry per participant. Names are unique on this host. IDs are OpenClaw agent IDs.
 
-```json
-{
-  "cli": "~/bin/openclaw",
-  "agents": [
-    {"id":"main","name":"assistant","role":"assistant","description":"Personal requests and scheduling"}
-  ]
-}
+```yaml
+mesh:
+  openclaw:
+    cli: ~/bin/openclaw
+    agents:
+      - id: main
+        name: assistant
+        role: assistant
+        description: Personal requests and scheduling
 ```
 
-Restart Mesh after configuration. Check `mesh status`, then address the participant by name or full address. Each has a stable registration. Removing an entry hides it. Unacknowledged mail survives Gateway and Mesh restarts for seven days. An older daemon can discard these mailboxes on rollback.
+Restart Mesh after changing the settings. Check `mesh status`, then address the participant by name or full address. Each has a stable registration. Removing an entry hides it. Unacknowledged mail survives Gateway and Mesh restarts for seven days. An older daemon can discard these mailboxes on rollback.
 
 The Gateway tool sends one local socket request with the current agent ID and session key supplied by OpenClaw. Mesh verifies that the peer itself is the supervised Gateway and the session belongs to that agent. A terminal, child process, forwarded connection or name flag cannot select another inbox. Processes running as the same user share the account's trust boundary.
 

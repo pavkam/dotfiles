@@ -86,7 +86,20 @@ function cat.rows(t)
   }
 end
 
-function cat.enabled() return os.getenv("DOTFILES_CAT") ~= "0" end
+-- DOTFILES_CAT wins, else shell.cat of config.yaml as the settings module mirrors it. Read once.
+local function configured()
+  local env = os.getenv("DOTFILES_CAT")
+  if env then return env ~= "0" end
+  local base = os.getenv("XDG_CACHE_HOME") or ((os.getenv("HOME") or "") .. "/.cache")
+  local file = io.open(base .. "/dotfiles/config.json", "r")
+  if not file then return true end
+  local text = file:read("*a")
+  file:close()
+  local ok, settings = pcall(rex.json.decode, text)
+  return not (ok and type(settings) == "table" and type(settings.shell) == "table" and settings.shell.cat == false)
+end
+local shown = configured()
+function cat.enabled() return shown end
 
 local born, awake = os.clock(), os.clock()
 function cat.wake(now)

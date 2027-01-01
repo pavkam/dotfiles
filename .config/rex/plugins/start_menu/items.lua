@@ -3,8 +3,13 @@
 local M = {}
 
 local function repo_row(repo) return { kind = "repo", group = "folders", id = "repo:" .. repo.path, name = repo.name, repo = repo } end
-local function command_row(command, index)
+-- Home is built in and lists with the folders. The menu's own entries belong to a group of theirs.
+local function pinned_row(command, index)
   return { kind = "cmd", group = "folders", id = "cmd:" .. index, name = command.name, command = command }
+end
+local function item_row(command, group, index)
+  return { kind = "cmd", group = group.id, id = group.id .. ":" .. index, name = command.name, command = command,
+    section = group }
 end
 local function session_row(session)
   return { kind = "session", group = "sessions", id = "session:" .. session.agent .. ":" .. session.id,
@@ -24,23 +29,55 @@ local function number(rows)
   return rows
 end
 
+-- Panes wide enough put the groups side by side: two groups from this many cells, three from more.
+function M.columns_from(groups) return groups == 2 and 120 or 168 end
+
+-- The groups in the order the menu draws them: the menu's own above the repositories, the folders,
+-- the sessions, then the menu's own below. Only the ones with rows.
+function M.groups(data, sessions)
+  local result = {}
+  local function custom(position)
+    for _, group in ipairs(data.groups or {}) do
+      if group.position == position and #group.items > 0 then result[#result + 1] = group end
+    end
+  end
+  custom("top")
+  result[#result + 1] = { id = "folders", builtin = true }
+  if sessions == nil then sessions = #data.sessions > 0 and data.limits.sessions[2] > 0 end
+  if sessions then result[#result + 1] = { id = "sessions", builtin = true } end
+  custom("bottom")
+  return result
+end
+
 -- What to list before a search: the fewest rows the settings ask for, or as many as height rows
--- hold with every command in view. More repositories and sessions come before worktrees, up to
--- 3 per repository.
-function M.plan(data, height, side_by_side)
+-- hold with every entry of the menu in view. More repositories and sessions come before worktrees,
+-- up to 3 per repository. width is the pane's, for whether the groups sit side by side.
+function M.plan(data, height, width)
   -- The dotfiles come on top of the limits.
   local pinned = data.repos[1] and data.repos[1].pinned and 1 or 0
   local plan = { repos = data.limits.repos[1] + pinned, sessions = data.limits.sessions[1], trees = 0 }
   local most = { repos = math.min(#data.repos, data.limits.repos[2] + pinned),
     sessions = math.min(#data.sessions, data.limits.sessions[2]), trees = 3 }
   local function fits()
-    local folders, sessions = #data.commands, math.min(#data.sessions, plan.sessions)
-    for i = 1, math.min(#data.repos, plan.repos) do
-      folders = folders + 1 + math.min(#data.repos[i].worktrees, plan.trees)
+    local groups, heights = M.groups(data, math.min(#data.sessions, plan.sessions) > 0), {}
+    for i, group in ipairs(groups) do
+      local rows = 0
+      if group.id == "folders" then
+        rows = #data.pinned
+        for r = 1, math.min(#data.repos, plan.repos) do
+          rows = rows + 1 + math.min(#data.repos[r].worktrees, plan.trees)
+        end
+      elseif group.id == "sessions" then
+        rows = math.min(#data.sessions, plan.sessions)
+      else
+        rows = #group.items
+      end
+      heights[i] = rows + 2 -- heading and a blank line
     end
-    folders, sessions = folders + 2, sessions > 0 and sessions + 2 or 0 -- headings
-    if side_by_side then return math.max(folders, sessions) <= height end
-    return folders + (sessions > 0 and sessions + 1 or 0) <= height
+    local n, total, tallest = #groups, #groups - 1, 0 -- a blank line between groups
+    for _, h in ipairs(heights) do total, tallest = total + h, math.max(tallest, h) end
+    if width and n >= 2 and n <= 3 and width >= M.columns_from(n) then return tallest <= height end
+    return total <= height
   end
   local function grow(part)
     if plan[part] >= most[part] then return false end
@@ -58,27 +95,31 @@ function M.plan(data, height, side_by_side)
   return plan
 end
 
--- Home, the planned repositories (the dotfiles first) with their worktrees, commands, then sessions.
+-- The rows in the order the groups are drawn, so the digits run down the screen.
 function M.recent(data, plan)
   local rows = {}
-  local function commands(pinned)
-    for i, command in ipairs(data.commands) do
-      if (command.pinned or false) == pinned then rows[#rows + 1] = command_row(command, i) end
+  local function custom(group)
+    for i, item in ipairs(group.items) do rows[#rows + 1] = item_row(item, group, i) end
+  end
+  for _, group in ipairs(M.groups(data, plan.sessions > 0 and #data.sessions > 0)) do
+    if group.id == "folders" then
+      for i, command in ipairs(data.pinned) do rows[#rows + 1] = pinned_row(command, i) end
+      for i = 1, math.min(#data.repos, plan.repos) do
+        local repo = data.repos[i]
+        rows[#rows + 1] = repo_row(repo)
+        local shown = math.min(#repo.worktrees, plan.trees)
+        for j = 1, shown do
+          local row = worktree_row(repo.worktrees[j], repo, j == shown and "└ " or "├ ")
+          if j == shown and #repo.worktrees > shown then row.more = #repo.worktrees - shown end
+          rows[#rows + 1] = row
+        end
+      end
+    elseif group.id == "sessions" then
+      for i = 1, math.min(#data.sessions, plan.sessions) do rows[#rows + 1] = session_row(data.sessions[i]) end
+    else
+      custom(group)
     end
   end
-  commands(true)
-  for i = 1, math.min(#data.repos, plan.repos) do
-    local repo = data.repos[i]
-    rows[#rows + 1] = repo_row(repo)
-    local shown = math.min(#repo.worktrees, plan.trees)
-    for j = 1, shown do
-      local row = worktree_row(repo.worktrees[j], repo, j == shown and "└ " or "├ ")
-      if j == shown and #repo.worktrees > shown then row.more = #repo.worktrees - shown end
-      rows[#rows + 1] = row
-    end
-  end
-  commands(false)
-  for i = 1, math.min(#data.sessions, plan.sessions) do rows[#rows + 1] = session_row(data.sessions[i]) end
   -- Before the first scan the numbers would move under the user's finger.
   return data.scanned and number(rows) or rows
 end
@@ -118,38 +159,48 @@ local function score(query, name, ...)
   return best
 end
 
--- Every repository, worktree, command and session that matches, best first in each group.
+-- Every repository, worktree, entry and session that matches, best first in each group.
 function M.search(data, text)
   local query = text:gsub("%s", "")
-  local folders, sessions = {}, {}
-  local function add(rows, row, points)
-    if points then rows[#rows + 1] = { row = row, points = points, order = #rows } end
+  local found = {}
+  local function add(group, row, points)
+    if not points then return end
+    found[group] = found[group] or {}
+    table.insert(found[group], { row = row, points = points, order = #found[group] })
   end
   for _, repo in ipairs(data.repos) do
-    add(folders, repo_row(repo), score(query, repo.name, repo.folder .. "/" .. repo.name, repo.branch))
+    add("folders", repo_row(repo), score(query, repo.name, repo.folder .. "/" .. repo.name, repo.branch))
     for _, tree in ipairs(repo.worktrees) do
-      add(folders, worktree_row(tree, repo), score(query, tree.name, repo.name .. "/" .. tree.name, tree.branch))
+      add("folders", worktree_row(tree, repo), score(query, tree.name, repo.name .. "/" .. tree.name, tree.branch))
     end
   end
   local path = text:match("^%s*(.-)%s*$"):gsub("^~", function() return data.home end)
-  for i, command in ipairs(data.commands) do
+  for i, command in ipairs(data.pinned) do
     -- A typed folder path beats fuzzy matches in repository paths.
     local exact = command.run == "" and command.cwd == path
-    add(folders, command_row(command, i), exact and math.huge or M.fuzzy(query, command.name))
+    add("folders", pinned_row(command, i), exact and math.huge or M.fuzzy(query, command.name))
+  end
+  for _, group in ipairs(data.groups or {}) do
+    for i, item in ipairs(group.items) do
+      local exact = item.run == "" and item.cwd == path
+      add(group.id, item_row(item, group, i), exact and math.huge
+        or score(query, item.name, item.description, group.title, item.run))
+    end
   end
   if data.limits.sessions[2] > 0 then
     for _, session in ipairs(data.sessions) do
-      add(sessions, session_row(session), score(query, session.title,
+      add("sessions", session_row(session), score(query, session.title,
         table.concat({ session.cwd:match("([^/]*)$"), session.branch, session.agent }, " ")))
     end
   end
   local rows = {}
-  for _, found in ipairs({ folders, sessions }) do
-    table.sort(found, function(a, b)
+  for _, group in ipairs(M.groups(data, true)) do
+    local entries = found[group.id] or {}
+    table.sort(entries, function(a, b)
       if a.points ~= b.points then return a.points > b.points end
       return a.order < b.order
     end)
-    for _, entry in ipairs(found) do rows[#rows + 1] = entry.row end
+    for _, entry in ipairs(entries) do rows[#rows + 1] = entry.row end
   end
   return rows
 end

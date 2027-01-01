@@ -1,0 +1,100 @@
+# Settings for this computer. Copy to ~/.dotfiles/config.yaml (git ignores it), or let
+# `dot config migrate` build it from the older places. Check it with `dot config check`.
+# Every section is optional. The paths and names in it belong to this computer.
+
+# ── Start menu ───────────────────────────────────────────────────────────────
+# Opens in new interactive shells while this section exists. In Rex it opens in new tabs and
+# sessions, not in split panes. Home and the dotfiles are always listed first.
+menu:
+  title: start
+  icons: true           # Nerd Font icons; false for plain markers
+  close_on_exit: true   # close the tab when the agent or command opened from the auto menu exits
+
+  repositories:
+    # Folders that contain git repositories (searched up to `depth` levels deep).
+    paths:
+      - ~/Development
+    count: auto         # auto: 5, more when the screen has room (up to 12); or a fixed number
+    depth: 3
+    exclude: [node_modules]
+
+  # Coding agents offered in the toggle above the list (Tab/Shift-Tab or tap). The last choice
+  # is remembered for each repository. Only installed ones show, after "shell" (just cd).
+  # Leave this out to detect claude, codex, opencode, cursor-agent and pi.
+  # agents:
+  #   - name: claude
+  #     run: claude
+  #   - name: codex
+  #     run: codex --full-auto
+  #     icon: "\ue7a8"     # optional Nerd Font glyph on the toggle
+
+  # Recent Claude Code and Codex sessions; pick one to resume it in its folder.
+  sessions:
+    count: auto         # auto: 3, more when there is room (up to 6); a number; or false
+    hide:               # regular expressions matched against a session's opening prompt
+      - '^\[[^]]*block:'
+      - '^Parent \w+ block:'
+
+  # Your own entries. Each group is a box in the menu, above the repositories by default.
+  # An item opens `cwd` with the chosen agent, or runs `run` (in `cwd` when given).
+  groups:
+    - title: Quick launch
+      icon: rocket               # a name from the list below, or a glyph such as "\uf135"
+      position: top              # top (above the repositories) or bottom (below the sessions)
+      items:
+        - name: Downloads
+          description: Files waiting to be sorted
+          icon: folder           # a name below, or a glyph ("\uf019" is a download arrow)
+          color: blue            # red orange yellow green teal blue purple pink gray, or 0-255
+          cwd: ~/Downloads
+        - name: htop
+          description: What the machine is doing
+          icon: process
+          color: green
+          run: htop
+          cwd: ~
+
+  # Loose entries without a group of their own go into one called "Shortcuts".
+  # items:
+  #   - name: Notes
+  #     cwd: ~/Notes
+  #     key: n               # opens this in the terminal menu (outside Rex) while the filter is empty
+
+  # Icon names: home folder folder_open file run process link pin history time search refresh
+  #   git branch repo github gitlab worktree issue review host local remote storage port
+  #   claude codex opencode cursor shell agent pi info warning success error help
+
+# ── Mesh ─────────────────────────────────────────────────────────────────────
+# mesh:
+#   host: station             # this computer's name in addresses; the short hostname by default
+#   hosts: [Laptop]       # link only these Rex hosts (by label); [] links none; omit for all
+#   machine:                  # what this computer lets Mesh start
+#     details: "Mac mini, always on"
+#     spawn: true
+#     allow_projects: [dotfiles]
+#     deny_projects: []
+#   openclaw:                 # OpenClaw agents the bridge offers as Mesh addresses
+#     cli: ~/bin/openclaw
+#     agents:
+#       - id: main
+#         name: assistant
+#         role: assistant
+#         description: Personal requests and scheduling
+
+# ── Agent Tasks ──────────────────────────────────────────────────────────────
+# tasks:
+#   origin: station                 # this host's name in block IDs; the short hostname by default
+#   master: user@host               # the host that holds the shared boards; found by itself when omitted
+#   ssh_config: ~/.ssh/config
+
+# ── Cockpit ──────────────────────────────────────────────────────────────────
+# notify:
+#   server: local                   # "local" on the computer that runs Cockpit, else its tailnet name
+#   host: Work Mac                  # this computer's name in notices, when its own name says little
+
+# ── Shell ────────────────────────────────────────────────────────────────────
+# shell:
+#   update_check: true              # look for new dotfiles in the background
+#   update_interval: 86400          # seconds between checks
+#   update_snooze: 172800           # seconds to leave an offer alone after "later"
+#   cat: true                       # the cat in the menu and the installer

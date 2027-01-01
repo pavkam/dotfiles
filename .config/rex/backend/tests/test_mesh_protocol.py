@@ -16,7 +16,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from mesh_rig import Fake, caller  # noqa: E402
-from rexbackend.mesh import MAX_CHANNELS, MeshError, Unreachable, destinations, new_id  # noqa: E402
+from rexbackend.mesh import MAX_CHANNELS, MeshError, Unreachable, destinations, new_id, setting  # noqa: E402
 from rexbackend.mesh import identity  # noqa: E402
 from rexbackend.mesh.backend import Gone  # noqa: E402
 from rexbackend.mesh.directory import (BATCH, BELL, BELL_AFTER, BELL_AGAIN, CHANNEL_IDLE, CODE_FOR, ROUTE_GRACE,  # noqa: E402
@@ -54,6 +54,10 @@ class Case(unittest.IsolatedAsyncioTestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.path = Path(folder.name) / "mail.sqlite3"
+        # The real config.yaml of whoever runs the tests must not change them.
+        isolated = mock.patch.dict(os.environ, DOTFILES_CONFIG=str(Path(folder.name) / "config.yaml"))
+        isolated.start()
+        self.addCleanup(isolated.stop)
         self.backend = Fake()
         self.directory = Directory("here", ":memory:", self.backend)
         self.store = self.directory.store
@@ -1206,7 +1210,7 @@ class Overview(Case):
         network.table = {**network.table, "far": (("here", "near", "far"), [far])}
         network.diallers = {"lost": None, "far": None, "nick": None}
         network.learned = {"nick": "far"}
-        network.errors = {"lost": "Mesh does not answer on lost. Run mesh start there.", "MESH_HOSTS": "Rex has no host x.",
+        network.errors = {"lost": "Mesh does not answer on lost. Run mesh start there.", "mesh.hosts": "Rex has no host x.",
                           "nick": "Lost the link to nick."}
         await self.run_as("lead", "send", to="worker", message="hi")
         shown = await self.overview()
@@ -1378,25 +1382,36 @@ class Hosts(Case):
         listed = {"hosts": [host(s) for s in ("Hub", "Lab box", "lab-box", "Here", "?")]}
         done = subprocess.CompletedProcess([], 0, json.dumps(listed))
         with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, HOME=home, MESH_HOST="here"):
+            config = Path(home, "config.yaml")
+            os.environ["DOTFILES_CONFIG"] = str(config)
             for key in ("MESH_HOSTS", "ZDOTDIR"):
                 os.environ.pop(key, None)
             with mock.patch("rexbackend.mesh.rex.subprocess.run", return_value=done):
                 self.assertEqual(destinations(self.backend),
                                  ({"hub": "Hub", "lab-box": "Lab box", "lab-box-2": "lab-box"}, ""))
-                os.environ["MESH_HOSTS"] = "lab-box, Hub"
+                config.write_text("mesh:\n  hosts: [lab-box, Hub]\n")
                 self.assertEqual(destinations(self.backend), ({"lab-box": "Lab box", "hub": "Hub"}, ""))
                 # One name that Rex lost does not cut the other links.
-                os.environ["MESH_HOSTS"] = "hub gone"
+                config.write_text("mesh:\n  hosts: [hub, gone]\n")
                 self.assertEqual(destinations(self.backend), (
-                    {"hub": "Hub"}, "Rex has no host gone. Compare MESH_HOSTS with rex hosts."))
+                    {"hub": "Hub"}, "Rex has no host gone. Compare mesh.hosts in config.yaml with rex hosts."))
+                # The environment beats the file.
+                os.environ["MESH_HOSTS"] = "hub"
+                self.assertEqual(destinations(self.backend), ({"hub": "Hub"}, ""))
+                del os.environ["MESH_HOSTS"]
             with mock.patch("rexbackend.mesh.rex.subprocess.run", side_effect=OSError):
+                config.unlink()
                 self.assertEqual(destinations(self.backend), (None, ""))
             with mock.patch("rexbackend.mesh.rex.subprocess.run", side_effect=AssertionError("Rex must not be asked")):
                 os.environ["MESH_HOSTS"] = ""
                 self.assertEqual(destinations(self.backend), ({}, ""))
                 del os.environ["MESH_HOSTS"]
-                Path(home, ".zshenv.local").write_text("export MESH_HOSTS=\n")
+                config.write_text("mesh:\n  hosts: []\n")
                 self.assertEqual(destinations(self.backend), ({}, ""))
+                # A file that does not parse is an error to report, not a reason to link everything.
+                config.write_text("mesh:\n\tx: 1\n")
+                with self.assertRaises(MeshError):
+                    destinations(self.backend)
 
     async def test_a_wake_that_fails_is_tried_again_and_one_that_works_is_not(self):
         network, wakes = self.directory.network, []
@@ -1510,6 +1525,47 @@ class Mailbox(unittest.TestCase):
                 nodes.add(store.node())
                 store.db.close()
             self.assertEqual(len(nodes), 1)
+
+
+class Setting(unittest.TestCase):
+    """setting() reads the environment first, then config.yaml, then the default."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.config = Path(folder.name) / "config.yaml"
+        patch = mock.patch.dict(os.environ, DOTFILES_CONFIG=str(self.config))
+        patch.start()
+        self.addCleanup(patch.stop)
+        for key in ("MESH_HOST", "MESH_HOSTS", "MESH_MACHINE"):
+            os.environ.pop(key, None)
+
+    def test_environment_beats_config_and_config_beats_default(self):
+        self.assertEqual((setting("MESH_HOST"), setting("MESH_HOST", "fallback")), ("", "fallback"))
+        self.config.write_text("mesh:\n  host: station\n")
+        self.assertEqual(setting("MESH_HOST", "fallback"), "station")
+        with mock.patch.dict(os.environ, MESH_HOST="desk"):
+            self.assertEqual(setting("MESH_HOST", "fallback"), "desk")
+
+    def test_hosts_become_names_and_an_empty_list_means_none(self):
+        self.assertIsNone(setting("MESH_HOSTS", None))
+        self.config.write_text("mesh:\n  hosts: [Hub, Lab box]\n")
+        self.assertEqual(setting("MESH_HOSTS", None), "Hub Lab-box")
+        self.config.write_text("mesh:\n  hosts: []\n")
+        self.assertEqual(setting("MESH_HOSTS", None), "")
+        self.config.write_text("mesh:\n  host: station\n")
+        self.assertIsNone(setting("MESH_HOSTS", None))
+
+    def test_a_machine_policy_is_read_as_json_and_a_broken_file_is_an_error_when_strict(self):
+        self.config.write_text("mesh:\n  machine: {spawn: false, allow_projects: [app]}\n")
+        self.assertEqual(json.loads(setting("MESH_MACHINE", "{}")), {"spawn": False, "allow_projects": ["app"]})
+        self.config.write_text("mesh:\n\tx: 1\n")
+        self.assertEqual(setting("MESH_HOST", "x"), "x")
+        with self.assertRaises(MeshError):
+            setting("MESH_HOSTS", None, strict=True)
+        self.config.write_text("mesh: text\n")
+        with self.assertRaises(MeshError):
+            setting("MESH_HOSTS", None, strict=True)
 
 
 if __name__ == "__main__":

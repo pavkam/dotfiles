@@ -47,6 +47,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / ".config/rex/backend"))
 output = importlib.import_module("rexbackend._output")
+settings = importlib.import_module("rexbackend.settings")
 
 TYPES = {
     "question": "you need an answer; the choices are optional",
@@ -102,20 +103,10 @@ ATTACHED = STATE / "files"
 
 # --- the server --------------------------------------------------------------
 
-def setting(name):
-    value = os.environ.get(name)
-    if shutil.which("zsh"):
-        # A new shell has the current setting. A long session keeps the one it started with, and apps
-        # started outside a shell have none.
-        with contextlib.suppress(OSError, subprocess.SubprocessError):
-            value = subprocess.run(["zsh", "-c", f'printf %s "${name}"'], text=True, timeout=10,
-                                   stdin=subprocess.DEVNULL, capture_output=True).stdout.strip()
-    return value
-
-
 def server():
-    """Where Cockpit listens. NOTIFY_SERVER names its machine, or is "local" on that machine itself."""
-    name = setting("NOTIFY_SERVER")
+    """Where Cockpit listens. NOTIFY_SERVER, else notify.server in config.yaml, names its machine,
+    or is "local" on that machine itself."""
+    name = str(settings.env_or("NOTIFY_SERVER", "notify.server", "")).strip()
     if not name:
         return None
     if name == "local":
@@ -198,7 +189,7 @@ def ask_server(method, path="", body=None, wait=0, deadline=None, question=None)
 
     address = server()
     if address is None:
-        return 1, None, "NOTIFY_SERVER is not set. Add it to ~/.zshenv.local."
+        return 1, None, "notify.server is not set. Set notify.server in ~/.dotfiles/config.yaml."
     status = code = None
     try:
         with contextlib.closing(http.client.HTTPConnection(address, timeout=within(CONNECT_TIMEOUT))) as connection:
@@ -416,7 +407,7 @@ def digest(*parts):
 def place(folder=None):
     """The machine, and the project of this folder or the current one, when that can be told."""
     # A company may name its machines after their serial numbers.
-    host = setting("NOTIFY_HOST") or socket.gethostname().split(".")[0]
+    host = str(settings.env_or("NOTIFY_HOST", "notify.host", "")).strip() or socket.gethostname().split(".")[0]
     # The folder may be gone or closed to us. That must not cost the user the message.
     with contextlib.suppress(OSError):
         folder, home = Path(folder or os.getcwd()), Path.home()
@@ -1432,7 +1423,7 @@ def run(parser):
     if server() is None:
         if action == "status":
             return status()
-        return fail("NOTIFY_SERVER is not set. Add it to ~/.zshenv.local.", 1)
+        return fail("notify.server is not set. Set notify.server in ~/.dotfiles/config.yaml.", 1)
     if pending():
         # What a restart left behind goes out with the next call, whatever it is.
         start_delivery()

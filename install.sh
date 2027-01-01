@@ -1112,10 +1112,30 @@ function install_shell_section() {
   done
 }
 
+function configure_settings() {
+  # One local file, config.yaml, holds every setting of this computer. Older places (menu.yaml, exports in
+  # ~/.zshenv.local, mesh/openclaw.json, rex/task-boards.json) are moved into it, and kept in the backup.
+  if ! command -v python3 &>/dev/null; then
+    warn "Skipping settings: python3 is missing."
+    return 0
+  fi
+  local migrated
+  migrated="$(python3 "$DOTFILES_DIR/.config/rex/backend" settings migrate 2>&1)" ||
+    { warn "Could not move the older settings into config.yaml: $migrated"; return 0; }
+  case $migrated in
+    Updated*) roll "$migrated" ;;
+  esac
+  if [ ! -f "$DOTFILES_DIR/config.yaml" ]; then
+    roll "No config.yaml yet: copy config.example.yaml to $DOTFILES_DIR/config.yaml to set up the start menu and the rest."
+  fi
+  python3 "$DOTFILES_DIR/.config/rex/backend" settings refresh || true
+}
+
 function install_config_section() {
   if (( full_install )); then
     remove_stale_links
   fi
+  configure_settings
   configure_shared_files
   configure_bat
 }
@@ -1157,7 +1177,7 @@ function configure_agent_instructions() {
 }
 
 function configure_notify() {
-  # The server's address stays local: NOTIFY_SERVER in ~/.zshenv.local.
+  # The server's address stays local: notify.server in config.yaml.
   if ! command -v python3 &>/dev/null; then
     warn "Skipping notify: python3 is missing."
     return 0

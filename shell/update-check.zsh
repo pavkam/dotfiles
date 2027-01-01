@@ -4,7 +4,9 @@
 # offers to pull and rerun the installer at its first prompt. Answering "n"
 # snoozes the offer for DOTFILES_UPDATE_SNOOZE seconds (two days by default); no
 # answer within 10 seconds skips it for this shell only.
-# Set DOTFILES_UPDATE_CHECK=0 to turn it off. Run dot help for manual updates.
+# Set shell.update_check: false in ~/.dotfiles/config.yaml to turn it off (shell.update_interval and
+# shell.update_snooze set the timings). config.zsh exports them as the DOTFILES_UPDATE_* variables.
+# Run dot help for manual updates.
 # State lives in ${XDG_STATE_HOME:-~/.local/state}/dotfiles.
 
 zmodload zsh/datetime
@@ -21,11 +23,20 @@ dot() {
 dot install [SECTION ...]    Apply the local checkout
 dot upgrade [SECTION ...]    Fast-forward, then apply the selected sections
 dot sections                 List installer sections
+dot config [show|check|edit|get KEY|migrate|path]
+                             Settings of this computer (config.yaml)
 
 Install and upgrade apply all sections by default. Add --skip-packages
 to apply configuration without installing packages, Zsh plugins, or editor extensions.'
       ;;
     sections) shift; bash "$installer" --list-sections "$@" ;;
+    config)
+      shift
+      case ${1:-show} in
+        edit) ${EDITOR:-vi} "$_dotfiles_update_repo/config.yaml" ;;
+        *) python3 "$_dotfiles_update_repo/.config/rex/backend" settings "${@:-show}" ;;
+      esac
+      ;;
     update) shift; bash "$installer" --update-only "$@" ;;
     install|upgrade)
       mode=--no-update

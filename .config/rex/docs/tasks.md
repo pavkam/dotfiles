@@ -43,7 +43,7 @@ The store package, one module per concern:
 ## Data
 
 - **Board:** `.tasks/` at the root of the repository's main worktree (shared by every worktree), or the nearest `.tasks` above the directory outside Git.
-- **Registry and state:** `$XDG_STATE_HOME/rex/tasks`. `known.json` there notes the board each agent block last wrote to or a person picked for it, with the pane's directory at that time, and the boards used on this machine. The viewer sends `locate` with its first read and gets the chosen board back as `located`, so finding it costs no extra process. Master boards live in `$XDG_DATA_HOME/rex/tasks/boards`. `~/.config/rex/task-boards.json` holds the host identity and board aliases.
+- **Registry and state:** `$XDG_STATE_HOME/rex/tasks`. `known.json` there notes the board each agent block last wrote to or a person picked for it, with the pane's directory at that time, and the boards used on this machine. The viewer sends `locate` with its first read and gets the chosen board back as `located`, so finding it costs no extra process. Master boards live in `$XDG_DATA_HOME/rex/tasks/boards`. The `tasks` section of `~/.dotfiles/config.yaml` holds the host identity (`origin`), the master and the ssh config. Lua reads it from the JSON copy that new shells keep in `~/.cache/dotfiles/config.json`.
 - **Locks:** `flock(2)` on `.tasks/.lock`, the same lock `flock(1)` and `lockf(1)` take, so older clients can share a board.
 
 ## Placement

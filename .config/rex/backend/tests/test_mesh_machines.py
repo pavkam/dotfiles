@@ -49,16 +49,28 @@ class Machine(unittest.TestCase):
                 row = machines.policy()
                 self.assertFalse(row["spawn"])
                 self.assertNotIn("private", json.dumps(row))
-                self.assertIn("MESH_MACHINE", row["error"])
+                self.assertIn("mesh.machine", row["error"])
 
-    def test_plain_exports_read_without_executing_shell_and_bad_quotes_fail_closed(self):
-        with tempfile.TemporaryDirectory() as root, mock.patch.dict(os.environ, ZDOTDIR=root):
+    def test_config_yaml_sets_the_policy_and_the_environment_beats_it(self):
+        with tempfile.TemporaryDirectory() as root, mock.patch.dict(os.environ, DOTFILES_CONFIG=f"{root}/config.yaml"):
             os.environ.pop("MESH_MACHINE", None)
-            config = Path(root) / ".zshenv.local"
-            config.write_text("""export MESH_MACHINE='{"spawn":false,"details":"No new work"}'\n""")
-            self.assertFalse(machines.policy()["spawn"])
-            config.write_text("export MESH_MACHINE='bad\n")
-            self.assertFalse(machines.policy()["spawn"])
+            config = Path(root) / "config.yaml"
+            config.write_text("mesh:\n  machine:\n    spawn: false\n    details: No new work\n"
+                              "    deny_projects: [secret]\n")
+            policy = machines.policy()
+            self.assertEqual((policy["spawn"], policy["details"]), (False, "No new work"))
+            self.assertFalse(machines.permits({**policy, "spawn": True}, "secret"))
+            with mock.patch.dict(os.environ, MESH_MACHINE='{"details":"From the environment"}'):
+                self.assertEqual(machines.policy()["details"], "From the environment")
+            # Broken settings fail closed: a key the policy does not know, a wrong type, a file that does not parse.
+            for bad in ("mesh:\n  machine:\n    spawn: maybe\n", "mesh:\n  machine:\n    colour: red\n",
+                        "mesh:\n  machine: nonsense\n", "mesh:\n\tx: 1\n"):
+                config.write_text(bad)
+                with self.subTest(bad=bad):
+                    self.assertFalse(machines.policy()["spawn"])
+                    self.assertIn("error", machines.policy())
+            config.unlink()
+            self.assertEqual(machines.policy()["spawn"], machines.rules({})["spawn"])
 
 
 class Inventory(Case):

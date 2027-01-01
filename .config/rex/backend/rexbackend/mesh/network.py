@@ -158,7 +158,7 @@ class Link:
                 raise MeshError("Incompatible mesh handshake.")
             self.peer = name(hello["host"], "peer")
             if self.peer == net.host:
-                raise MeshError("Both endpoints have the same MESH_HOST.")
+                raise MeshError(f"Both endpoints are called {net.host}. Set mesh.host in config.yaml on one of them.")
             if self.dial:
                 net.learned[self.dial] = self.peer
                 net.errors.pop(self.dial, None)
@@ -168,7 +168,8 @@ class Link:
             self.node = str(hello.get("node", ""))
             old = net.links.get(self.peer)
             if old and old.node and self.node and old.node != self.node:
-                net.errors[self.peer] = f"Another computer is also called {self.peer}. Set MESH_HOST on one of them."
+                net.errors[self.peer] = (f"Another computer is also called {self.peer}. Set mesh.host "
+                                         "in config.yaml on one of them.")
                 raise MeshError(net.errors[self.peer])
             if old:
                 if old.rank <= self.rank:
@@ -307,9 +308,9 @@ class Network:
             except MeshError as error:
                 # Keep the current links. A corrected setting is read on the next pass.
                 wanted, problem = None, str(error)
-            self.errors.pop("MESH_HOSTS", None)
+            self.errors.pop("mesh.hosts", None)
             if problem:
-                self.errors["MESH_HOSTS"] = problem
+                self.errors["mesh.hosts"] = problem
             if wanted is not None:
                 self.connect(wanted)
             await asyncio.sleep(DISCOVER)

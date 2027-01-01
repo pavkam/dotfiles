@@ -39,7 +39,7 @@ Every command prints one line of JSON, and mesh watch one line for each message.
 Add --human, before or after any command, for readable text that is colored on a terminal.
 An error is {"error": "..."} with exit code 2, or a line on stderr with --human. Exit code 3 means that a message
 was not received yet or failed.
-Mesh links the computers in rex hosts. MESH_HOSTS limits it to some of them.""")
+Mesh links the computers in rex hosts. mesh.hosts in config.yaml limits it to some of them.""")
     parser.add_argument("--skill", action="store_true", help="print the guide for agents")
     output.add_flags(parser)
     commands = parser.add_subparsers(dest="op", metavar="command")

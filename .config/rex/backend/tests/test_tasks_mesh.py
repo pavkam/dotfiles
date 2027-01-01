@@ -60,7 +60,7 @@ class TwoComputers(Cluster):
     def env(self, host, **extra):
         # Every computer has its own state, also for the store that its daemon starts.
         return super().env(host, XDG_STATE_HOME=str(self.root / host / "state"), STORE=str(BACKEND),
-                           START_MENU_CONFIG=str(self.root / "menu.yaml"), **extra)
+                           DOTFILES_CONFIG=str(self.root / "config.yaml"), **extra)
 
     def project(self, host, agent, *args, error=False, cwd=None):
         pane = self.pane(host, agent)
@@ -265,7 +265,7 @@ class Holder(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
         patch = mock.patch.dict(os.environ, HOME=tmp.name, XDG_STATE_HOME=tmp.name + "/state",
-                                XDG_CONFIG_HOME=tmp.name + "/config", MESH_HOST="a")
+                                DOTFILES_CONFIG=tmp.name + "/config.yaml", MESH_HOST="a")
         patch.start()
         self.addCleanup(patch.stop)
         self.repo = clone(self.root, "game")
@@ -352,9 +352,7 @@ class Holder(unittest.TestCase):
             "changes": {"requires": {"after": "8@a"}, "lane": ["2@a", "5@a"], "status": ["todo", "done"], "priority": [0, 1]}})
 
     def test_an_old_ssh_name_does_not_redirect_a_board(self):
-        config = self.root / "config/rex"
-        config.mkdir(parents=True)
-        (config / "task-boards.json").write_text(json.dumps({"origin": "a", "boards": {"b": "b.example"}}))
+        (self.root / "config.yaml").write_text("tasks:\n  origin: a\n  boards: {b: b.example}\n")
         args = cli.parser().parse_args(["--board", "b", "api", "ack", "project=1@b", "cursor=34@b", "description=5@c"])
         self.assertEqual(cli.holders(args), {"b"})
         self.assertEqual(args.fields, ["project=1", "cursor=34", "description=5@c"])

@@ -6,10 +6,11 @@ import hashlib
 import json
 import os
 import re
-import shlex
 import socket
 import uuid
 from pathlib import Path
+
+from .. import settings
 
 MAX_FRAME = 1024 * 1024
 MAX_TEXT = 4096
@@ -18,6 +19,8 @@ MAX_CHANNELS = 16
 GENERAL = "general"
 # Every release says this to a peer that asks for something newer.
 UNKNOWN = "Unknown peer operation."
+# Where config.yaml keeps what these environment variables set.
+SETTINGS = {"MESH_HOST": "mesh.host", "MESH_HOSTS": "mesh.hosts", "MESH_MACHINE": "mesh.machine"}
 # What to hand to Python to run this package.
 COMMAND = (str(Path(__file__).resolve().parents[2]), "mesh")
 # What this process runs. A daemon keeps its old code after an upgrade until it restarts.
@@ -37,23 +40,24 @@ class Unreachable(MeshError):
 
 
 def setting(key, default="", *, strict=False):
-    """Read plain exports, also in a shell that skips them. Never run shell code."""
+    """The environment variable, else its setting in config.yaml as the same text. Strict refuses a broken file."""
     if key in os.environ:
         return os.environ[key]
-    try:
-        private = Path(os.environ.get("ZDOTDIR") or Path.home()) / ".zshenv.local"
-        matches = re.findall(rf"^\s*(?:export\s+)?{key}=(.*)$", private.read_text(), re.M)
-        if matches:
-            words = shlex.split(matches[-1], comments=True)
-            if strict and len(words) != 1:
-                raise MeshError(f"Invalid {key}.")
-            return words[0] if words else ""
-    except FileNotFoundError:
+    if strict:
+        try:
+            if not isinstance(settings.load().get("mesh") or {}, dict):
+                raise MeshError("mesh in config.yaml must be a mapping.")
+        except settings.ConfigError as error:
+            raise MeshError(str(error)) from None
+    value = settings.get(SETTINGS[key])
+    if value is None:
         return default
-    except (OSError, ValueError, IndexError):
-        if strict:
-            raise MeshError(f"Cannot read {key}.") from None
-    return default
+    if isinstance(value, dict):
+        return json.dumps(value)
+    if isinstance(value, list):
+        # A label can hold spaces, which separate the names in the variable.
+        return " ".join(re.sub(r"[\s,]+", "-", str(item).strip()) for item in value)
+    return str(value)
 
 
 def name(value, label="agent"):
@@ -87,7 +91,7 @@ def new_id():
 
 
 def hostname():
-    return name(setting("MESH_HOST") or socket.gethostname().split(".")[0].lower(), "host (MESH_HOST)")
+    return name(setting("MESH_HOST") or socket.gethostname().split(".")[0].lower(), "host (mesh.host in config.yaml)")
 
 
 def slug(label):
@@ -96,9 +100,9 @@ def slug(label):
 
 
 def destinations(backend):
-    """The computers to dial, by host name, and what is wrong. MESH_HOSTS picks some of those the backend knows,
+    """The computers to dial, by host name, and what is wrong. mesh.hosts picks some of those the backend knows,
     or none when empty."""
-    chosen = setting("MESH_HOSTS", None)
+    chosen = setting("MESH_HOSTS", None, strict=True)
     names = dict.fromkeys(re.findall(r"[^\s,]+", chosen or ""))
     if chosen is not None and not names:
         return {}, ""
@@ -107,7 +111,7 @@ def destinations(backend):
         return known, ""
     missing = [n for n in names if slug(n) not in known]
     return ({slug(n): known[slug(n)] for n in names if n not in missing},
-            f"Rex has no host {', '.join(missing)}. Compare MESH_HOSTS with rex hosts." if missing else "")
+            f"Rex has no host {', '.join(missing)}. Compare mesh.hosts in config.yaml with rex hosts." if missing else "")
 
 
 def encode(data):

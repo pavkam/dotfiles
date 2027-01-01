@@ -1,4 +1,4 @@
-"""Start menu: recent repositories, agent sessions and commands for new shells.
+"""Start menu: recent repositories, agent sessions and your own entries for new shells.
 
   start_menu list           what the menu shows, from the last scan (JSON)
   start_menu scan           the same after a fresh scan, which it caches
@@ -7,7 +7,7 @@
                             shell should exit after it (--auto, see close_on_exit)
 
 The Rex viewer (plugins/start_menu) runs these. The terminal menu for shells outside Rex
-(shell/start-menu.py) imports the same functions. Settings: see shell/start-menu.example.yaml.
+(shell/start-menu.py) imports the same functions. Settings: the menu section of config.yaml (config.example.yaml).
 """
 from concurrent.futures import ThreadPoolExecutor
 import glob
@@ -20,134 +20,14 @@ import subprocess
 import sys
 import time
 
+from . import settings
+from .settings import ConfigError, parse_yaml
+
 HOME = os.path.expanduser("~")
-DOTFILES = os.path.realpath(os.path.join(os.path.dirname(os.path.realpath(__file__)), *[os.pardir] * 4))
-CONFIG = os.environ.get("START_MENU_CONFIG") or os.path.join(
-    os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config"), "start-menu", "menu.yaml")
-
-# ── minimal YAML (mappings, lists, scalars, inline [lists]) ──────────────────
-def _scalar(v):
-    v = v.strip()
-    if not v:
-        return None
-    if v[0] in "\"'" and v[-1] == v[0] and len(v) > 1:
-        s = v[1:-1]
-        return s.replace("\\\"", "\"").replace("\\\\", "\\") if v[0] == '"' else s.replace("''", "'")
-    if v.startswith("[") and v.endswith("]"):
-        inner = v[1:-1].strip()
-        return [_scalar(x) for x in _split_inline(inner)] if inner else []
-    low = v.lower()
-    if low in ("true", "yes", "on"):
-        return True
-    if low in ("false", "no", "off"):
-        return False
-    if low == "null":                     # '~' stays a path (home), not YAML null
-        return None
-    if re.fullmatch(r"-?\d+", v):
-        return int(v)
-    return v
-
-def _split_inline(s):
-    out, cur, q = [], "", None
-    for c in s:
-        if q:
-            cur += c
-            if c == q:
-                q = None
-        elif c in "\"'":
-            q = c
-            cur += c
-        elif c == ",":
-            out.append(cur)
-            cur = ""
-        else:
-            cur += c
-    out.append(cur)
-    return out
-
-def _strip_comment(line):
-    q = None
-    for i, c in enumerate(line):
-        if q:
-            if c == q:
-                q = None
-        elif c in "\"'":
-            q = c
-        elif c == "#" and (i == 0 or line[i - 1] in " \t"):
-            return line[:i].rstrip()
-    return line.rstrip()
-
-def parse_yaml(text):
-    lines = []
-    for n, raw in enumerate(text.splitlines(), 1):
-        if "\t" in raw[: len(raw) - len(raw.lstrip())]:
-            raise ValueError(f"line {n}: use spaces, not tabs, for indentation")
-        s = _strip_comment(raw)
-        if s.strip() and s.strip() != "---":
-            lines.append((len(s) - len(s.lstrip()), s.strip(), n))
-    pos = 0
-
-    def block(indent):
-        nonlocal pos
-        if pos >= len(lines):
-            return None
-        return seq(indent) if lines[pos][1].startswith("- ") or lines[pos][1] == "-" else mapping(indent)
-
-    def mapping(indent):
-        nonlocal pos
-        out = {}
-        while pos < len(lines):
-            ind, s, n = lines[pos]
-            if ind < indent:
-                break
-            if ind > indent:
-                raise ValueError(f"line {n}: unexpected indentation")
-            if s.startswith("- ") or s == "-":
-                break
-            m = re.match(r"([^:]+?)\s*:(?:\s+(.*))?$", s)
-            if not m:
-                raise ValueError(f"line {n}: expected 'key: value'")
-            key, val = m.group(1).strip().strip("\"'"), (m.group(2) or "").strip()
-            pos += 1
-            if val:
-                out[key] = _scalar(val)
-            elif pos < len(lines) and (lines[pos][0] > ind or (lines[pos][0] == ind and lines[pos][1].startswith("-"))):
-                out[key] = block(lines[pos][0])
-            else:
-                out[key] = None
-        return out
-
-    def seq(indent):
-        nonlocal pos
-        out = []
-        while pos < len(lines):
-            ind, s, n = lines[pos]
-            if ind < indent or not (s.startswith("- ") or s == "-"):
-                break
-            if ind > indent:
-                raise ValueError(f"line {n}: unexpected indentation")
-            rest = s[1:].strip()
-            if not rest:
-                pos += 1
-                out.append(block(lines[pos][0]) if pos < len(lines) and lines[pos][0] > ind else None)
-            elif re.match(r"[^\"'\[][^:]*:(\s|$)", rest):
-                # "- key: value" starts a mapping whose keys sit at ind + 2
-                lines[pos] = (ind + 2, rest, n)
-                out.append(mapping(ind + 2))
-            else:
-                pos += 1
-                out.append(_scalar(rest))
-        return out
-
-    result = block(lines[0][0]) if lines else {}
-    if pos < len(lines):
-        raise ValueError(f"line {lines[pos][2]}: unexpected content")
-    return result or {}
+DOTFILES = settings.DOTFILES
+CONFIG = settings.path()
 
 # ── config ───────────────────────────────────────────────────────────────────
-class ConfigError(Exception):
-    pass
-
 STATE = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.join(HOME, ".local", "state"), "start-menu", "state.json")
 DEFAULT_AGENTS = [("claude", "claude"), ("codex", "codex"), ("opencode", "opencode"),
                   ("cursor", "cursor-agent"), ("pi", "pi")]
@@ -162,14 +42,77 @@ def installed(run):
     exe = run.split()[0] if run.split() else ""
     return bool(exe) and shutil.which(expand(exe)) is not None
 
+# Names for the colors of items: the 256-colour numbers the repositories' icons use.
+COLORS = {"red": 167, "orange": 209, "yellow": 185, "green": 114, "teal": 80, "cyan": 80, "blue": 75,
+          "purple": 141, "magenta": 176, "pink": 211, "gray": 245, "grey": 245}
+# Icon names an entry can use: the Nerd Font glyph and a plain marker. The Rex viewer knows them too.
+ICON_NAMES = {
+    "home": ("\uf015", "~"), "folder": ("\uf07b", "/"), "folder_open": ("\uf07c", "/"), "file": ("\uf016", "-"),
+    "run": ("\uf04b", ">"), "process": ("\uf489", ">"), "link": ("\uf0c1", "@"), "pin": ("\uf08d", "*"),
+    "history": ("\uf1da", "h"), "time": ("\uf017", "t"), "search": ("\uf002", "/"), "refresh": ("\uf021", "r"),
+    "git": ("\uf1d3", "G"), "branch": ("\ue725", "Y"), "repo": ("\uf401", "R"), "github": ("\uf09b", "G"),
+    "gitlab": ("\uf296", "L"), "worktree": ("\uf1bb", "W"), "issue": ("\uf41b", "I"), "review": ("\uf407", "P"),
+    "host": ("\uf233", "@"), "local": ("\uf109", "~"), "remote": ("\uf233", "@"), "storage": ("\uf0a0", "B"),
+    "port": ("\uf1e6", ":"), "info": ("\uf05a", "i"), "warning": ("\uf071", "!"), "success": ("\uf00c", "+"),
+    "error": ("\uf057", "x"), "help": ("\uf059", "?"), "rocket": ("\uf135", "^"), "claude": ("\uf069", "*"),
+    "codex": ("\uf121", "C"), "opencode": ("\uf1b2", "O"), "cursor": ("\uf245", ">"), "shell": ("\uf489", ">"),
+    "agent": ("\uf007", "@"), "pi": ("\u03c0", "p"),
+}
+POSITIONS = ("top", "bottom")
+SHORTCUTS = "Shortcuts"
+
+def menu_section():
+    """The menu: part of config.yaml, or FileNotFoundError while there is none (the menu is opt-in)."""
+    if not os.path.exists(CONFIG):
+        raise FileNotFoundError(CONFIG)
+    data = settings.load()
+    if "menu" not in data:
+        raise FileNotFoundError(CONFIG)
+    menu = data["menu"] if data["menu"] is not None else {}
+    if not isinstance(menu, dict):
+        raise ConfigError(f"{CONFIG}: 'menu' must be a mapping")
+    return menu
+
+def parse_item(c, where):
+    if isinstance(c, str):
+        c = {"name": c, "run": c}
+    if not isinstance(c, dict) or not (c.get("run") or c.get("cwd")):
+        raise ConfigError(f"{CONFIG}: {where} needs a 'run' or 'cwd' value")
+    cwd = expand(c["cwd"]) if c.get("cwd") else ""
+    color = c.get("color")
+    if color is not None:
+        color = COLORS.get(str(color).lower()) if not isinstance(color, int) else color
+        if color is None or not 0 <= color <= 255:
+            raise ConfigError(f"{CONFIG}: {where}.color must be one of {', '.join(COLORS)} or 0-255")
+    return {"name": str(c.get("name") or c.get("run") or c["cwd"]), "run": str(c.get("run") or ""), "cwd": cwd,
+            "key": str(c.get("key") or "")[:1], "description": clean(c.get("description"), 160),
+            "icon": str(c.get("icon") or "")[:8], "color": color, "tag": clean(c.get("tag"), 12)}
+
+def parse_groups(cfg):
+    """Groups of the menu's own entries: menu.groups, and menu.items as the group "Shortcuts".
+    Home and the dotfiles are always listed, so an entry that only opens them is dropped."""
+    groups = []
+    loose = as_list(cfg.get("items", cfg.get("commands")))        # "commands" is the older name
+    for i, g in enumerate(([{"title": SHORTCUTS, "items": loose}] if loose else []) + as_list(cfg.get("groups"))):
+        where = f"groups[{i}]" if i >= (1 if loose else 0) else "items"
+        if not isinstance(g, dict):
+            raise ConfigError(f"{CONFIG}: {where} must be a mapping with a title and items")
+        position = str(g.get("position") or "top")
+        if position not in POSITIONS:
+            raise ConfigError(f"{CONFIG}: {where}.position must be top or bottom")
+        items = []
+        for j, c in enumerate(as_list(g.get("items"))):
+            item = parse_item(c, f"{where}.items[{j}]")
+            if not item["run"] and os.path.realpath(item["cwd"]) in (os.path.realpath(HOME), DOTFILES):
+                continue
+            items.append(item)
+        if items:
+            groups.append({"title": str(g.get("title") or SHORTCUTS), "icon": str(g.get("icon") or "")[:8],
+                           "position": position, "items": items})
+    return groups
+
 def load_config():
-    try:
-        with open(CONFIG, encoding="utf-8") as f:
-            cfg = parse_yaml(f.read())
-    except ValueError as e:
-        raise ConfigError(f"{CONFIG}: {e}")
-    if not isinstance(cfg, dict):
-        raise ConfigError(f"{CONFIG}: expected a mapping at the top level")
+    cfg = menu_section()
     repos = cfg.get("repositories") or {}
     if isinstance(repos, list):           # allow 'repositories: [~/dev, ~/src]'
         repos = {"paths": repos}
@@ -180,17 +123,7 @@ def load_config():
         raise ConfigError(f"{CONFIG}: repositories.count must be 'auto' or a whole number")
     if not isinstance(depth, int) or depth < 0:
         raise ConfigError(f"{CONFIG}: repositories.depth must be a whole number")
-    cmds = []
-    for i, c in enumerate(as_list(cfg.get("commands"))):
-        if isinstance(c, str):
-            c = {"name": c, "run": c}
-        if not isinstance(c, dict) or not (c.get("run") or c.get("cwd")):
-            raise ConfigError(f"{CONFIG}: commands[{i}] needs a 'run' or 'cwd' value")
-        cwd = expand(c["cwd"]) if c.get("cwd") else ""
-        if not c.get("run") and os.path.realpath(cwd) in (os.path.realpath(HOME), DOTFILES):
-            continue                      # always listed
-        cmds.append({"name": str(c.get("name") or c.get("run") or c["cwd"]), "run": str(c.get("run") or ""),
-                     "cwd": cwd, "key": str(c.get("key") or "")[:1]})
+    groups = parse_groups(cfg)
     # Agents: "shell" (just cd) first, then the configured list (or the defaults), keeping installed ones.
     agents = []
     for i, a in enumerate(as_list(cfg.get("agents")) or [{"name": n, "run": r} for n, r in DEFAULT_AGENTS]):
@@ -230,7 +163,9 @@ def load_config():
         "depth": depth,
         "exclude": set(str(x) for x in as_list(repos.get("exclude", ["node_modules"]))),
         "agents": agents,
-        "commands": [{"name": "Home", "run": "", "cwd": HOME, "key": "", "pinned": True}] + cmds,
+        "pinned": [{"name": "Home", "run": "", "cwd": HOME, "key": "", "description": "", "icon": "", "color": None,
+                    "tag": "", "pinned": True}],
+        "groups": groups,
         "sessions": sessions if sessions == "auto" else min(9, sessions),
         "session_agents": session_agents,
         "hide": hide,
@@ -625,7 +560,7 @@ def blend(repos, sessions, state):
 # ── cache ────────────────────────────────────────────────────────────────────
 # The last scan is drawn at once and refreshed in the background, so big trees open instantly.
 CACHE = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.join(HOME, ".cache"), "start-menu", "cache.json")
-CACHE_VERSION = 6
+CACHE_VERSION = 7
 
 def cache_key(cfg):
     return [CACHE_VERSION, DOTFILES, cfg["paths"], cfg["depth"], sorted(cfg["exclude"]), bool(cfg["count"]),
@@ -739,7 +674,7 @@ def folders_problem(cfg, repos):
     """Why only the dotfiles are listed, or ''."""
     if not cfg["count"] or any(not r["pinned"] for r in repos):
         return ""
-    where = "repositories.paths in " + tilde(CONFIG)
+    where = "menu.repositories.paths in " + tilde(CONFIG)
     missing = next((p for p in cfg["paths"] if not os.path.isdir(p)), None)
     if missing:
         return f"No folder at {tilde(missing)}. Check {where}"
@@ -768,7 +703,9 @@ def view(cfg, repos, sessions, state, scanned):
                    "sessions": [SESS_BASE, SESS_MAX] if cfg["sessions"] == "auto" else [cfg["sessions"]] * 2},
         "problem": folders_problem(cfg, repos) if scanned else "",
         "repos": [dict(repo(r), pinned=r["pinned"], session=r["session"], worktrees=[repo(w) for w in r["worktrees"]]) for r in repos],
-        "commands": [dict(c, info=folder_info(c["cwd"]) if c["cwd"] else None) for c in cfg["commands"]],
+        "pinned": [dict(c, info=folder_info(c["cwd"])) for c in cfg["pinned"]],
+        "groups": [dict(g, id=f"group:{i}", items=[dict(c, info=folder_info(c["cwd"]) if c["cwd"] else None)
+                                                   for c in g["items"]]) for i, g in enumerate(cfg["groups"], 1)],
         "sessions": sessions,
     }
 
@@ -780,7 +717,7 @@ def main(args):
     try:
         cfg = load_config()
     except FileNotFoundError:
-        sys.stderr.write(f"No start menu settings at {CONFIG}\n")
+        sys.stderr.write(f"No menu section in {CONFIG}\n")
         return 1
     except (ConfigError, OSError) as e:
         sys.stderr.write(f"{e}\n")

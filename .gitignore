@@ -118,3 +118,6 @@
 /.config/Cursor/
 /.tasks/
 !/.config/rex/tests/task_repository.py
+
+# Local settings for this computer (see config.example.yaml)
+/config.yaml

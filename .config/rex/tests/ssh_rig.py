@@ -255,11 +255,39 @@ def sandbox(name="rigrex"):
             "address": "ssh://" + alias}
 
 
+def config_file(name="rigrex"):
+    """The sandbox's config.yaml. Rex servers and the backend read it through DOTFILES_CONFIG, and
+    bundles the sandbox runs over ssh find it in ~/.dotfiles."""
+    return os.path.join(sandbox(name)["home"], ".dotfiles", "config.yaml")
+
+
+def tasks_config(name="rigrex"):
+    """The sandbox's tasks settings (origin, master, ...)."""
+    sys.path.insert(0, os.path.join(CHECKOUT_REX, "backend"))
+    from rexbackend import settings
+    return dict(settings.load(config_file(name)).get("tasks") or {})
+
+
+def write_tasks_config(name, tasks):
+    """Write the sandbox's tasks settings and the JSON mirror that Lua plugins read from the cache."""
+    sys.path.insert(0, os.path.join(CHECKOUT_REX, "backend"))
+    from rexbackend import settings
+    home = sandbox(name)["home"]
+    data = {"tasks": tasks}
+    os.makedirs(os.path.dirname(config_file(name)), exist_ok=True)
+    with open(config_file(name), "w") as f:
+        f.write("\n".join(["tasks:", *settings.dump_yaml(tasks, 2)]) + "\n")
+    os.makedirs(os.path.join(home, ".cache", "dotfiles"), exist_ok=True)
+    with open(os.path.join(home, ".cache", "dotfiles", "config.json"), "w") as f:
+        json.dump(data, f)
+
+
 def rex_env(name="rigrex"):
     """Environment of a sandboxed Rex server's sessions."""
     box = sandbox(name)
     return {
         "HOME": box["home"], "XDG_RUNTIME_DIR": box["run"], "XDG_CONFIG_HOME": os.path.join(box["home"], ".config"),
+        "DOTFILES_CONFIG": config_file(name),
         "XDG_STATE_HOME": os.path.join(box["home"], ".local", "state"),
         "XDG_DATA_HOME": os.path.join(box["home"], ".local", "share"),
         "REX_RIG": "1", "START_MENU_DONE": "1",
@@ -321,8 +349,7 @@ def write_rex_files(name="rigrex"):
     with open(os.path.join(rex_config, "init.lua"), "w") as f:
         f.write('-- Sandboxed rig server: the shared dotfiles config only.\nrequire("dotfiles")\n')
     # Tasks names this host in qualified block IDs (block:…@origin).
-    with open(os.path.join(rex_config, "task-boards.json"), "w") as f:
-        json.dump({"origin": box["origin"], "boards": {}}, f)
+    write_tasks_config(name, {"origin": box["origin"]})
     # The sandbox's own ssh reaches the other sandboxes by name.
     shutil.copyfile(CONFIG, os.path.join(box["home"], ".ssh", "config"))
     os.chmod(os.path.join(box["home"], ".ssh", "config"), 0o600)

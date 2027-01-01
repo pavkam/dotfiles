@@ -20,8 +20,8 @@ class Notify(unittest.TestCase):
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
-        env = patch.dict(os.environ, HOME=scratch.name, ZDOTDIR=scratch.name,
-                         XDG_STATE_HOME=scratch.name, NOTIFY_SERVER="private.test")
+        env = patch.dict(os.environ, HOME=scratch.name, ZDOTDIR=scratch.name, XDG_STATE_HOME=scratch.name,
+                         DOTFILES_CONFIG=os.path.join(scratch.name, "config.yaml"), NOTIFY_SERVER="private.test")
         env.start()
         self.addCleanup(env.stop)
         os.environ.pop("NOTIFY_HOST", None)
@@ -360,10 +360,10 @@ class Notify(unittest.TestCase):
         script, waiting = Path(__file__).parents[1] / "notify.py", self.cli.WAITING
         event = dict(session_id="s", tool_name="AskUserQuestion", tool_input=dict(questions=[dict(question="One?")]))
         # An address that never answers. The question is still in the outbox when the signal comes.
-        zsh = Path(os.environ["ZDOTDIR"]) / ".zshenv"
-        zsh.write_text("export NOTIFY_SERVER=127.0.0.1:9\n")
+        Path(os.environ["DOTFILES_CONFIG"]).write_text("notify:\n  server: '127.0.0.1:9'\n")
+        hook_env = {key: value for key, value in os.environ.items() if key != "NOTIFY_SERVER"}
         with subprocess.Popen([sys.executable, str(script), "--hook", "ask", "claude"], stdin=subprocess.PIPE,
-                              stdout=subprocess.PIPE, env=dict(os.environ, NOTIFY_SERVER="127.0.0.1:9")) as hook:
+                              stdout=subprocess.PIPE, env=hook_env) as hook:
             hook.stdin.write(json.dumps(event).encode())
             hook.stdin.close()
             for _ in range(200):
@@ -415,6 +415,10 @@ class Notify(unittest.TestCase):
     def test_a_chosen_computer_name_is_shown(self):
         with patch("socket.gethostname", return_value="D12345.local"):
             self.assertEqual(self.cli.place("/work/app"), ("D12345", "app"))
+            with patch.dict(os.environ, NOTIFY_HOST="Work Mac"):
+                self.assertEqual(self.cli.place("/work/app"), ("Work Mac", "app"))
+            Path(os.environ["DOTFILES_CONFIG"]).write_text("notify:\n  host: Config Mac\n")
+            self.assertEqual(self.cli.place("/work/app"), ("Config Mac", "app"))
             with patch.dict(os.environ, NOTIFY_HOST="Work Mac"):
                 self.assertEqual(self.cli.place("/work/app"), ("Work Mac", "app"))
 
@@ -618,7 +622,17 @@ class Notify(unittest.TestCase):
             code, out = self.call("--status")
         self.assertEqual(code, 1)
         self.assertEqual(json.loads(out)["to_deliver"], 1)
-        self.assertIn("NOTIFY_SERVER is not set", json.loads(out)["error"])
+        self.assertIn("notify.server is not set", json.loads(out)["error"])
+
+    def test_the_server_comes_from_the_environment_then_config_yaml(self):
+        Path(os.environ["DOTFILES_CONFIG"]).write_text("notify:\n  server: from.config\n")
+        self.assertEqual(self.cli.server(), "private.test:8790")
+        del os.environ["NOTIFY_SERVER"]
+        self.assertEqual(self.cli.server(), "from.config:8790")
+        Path(os.environ["DOTFILES_CONFIG"]).write_text("notify:\n  server: local\n")
+        self.assertEqual(self.cli.server(), "127.0.0.1:18791")
+        Path(os.environ["DOTFILES_CONFIG"]).unlink()
+        self.assertIsNone(self.cli.server())
 
     def test_clearing_an_unsent_request_does_not_report_a_missing_target(self):
         _, ident = self.sent("--type", "question", "--sender", "test", "--emoji", "🚀", "--message", "Hi")

@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 
 from . import MeshError, name, text
+from .. import settings
 from .identity import from_proc
 
 BELL = ("Mesh has unread agent mail. Use the fleet skill to read and acknowledge it. "
@@ -80,13 +81,13 @@ class OpenClaw:
         self.error = ""
 
     @classmethod
-    def load(cls, path=None):
+    def load(cls, file=None):
+        """The agents in mesh.openclaw of config.yaml, or of another file."""
         bridge = cls()
-        if path is None:
-            base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
-            path = base / "mesh/openclaw.json"
         try:
-            config = json.loads(path.read_text())
+            config = (settings.load(file).get("mesh") or {}).get("openclaw")
+            if config is None:
+                return bridge
             cli = Path(config["cli"]).expanduser()
             if not cli.is_absolute() or not cli.is_file() or not os.access(cli, os.X_OK):
                 raise MeshError("The OpenClaw command must be an absolute executable file.")
@@ -104,10 +105,8 @@ class OpenClaw:
             if not 1 <= len(agents) <= 64:
                 raise MeshError("Configure between one and 64 OpenClaw agents.")
             bridge.cli, bridge.agents = cli, agents
-        except FileNotFoundError:
-            pass
-        except (KeyError, ValueError, TypeError, MeshError, OSError, RuntimeError):
-            bridge.error = "Check mesh/openclaw.json, its executable and each agent's ID, name, role and purpose."
+        except (AttributeError, KeyError, ValueError, TypeError, MeshError, OSError, RuntimeError, settings.ConfigError):
+            bridge.error = "Check mesh.openclaw in config.yaml, its executable and each agent's ID, name, role and purpose."
         return bridge
 
     def register(self, directory):

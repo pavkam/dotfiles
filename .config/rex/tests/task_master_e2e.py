@@ -28,7 +28,7 @@ def alias(name):
     return ssh_rig.sandbox(name)["alias"] if name in ssh_rig.SANDBOXES else name
 
 ORIGIN = "git@github.com:Example/Shared.git"
-STORE = 'cd "$HOME/src/shared" && exec python3 -B "$XDG_CONFIG_HOME/rex/backend" tasks'
+STORE = 'cd "$HOME/src/shared" && exec env DOTFILES_CONFIG="$HOME/.dotfiles/config.yaml" python3 -B "$XDG_CONFIG_HOME/rex/backend" tasks'
 
 
 class MasterEndToEnd(unittest.TestCase):
@@ -38,9 +38,7 @@ class MasterEndToEnd(unittest.TestCase):
         ssh_rig.acquire()
         for name in ("rigrex", "rigmac"):
             ssh_rig.rex_start(name)
-        cls.config = os.path.join(ssh_rig.sandbox("rigmac")["home"], ".config/rex/task-boards.json")
-        with open(cls.config) as f:
-            cls.saved = f.read()
+        cls.saved = ssh_rig.tasks_config("rigmac")
         git = ["git", "-c", "user.name=Test", "-c", "user.email=user@example.invalid", "-c", "commit.gpgsign=false"]
         cls.tmp = tempfile.mkdtemp()
         seed = os.path.join(cls.tmp, "seed")
@@ -57,8 +55,7 @@ class MasterEndToEnd(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
-        with open(cls.config, "w") as f:
-            f.write(cls.saved)
+        ssh_rig.write_tasks_config("rigmac", cls.saved)
         for clone in cls.clones:
             shutil.rmtree(clone, ignore_errors=True)
         registry = os.path.join(ssh_rig.sandbox("rigrex")["home"], ".local/state/rex/tasks/boards.json")
@@ -72,10 +69,7 @@ class MasterEndToEnd(unittest.TestCase):
 
     @classmethod
     def set_master(cls, master):
-        data = json.loads(cls.saved)
-        data["master"] = alias(master)
-        with open(cls.config, "w") as f:
-            json.dump(data, f)
+        ssh_rig.write_tasks_config("rigmac", dict(cls.saved, master=alias(master)))
 
     def store(self, host, request, block, viewer=False, check=True):
         command = STORE + f" {block} Agent" + (" --viewer" if viewer else "")

@@ -2,6 +2,16 @@
 # Inline output only. Leave stdin, the cursor and the scrollback to the installer.
 # This also has to work before Python is installed, including on macOS Bash 3.2.
 
+# shell.cat in config.yaml hides the cat unless DOTFILES_CAT says otherwise. Only ask Python when the
+# file exists, since a Mac without developer tools answers python3 with an install dialog.
+if [[ -z ${DOTFILES_CAT+x} ]]; then
+  ui_repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." 2>/dev/null && pwd)
+  if [[ -f ${DOTFILES_CONFIG:-$ui_repo/config.yaml} ]] && command -v python3 >/dev/null 2>&1; then
+    [[ $(python3 "$ui_repo/.config/rex/backend" settings get shell.cat 2>/dev/null) == false ]] && DOTFILES_CAT=0
+  fi
+  unset ui_repo
+fi
+
 ui_stages=("Preflight & backups" "System packages" "Developer tools" "Zsh & plugins"
            "Dotfiles & settings" "Editors" "Go tools")
 ui_step=0

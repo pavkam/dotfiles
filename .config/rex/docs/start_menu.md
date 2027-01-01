@@ -8,12 +8,17 @@ Opens a repository, a command or a recent agent session from a new shell. The RE
 |---|---|---|
 | `shell/start-menu.zsh` | Zsh | Decides when to open, runs the viewer or the terminal menu, then acts on the choice |
 | `viewer.lua` | Rex | The menu in the shell's own pane, built on [lib/ui](../lib/ui/README.md) |
-| `items.lua` | Pure Lua | Which rows to list and what a search finds, in ranked order |
+| `items.lua` | Pure Lua | The groups and their order, which rows to list and what a search finds, in ranked order |
 | `cat.lua` | Rex | The animated cat in tall panes |
-| `backend/rexbackend/start_menu.py` | Python [backend](backend.md) | Config, repository and session scans, the scan cache, remembered choices |
+| `backend/rexbackend/start_menu.py` | Python [backend](backend.md) | The menu section of config.yaml, repository and session scans, the scan cache, remembered choices |
+| `backend/rexbackend/settings.py` | Python backend | Reads and migrates `~/.dotfiles/config.yaml`, shared by every tool |
 | `shell/start-menu.py` | Python | The terminal menu for shells outside Rex, on the same backend module |
 
-Home and the dotfiles checkout come from the backend, not from the settings. They stay on top and don't count towards `repositories.count`.
+Home and the dotfiles checkout come from the backend, not from the settings. They stay on top of the folders and don't count towards `repositories.count`.
+
+## Groups of your own
+
+`menu.groups` (and `menu.items`, which make one group called Shortcuts) hold the entries. The backend answers with `pinned` (Home) and `groups`, each with an `id`, `title`, `icon`, `position` (`top` above the folders, `bottom` below the sessions) and `items`. An item has `name`, `description`, `icon`, `color` (a 256-colour number, named in the settings), `tag`, `cwd`, `run` and, for the terminal menu, `key`. The viewer draws the groups in this order: top groups, folders, sessions, bottom groups. Each group is a list section, so digits, search and arrows treat them as one list. Two groups can sit side by side from 120 cells and three from 168 (`items.columns_from`); `items.plan` counts every entry of every group before it adds repositories. Icon names come from the toolkit's registry, plus `rocket`. The terminal menu lists the top groups first, as pinned rows, and shows the description under the name.
 
 ## From choice to shell
 

@@ -106,6 +106,14 @@ route('{"checked":1,"none":"No Rex host carries the Tasks master marker"}')
 actions, calls = load({ tasks_state = dir, tasks_config = dir .. "/none.json", ui = ui })
 actions.notes_add(nil, { text = "hello" })
 check(calls[#calls].argv[1] == "python3", "No master found: stay local")
+
+-- tasks.master from config.yaml, as the JSON mirror in the cache says, wins over discovery.
+local mirror = dir .. "/config.json"
+local f = assert(io.open(mirror, "w")) f:write('{"tasks":{"master":"configured"}}') f:close()
+route('{"checked":1,"master":{"dest":"ssh://found","label":"found","via":"discovery"}}')
+actions, calls = load({ tasks_state = dir, tasks_config = mirror, ui = ui })
+actions.notes_add(nil, { text = "hello" })
+check(calls[#calls].argv[1] == "ssh" and calls[#calls].argv[2] == "configured", "Use tasks.master from config.yaml")
 rex.exec({ "rm", "-rf", dir })
 
 -- Rex exposes rex.on in init.lua but warns and never dispatches events there.
