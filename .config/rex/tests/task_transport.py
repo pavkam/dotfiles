@@ -33,34 +33,15 @@ class TransportTests(unittest.TestCase):
             reply = invoke([*STORE, "--stdio"], dict(base, **changes), env=self.env)
             self.assertIn("error", reply)
 
-    def test_a_pane_without_mesh_gets_its_notice_typed(self):
-        receipt = self.root / "notify.json"
-        script = self.root / "rex"
-        script.write_text("#!/usr/bin/env python3\nimport json, os, sys\n"
-                          "with open(os.environ['RECEIPT'], 'w') as out: json.dump([sys.argv[1:], json.load(sys.stdin)], out)\n"
-                          "print(os.environ['REPLY'])\n")
-        script.chmod(0o700)
-
-        def notify(address, message, reply):
-            code = ("import json, sys; sys.path.insert(0, sys.argv[1])\n"
-                    "from rexbackend.tasks import remote\n"
-                    "print(json.dumps({'queued': remote.notify(sys.argv[2], sys.argv[3])}))")
-            env = dict(self.env, RECEIPT=str(receipt), REPLY=reply, MESH_HOME=str(self.root / "mesh"), MESH_HOST="here")
-            run = subprocess.run(["python3", "-B", "-c", code, str(BACKEND), address, message], text=True,
+    def test_missing_mesh_keeps_notices_on_the_board(self):
+        code = ("import json, sys; sys.path.insert(0, sys.argv[1])\n"
+                "from rexbackend.tasks import remote\n"
+                "print(json.dumps(remote.notify(sys.argv[2], 'Check the board')))")
+        env = dict(self.env, MESH_HOME=str(self.root / "mesh"), MESH_HOST="here")
+        for address in (BLOCK, BLOCK + "@here", BLOCK + "@away"):
+            run = subprocess.run(["python3", "-B", "-c", code, str(BACKEND), address], text=True,
                                  capture_output=True, check=True, env=env)
-            return json.loads(run.stdout)["queued"]
-
-        message = "Two\nlines ' --literal"
-        for address in (BLOCK, BLOCK + "@here"):
-            self.assertTrue(notify(address, message, '{"queued":true}'))
-            self.assertEqual(json.loads(receipt.read_text()), [
-                ["do", "-b", BLOCK, "task_message", "--args", "-", "--json"], {"message": message}])
-        self.assertFalse(notify(BLOCK, "Ping", '{"queued":false}'))
-        self.assertEqual(notify(BLOCK, "Ping", '{"queued":false,"status":"held"}'), "held")
-        receipt.unlink()
-        # Another computer is tried again later, and never through a pane here.
-        self.assertEqual(notify(BLOCK + "@away", "Ping", '{"queued":true}'), "held")
-        self.assertFalse(receipt.exists())
+            self.assertEqual(json.loads(run.stdout), "held")
 
     def test_native_queue_uses_registered_process_and_literal_message(self):
         queue = self.root / "codex"

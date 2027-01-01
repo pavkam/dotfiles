@@ -18,7 +18,7 @@ from unittest.mock import patch
 BACKEND = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND))
 from rexbackend import tasks  # noqa: E402
-from rexbackend.tasks import engine, files, human, local_request, reminders, remote, system, timeouts, transport  # noqa: E402
+from rexbackend.tasks import engine, files, human, local_request, reminders, remote, system, timeouts  # noqa: E402
 from rexbackend.tasks.values import Failure  # noqa: E402
 
 LEAD, OWNER, OTHER, REVIEWER, USER = ("block:12345678-1234-1234-1234-00000000000%d" % i for i in range(1, 6))
@@ -599,13 +599,6 @@ class DeliveryTests(Rig):
         self.assertEqual((self.get(first)["status"], self.get(second)["status"]), ("in progress", "todo"))
         self.at(HOUR + 3 * GRACE)
         self.assertEqual(self.get(first)["status"], "todo")
-
-    def test_a_pane_that_gave_no_receipt_is_unknown(self):
-        for reply, wanted in ((("{}", None), False), (('{"queued": true}', None), True), (('{"status": "held"}', None), "held"),
-                              ((None, "Rex did not answer"), None), (("[", None), None)):
-            with patch.object(system, "run", return_value=reply):
-                self.assertIs(transport.notify(OWNER, "Text"), wanted)
-
 
 class ClockTests(Rig):
     def setUp(self):

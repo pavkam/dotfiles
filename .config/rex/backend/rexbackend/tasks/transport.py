@@ -176,19 +176,6 @@ def _text(data):
     return (data or b"").decode("utf-8", "replace").rstrip()
 
 
-def notify(block, message):
-    """Type a notice into the pane of an agent on this computer. None when nobody knows whether it arrived."""
-    try:
-        out, _ = system.run(["rex", "do", "-b", block, "task_message", "--args", "-", "--json"],
-                            jsonx.encode({"message": message}))
-        result = jsonx.decode(out) if out is not None else None
-    except Exception:
-        return None
-    if not isinstance(result, dict):
-        return None
-    return "held" if result.get("status") == "held" else result.get("queued") is True
-
-
 QUALIFIED = ("block_id", "owner_block", "coordinator_block")
 
 

@@ -404,17 +404,17 @@ class Holder(unittest.TestCase):
         def lost(op, **args):
             sent.append(args["id"])
             raise remote.Lost("gone")
-        with mock.patch.object(remote, "ask", lost), mock.patch.object(remote.transport, "notify") as pane:
+        with mock.patch.object(remote, "ask", lost), mock.patch.object(remote.transport.system, "run") as pane:
             for key in (["board", 1], ["board", 1], ["board", 2]):
                 self.assertEqual(remote.notify(BLOCK, "Look", key), "held")
             pane.assert_not_called()
         self.assertEqual((sent[0] == sent[1], sent[1] == sent[2]), (True, False))
         with mock.patch.object(remote, "ask", side_effect=Failure(boards.LIMIT)), \
-                mock.patch.object(remote.transport, "notify") as pane:
+                mock.patch.object(remote.transport.system, "run") as pane:
             self.assertFalse(remote.notify(BLOCK, "Look"))
             pane.assert_not_called()
         with mock.patch.object(remote, "ask", side_effect=Failure("No agent in this pane is on the mesh.")), \
-                mock.patch.object(remote.transport, "notify") as pane:
+                mock.patch.object(remote.transport.system, "run") as pane:
             self.assertEqual(remote.notify(BLOCK, "Look"), "held")
             pane.assert_not_called()
 
