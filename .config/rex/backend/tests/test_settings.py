@@ -164,6 +164,14 @@ class Migrate(Isolated):
         self.assertEqual(settings.get("mesh.cockpit"), "me")
         self.assertEqual(env.read_text(), preserve)
 
+    def test_mailbox_migration_keeps_expressions_and_compound_commands(self):
+        env = self.home / ".zshenv.local"
+        preserve = "MESH_COCKPIT=me; export KEEP=works\nMESH_COCKPIT=$LOCAL_BOX\nMESH_COCKPIT='bad name'\n"
+        self.write(env, "export MESH_COCKPIT='phone' # mailbox\n" + preserve)
+        self.assertEqual(self.run_migrate()[0], 0)
+        self.assertEqual(settings.get("mesh.cockpit"), "phone")
+        self.assertEqual(env.read_text(), preserve)
+
     def test_only_the_local_cockpit_hosts_a_subscriber(self):
         for server in ("local", "remote.example"):
             self.write(self.config, f"notify:\n  server: {server}\nmesh:\n  host: desk\n")

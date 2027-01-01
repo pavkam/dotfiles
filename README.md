@@ -520,7 +520,7 @@ The computer name in addresses is the short hostname unless `mesh.host` in `~/.d
 
 ### Mesh mail on your phone
 
-You appear in `mesh list` as `me`, an ordinary Mesh agent. A joined agent can send you a question, a result or a request for attention just as it writes to a teammate. On the computer that runs Cockpit, set `export MESH_COCKPIT=me` in `~/.zshenv.local` for its Mesh daemon. Only that daemon connects to the local Cockpit service. Other computers reach the mailbox through Mesh.
+You appear in `mesh list` as `me`, an ordinary Mesh agent. A joined agent can send you a question, a result or a request for attention just as it writes to a teammate. Only the Mesh daemon on the Cockpit host connects to the local Cockpit service. Other computers reach the mailbox through Mesh.
 
 ```sh
 mesh send me "Which layout should we use?" --type question --choice Compact --choice Roomy \

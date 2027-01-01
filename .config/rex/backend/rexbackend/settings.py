@@ -370,7 +370,6 @@ ENV_SETTINGS = {
     "MESH_HOST": ("mesh.host", str),
     "MESH_HOSTS": ("mesh.hosts", lambda v: re.findall(r"[^\s,]+", v)),
     "MESH_MACHINE": ("mesh.machine", json.loads),
-    "MESH_COCKPIT": ("mesh.cockpit", str),
     "REX_TASKS_MASTER": ("tasks.master", str),
     "DOTFILES_UPDATE_CHECK": ("shell.update_check", lambda v: v != "0"),
     "DOTFILES_UPDATE_INTERVAL": ("shell.update_interval", int),
@@ -433,11 +432,17 @@ def collect_legacy():
         kept = []
         for line in text.splitlines():
             m = re.match(r"^\s*(?:export\s+)?([A-Z_]+)=(.*)$", line)
-            if m and m.group(1) in ("NOTIFY_SERVER", "NOTIFY_HOST"):
+            if m and m.group(1) in ("NOTIFY_SERVER", "NOTIFY_HOST", "MESH_COCKPIT"):
                 # The backup retains obsolete remote addresses. Only the local listener hosts a mailbox.
                 literal = re.fullmatch(r"""(?:([a-zA-Z0-9._:-]+)|'([^']*)'|"([^"$`\\]*)")(?:\s+#.*)?\s*""", m.group(2))
                 if not literal:
                     kept.append(line)
+                elif m.group(1) == "MESH_COCKPIT":
+                    mailbox = next(group for group in literal.groups() if group is not None)
+                    if re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}", mailbox):
+                        found.setdefault("mesh", {})["cockpit"] = mailbox
+                    else:
+                        kept.append(line)
                 elif m.group(1) == "NOTIFY_SERVER" and "local" in literal.groups():
                     found.setdefault("mesh", {}).setdefault("cockpit", "me")
                 continue
