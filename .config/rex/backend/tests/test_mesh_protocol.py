@@ -344,6 +344,65 @@ class Protocol(Case):
         self.assertEqual((await self.directory.receive("peer", doc))["status"], "received")
 
 
+class ConditionalNotices(Case):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        block = "block:11111111-2222-4333-8444-555555555555"
+        self.pane = {"op": "join", "from": "rex:" + block, "role": "reader", "workspace": "demo",
+                     "description": "Read notices"}
+        self.member_id = (await self.directory.command(self.pane, caller("desk", 301)))["id"]
+        self.notice = dict(op="notice_if", host="here", block=block, target=self.member_id,
+                           role="reader", workspace="demo", id=new_id(), message="Check the board")
+
+    async def test_a_replacement_in_the_same_pane_gets_no_mail_or_bell(self):
+        other = await self.directory.command(self.pane, caller("desk", 302))
+        self.assertNotEqual(other["id"], self.member_id)
+        with self.assertRaisesRegex(MeshError, "registration"):
+            await self.directory.command(self.notice)
+        await self.tick(BELL_AFTER)
+        self.assertFalse(self.store.unread(other["id"]))
+        self.assertFalse(self.backend.typed)
+        # Ordinary notices still follow the pane.
+        await self.directory.command(dict(self.notice, op="notice"))
+        self.assertEqual(self.bodies(self.store.unread(other["id"])), ["Check the board"])
+
+    async def test_duplicate_pane_or_role_in_the_workspace_is_ambiguous(self):
+        member = self.directory.registered(self.member_id)
+        other = {**member, "id": new_id(), "agent": "other"}
+        for changes in ({"role": "other"}, {"from": "rex:block:22222222-2222-4333-8444-555555555555"}):
+            self.store.join({**other, **changes}, "fake/302")
+            with self.subTest(changes=changes), self.assertRaisesRegex(MeshError, "ambiguous"):
+                await self.directory.command(self.notice)
+        self.assertFalse(self.store.traffic())
+
+    async def test_a_conditional_notice_never_routes_or_accepts_a_sender(self):
+        with mock.patch.object(self.directory.network, "call") as route:
+            for changes in (dict(host="peer"), dict(block="block:short"), dict(target=new_id()), dict(target=None),
+                            dict(block="block:22222222-2222-4333-8444-555555555555"),
+                            dict(role="other"), dict(workspace="elsewhere"), dict(id="invalid"), dict(message=""),
+                            dict(source=self.source["id"]), {"from": self.source["address"]}):
+                with self.subTest(changes=changes), self.assertRaises(MeshError):
+                    await self.directory.command({**self.notice, **changes})
+            with self.assertRaisesRegex(MeshError, "Unknown peer"):
+                await self.directory.receive("peer", self.notice)
+            route.assert_not_called()
+        self.assertFalse(self.store.traffic())
+
+    async def test_local_receipts_share_the_board_limit_and_replay_once(self):
+        self.assertIs((await self.directory.command({"op": "status"}))["notice_if"], True)
+        with mock.patch("rexbackend.mesh.boards.NOTICES", 2):
+            await self.directory.command(dict(self.notice, op="notice", id=new_id()))
+            for _ in range(3):
+                self.assertEqual(await self.directory.command(self.notice), {"status": "received"})
+            with self.assertRaisesRegex(MeshError, "already in use"):
+                await self.directory.command(dict(self.notice, message="Changed"))
+            with self.assertRaisesRegex(MeshError, "Too many"):
+                await self.directory.command(dict(self.notice, id=new_id()))
+        rows = self.store.unread(self.member_id)
+        self.assertEqual([r["sender"] for r in rows], ["project@here"] * 2)
+        self.assertEqual(rows[-1]["id"], self.notice["id"])
+
+
 class Claims(Case):
     """Who may use an ID. The Rex side is in Panes below."""
 

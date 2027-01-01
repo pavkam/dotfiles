@@ -76,13 +76,31 @@ class Machine(unittest.TestCase):
 class Inventory(Case):
     async def test_pane_keeps_its_selection_during_a_capacity_refresh(self):
         machines_here = self.directory.machines
-        with mock.patch.object(machines, "probe_local", return_value=SAMPLE):
-            first = await machines_here.get("here")
-            machines_here.cache["here"] = (time.monotonic() - machines.CACHE_SECONDS - 1, first)
-            pane = await self.directory.command({"op": "overview"})
-            self.assertEqual(pane["nodes"][0]["machine"], first)
-            self.assertIn("here", machines_here.tasks)
-            await machines_here.get("here")
+        traffic = {"op": "traffic", "node": "", "after": 0}
+        for settings, local, remote in (('{"remote_spawn":false}', True, False),
+                                        ('{"remote_spawn":true}', True, True),
+                                        ('{"spawn":false}', False, False)):
+            with self.subTest(settings=settings), mock.patch.dict(os.environ, MESH_MACHINE=settings), \
+                    mock.patch.object(machines, "probe_local", side_effect=[SAMPLE, {**SAMPLE, "cores": 8}]):
+                machines_here.cache.clear()
+                first = await machines_here.get("here")
+                self.assertIs(first["spawn"], remote)
+                expected = {**first, "spawn": local}
+                machines_here.cache["here"] = (time.monotonic() - machines.CACHE_SECONDS - 1, first)
+                pane = await self.directory.command({"op": "overview"})
+                self.assertEqual(pane["nodes"][0]["machine"], expected)
+                self.assertIn("here", machines_here.tasks)
+                self.assertIs(machines_here.cache["here"][1]["spawn"], remote)
+                self.assertIsNone((await self.directory.receive("peer", traffic))["machine"])
+
+                fresh = (await self.directory.receive("peer", {"op": "machine"})).copy()
+                self.assertEqual(fresh["cores"], 8)
+                self.assertIs(fresh["spawn"], remote)
+                row, = await self.directory.command({"op": "machines"})
+                self.assertIs(row["spawn"], local)
+                pane = await self.directory.command({"op": "overview"})
+                self.assertEqual(pane["nodes"][0]["machine"], {**fresh, "spawn": local})
+                self.assertEqual((await self.directory.receive("peer", traffic))["machine"], fresh)
 
     async def test_pane_reuses_the_traffic_request_and_drops_bad_machine_data(self):
         network = self.directory.network
@@ -116,6 +134,17 @@ class Inventory(Case):
             self.assertEqual(probe.call_count, 1)
             self.assertEqual((await self.directory.receive("peer", {"op": "machine"}))["cpu_free_pct"], 78.7)
             self.assertEqual(probe.call_count, 1)
+
+    async def test_local_inventory_does_not_change_what_peers_receive(self):
+        with mock.patch.dict(os.environ, MESH_MACHINE='{"remote_spawn":false}'), \
+                mock.patch.object(machines, "probe_local", return_value=SAMPLE):
+            row, = await self.directory.command({"op": "machines"})
+            self.assertTrue(row["spawn"])
+            pane = await self.directory.command({"op": "overview"})
+            self.assertTrue(pane["nodes"][0]["machine"]["spawn"])
+            self.assertFalse((await self.directory.receive("peer", {"op": "machine"}))["spawn"])
+            traffic = await self.directory.receive("peer", {"op": "traffic", "node": "", "after": 0})
+            self.assertFalse(traffic["machine"]["spawn"])
 
     async def test_no_new_workers_still_allows_mail_for_a_permitted_project(self):
         with mock.patch.dict(os.environ, MESH_MACHINE='{"spawn":false,"allow_projects":["app"]}'), \

@@ -34,10 +34,16 @@ def rules(data):
     return public
 
 
-def policy():
+def policy(*, local=False):
     """The destination checks its own configuration again before launch, independent of any cached sample."""
     try:
         data = json.loads(setting("MESH_MACHINE", "{}", strict=True))
+        # Keep the existing wire field. Older configs with spawn=false still deny every launch.
+        if isinstance(data, dict) and "remote_spawn" in data:
+            remote = data.pop("remote_spawn")
+            if type(remote) is not bool or "spawn" in data:
+                raise MeshError("Invalid remote spawn setting.")
+            data["spawn"] = local or remote
         if not isinstance(data, dict) or set(data).difference(RULES):
             raise MeshError("Unknown machine settings.")
         return rules(data)
@@ -138,13 +144,19 @@ class Machines:
     async def get(self, host):
         return self.current(host) or await asyncio.shield(self.tasks[host])
 
+    def for_viewer(self, host, row):
+        """Local views may enable local starts. Never change the cached sample sent to peers."""
+        if host == self.directory.host and row.get("spawn") is False and "error" not in row:
+            return {**row, "spawn": policy(local=True)["spawn"]}
+        return row
+
     def display(self, host):
         """Keep the selected row while a fresh sample is in flight. Only the pane may use an expired sample."""
         row = self.current(host, fetch=host == self.directory.host)
         if row is not None:
-            return row
+            return self.for_viewer(host, row)
         if host in self.cache:
-            return self.cache[host][1]
+            return self.for_viewer(host, self.cache[host][1])
         if host in self.directory.traffic.earlier:
             return {"error": "Update Mesh on this host.", "spawn": False}
         return {"error": "Checking capacity…"}
@@ -159,7 +171,7 @@ class Machines:
             path, members = net.table.get(host, ((), ()))
             row = {"host": host, "local": host == self.directory.host, "online": bool(path), "path": list(path),
                    "agents": sum(not fleet.is_system(m) for m in members),
-                   **(info if path else {"spawn": False, "error": "Not linked."})}
+                   **(self.for_viewer(host, info) if path else {"spawn": False, "error": "Not linked."})}
             if host in targets:
                 row["rex_host"] = targets[host]
             if project:

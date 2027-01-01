@@ -90,7 +90,7 @@ class Dispatch:
             if prior["digest"] != fingerprint:
                 raise MeshError("That ID belongs to another request. Use the original brief or choose a new ID.")
             return self.result(prior)
-        folder, project, program = workers.prepare(task)
+        folder, project, program = workers.prepare(task, local=sender["host"] == directory.host)
         label, _ = workers.names(task)
         for member in directory.members.values():
             if (member["workspace"] == task["workspace"] and member["role"].lower() == task["role"]

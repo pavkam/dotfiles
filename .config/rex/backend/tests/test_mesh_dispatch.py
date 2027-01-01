@@ -89,6 +89,17 @@ class Dispatch(Case):
             await self.directory.dispatch.accept({"request": self.args}, 41)
         self.assertFalse(any(args[0] == "new" for args in self.runs))
 
+    async def test_remote_spawn_switch_keeps_local_project_checks(self):
+        for settings in ('{"remote_spawn":false}', '{"remote_spawn":true}'):
+            with self.subTest(settings=settings), mock.patch.dict(os.environ, MESH_MACHINE=settings):
+                self.assertEqual((await self.spawn(dry_run=True))["status"], "ready")
+        for settings in ('{"remote_spawn":"false"}', '{"remote_spawn":true,"spawn":false}',
+                         '{"remote_spawn":false,"deny_projects":["search-fix"]}',
+                         '{"remote_spawn":false,"allow_projects":["elsewhere"]}'):
+            with self.subTest(settings=settings), mock.patch.dict(os.environ, MESH_MACHINE=settings):
+                with self.assertRaisesRegex(MeshError, "policy"):
+                    await self.spawn(dry_run=True)
+
     async def test_workspace_policy_checks_real_checkout_and_malformed_argv(self):
         link = self.root / "alias"
         link.symlink_to(self.repo)
@@ -217,6 +228,10 @@ class Dispatch(Case):
         self.backend.direct = relay
         result = await self.spawn(host="remote", dry_run=True)
         self.assertEqual(result["host"], "remote")
+        with mock.patch.dict(os.environ, MESH_MACHINE='{"remote_spawn":false}'):
+            with self.assertRaisesRegex(MeshError, "policy"):
+                await self.spawn(host="remote", local=True, dry_run=True)
+            self.assertEqual((await self.spawn(dry_run=True))["status"], "ready")
         with self.assertRaisesRegex(MeshError, "Rex"):
             await self.spawn(host="other")
 
