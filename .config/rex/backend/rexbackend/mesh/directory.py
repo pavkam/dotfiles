@@ -453,7 +453,7 @@ class Directory:
                 raise MeshError("This agent did not send the message.")
             return {"delivery": row["delivery"], "ack": bool(row["ack"])}
         if op == "ack":
-            self.store.receive_ack(target["id"], ident, source["id"])
+            self.store.receive_ack(target["id"], ident, source["id"], doc.get("rejected") is True)
             return {"status": "acknowledged"}
         channel = doc.get("channel")
         if fleet.is_system(target):
@@ -601,13 +601,16 @@ class Directory:
 
         return await asyncio.gather(*map(one, targets))
 
-    async def acknowledge(self, member, row):
+    async def acknowledge(self, member, row, rejected=False):
         """Tell the sender too. When its host is away, retry_batch does so later."""
-        self.store.acknowledge(row)
+        rejected = rejected or row["delivery"] == "failed"
+        self.store.acknowledge(row, rejected)
         if row["ack"] > 1:
             return
         doc = {"op": "ack", "from": member["address"], "source": member["id"], "id": row["id"],
                "to": row["sender"], "target": row["source"]}
+        if rejected:
+            doc["rejected"] = True
         try:
             result = await self.network.call(row["sender"].split("@")[1], doc)
             if result.get("status") == "acknowledged":
@@ -628,7 +631,7 @@ class Directory:
             try:
                 details = await self.network.call(doc["to"].split("@")[1], doc)
                 if details["ack"]:
-                    self.store.receive_ack(sender["id"], ident, doc["target"])
+                    self.store.receive_ack(sender["id"], ident, doc["target"], details.get("delivery") == "failed")
                 else:
                     self.store.result(ident, "received")
                 result = self.store.receipt(sender["id"], ident)

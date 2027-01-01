@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, Mock
 
 from mesh_rig import Cluster
 from rexbackend.mesh import MeshError, new_id
-from rexbackend.mesh.cockpit import Cockpit
+from rexbackend.mesh.cockpit import Cockpit, Rejected
 from rexbackend.mesh.directory import Directory
 
 
@@ -51,6 +51,39 @@ class Phone(unittest.IsolatedAsyncioTestCase):
         d.store.join(self.writer, "test/1")
         d.members = {m["address"]: m for m in d.local()}
         d.network.call = AsyncMock(return_value={"status": "acknowledged"})
+
+    async def test_late_ack_supersedes_timeout_but_not_rejection(self):
+        store = self.d.store
+        for rejected in (False, True):
+            doc = self.d.envelope(self.writer, self.phone.member, "Lost receipt")
+            store.queue(doc)
+            store.db.execute("UPDATE outbox SET created=created-900")
+            store.db.execute("UPDATE messages SET created=created-900")
+            store.prune()
+            ident, aid = doc["id"], self.writer["id"]
+            self.assertEqual(store.receipt(aid, ident)["status"], "failed")
+            store.receive_ack(aid, ident, self.phone.ident, rejected)
+            store.receive_ack(aid, ident, self.phone.ident)
+            final = store.receipt(aid, ident)
+            self.assertEqual(final["status"], "failed" if rejected else "acknowledged")
+            traffic = store.db.execute("SELECT status,error FROM messages WHERE id=?", (ident,)).fetchone()
+            self.assertEqual(tuple(traffic), (final["status"], final.get("error", "")))
+
+    async def test_invalid_notice_fails_receipt_even_after_lost_ack(self):
+        d, phone = self.d, self.phone
+        doc = d.envelope(self.writer, phone.member, "Invalid chart")
+        d.store.queue(doc)
+        await d.receive("here", doc)
+        phone.api = AsyncMock(side_effect=Rejected())
+        await phone.deliver(d.store.incoming(phone.ident, doc["id"]))
+        self.assertFalse(d.store.unread(phone.ident))
+        ack = d.network.call.call_args.args[1]
+        self.assertTrue(ack["rejected"])
+        d.network.call = AsyncMock(side_effect=d.receive)
+        receipt = await d.receipt(self.writer, doc["id"])
+        self.assertEqual(receipt["status"], "failed")
+        await d.receive("here", ack)
+        self.assertEqual(d.store.receipt(self.writer["id"], doc["id"]), receipt)
 
     async def test_round_trip(self):
         d, phone = self.d, self.phone

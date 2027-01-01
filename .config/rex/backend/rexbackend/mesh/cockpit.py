@@ -16,6 +16,10 @@ from .content import SIGNALS
 ROOT = "/internal/notifications"
 
 
+class Rejected(MeshError):
+    """Invalid content will not improve with retries."""
+
+
 class Conflict(MeshError):
     """The file may already belong to a submitted notice."""
 
@@ -29,6 +33,8 @@ def request(method, path, body=None):
         key = (Path.home() / ".local/state/mesh/cockpit.key").read_text().strip()
         client.request(method, ROOT + path, payload, {"Content-Type": media, "Authorization": "Bearer " + key})
         response = client.getresponse()
+        if response.status in (400, 413, 422):
+            raise Rejected("Invalid notice or attachment.")
         if response.status == 409:
             raise Conflict("Cockpit HTTP 409")
         if not 200 <= response.status < 300:
@@ -75,6 +81,12 @@ class Cockpit:
         return await asyncio.to_thread(request, *args)
 
     async def deliver(self, row):
+        try:
+            await self.submit(row)
+        except Rejected:
+            await self.directory.acknowledge(self.member, row, rejected=True)
+
+    async def submit(self, row):
         fields = json.loads(row["content"] or "{}")
         fields.pop("reply_to", None)
         channel = fields.pop("reply_channel", None)

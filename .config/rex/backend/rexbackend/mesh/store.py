@@ -11,6 +11,7 @@ KEEP_FOR = 86400
 PACE = 30
 BURST = 5
 # How far a message got. It never goes back, although reports can arrive out of order.
+REJECTION = "The recipient rejected this message. Check the content and attachments."
 STEPS = "pending received read failed acknowledged"
 # The start of a message that a list shows.
 EXCERPT = 300
@@ -343,25 +344,32 @@ class Store:
                                                AND json_extract(o.document,'$.target')=?""", (error, target)).fetchall():
                 self.db.execute("UPDATE messages SET error=?,changed=? WHERE id=?", (error, self.change(), ident))
 
-    def acknowledge(self, row):
+    def acknowledge(self, row, rejected=False):
         if row["kind"] != "message":
             raise MeshError("Presence notices need no acknowledgement.")
         with self.db:
-            self.db.execute("UPDATE inbox SET ack=1 WHERE agent=? AND id=? AND ack=0", (row["agent"], row["id"]))
-            self.tracked(row["id"], "acknowledged")
+            self.db.execute("UPDATE inbox SET ack=1,delivery=? WHERE agent=? AND id=? AND ack=0",
+                            ("failed" if rejected else row["delivery"], row["agent"], row["id"]))
+            self.tracked(row["id"], "failed" if rejected else "acknowledged", REJECTION if rejected else "")
 
     def confirmed(self, row, state=2):
         with self.db:
             self.db.execute("UPDATE inbox SET ack=? WHERE agent=? AND id=?", (state, row["agent"], row["id"]))
 
-    def receive_ack(self, aid, ident, source):
+    def receive_ack(self, aid, ident, source, rejected=False):
         row = self.sent(aid, ident)
         if json.loads(row["document"])["target"] != source:
             raise MeshError("Receipt for a different agent.")
+        if row["status"] == "acknowledged" or row["error"] == REJECTION:
+            return
+        status, error = ("failed", REJECTION) if rejected else ("acknowledged", "")
         with self.db:
-            self.db.execute("UPDATE outbox SET status='acknowledged',error='',"
-                            "document=json_remove(document,'$.content') WHERE id=?", (ident,))
-            self.tracked(ident, "acknowledged")
+            self.db.execute("UPDATE outbox SET status=?,error=?,document=json_remove(document,'$.content') "
+                            "WHERE id=?", (status, error, ident))
+            if rejected:
+                self.db.execute("UPDATE messages SET error=?,changed=? WHERE id=? AND status='failed'",
+                                (error, self.change(), ident))
+            self.tracked(ident, status, error)
 
     def pending_count(self):
         return self.db.execute("SELECT count(*) FROM outbox WHERE status='pending'").fetchone()[0]
