@@ -41,6 +41,7 @@ local function pane_argv(ui, path, argv)
 end
 
 function M.opener(ui, fs, host, split, relaunch)
+  local G = ui.glyphs
   return function(action, loc, entry)
     local name = loc.path:match("[^/]+$") or "/"
     local label
@@ -48,25 +49,25 @@ function M.opener(ui, fs, host, split, relaunch)
     if cwd == "" then cwd = "/" end
     local argv, interactive, err
     if action == "info" then
-      label = ui.pane_title("📋 Properties", name, loc.host)
+      label = ui.pane_title(G.clipboard + "Properties", name, loc.host)
       argv = relaunch{ file_detail = "info", address = fs.format(loc), ssh_host = loc.host }
     elseif action == "edit" or action == "preview" then
       if entry and (entry.is_dir or entry.kind ~= "file" and entry.kind ~= "link") then
         return nil, "Choose a regular file to " .. action
       end
       if action == "edit" then
-        label, interactive = ui.pane_title("✏️ Editor", name, loc.host), true
+        label, interactive = ui.pane_title(G.pencil_tip + "Editor", name, loc.host), true
         argv, err = fs.command(loc, { "sh", "-c", editor, "rex-files", loc.path }, true)
         if argv then argv = pane_argv(ui, loc.path, argv) end
       else
-        label = ui.pane_title("🔎 Preview", name, loc.host)
+        label = ui.pane_title(G.magnifier + "Preview", name, loc.host)
         -- Leaf runs on the viewer's machine: a PATH lookup, no process.
         if not ui.here():which("leaf") then
           argv = relaunch{ file_detail = "preview", address = fs.format(loc), ssh_host = loc.host }
         elseif not loc.host then
           argv = pane_argv(ui, loc.path, { "leaf", "open", loc.path })
         else
-          label = ui.pane_title("📸 Snapshot", name, loc.host)
+          label = ui.pane_title(G.camera + "Snapshot", name, loc.host)
           local read
           read, err = fs.backend_command(loc, { "cat", loc.path })
           if read then
@@ -125,7 +126,7 @@ local function properties(ui, loc, address, entry, icons, worktree_fields, files
   local size = entry.size
   if size then
     local exact = ("%.0f"):format(size) .. (size == 1 and " byte" or " bytes")
-    summary[#summary + 1] = { " · ", "faint" }
+    summary[#summary + 1] = { " " .. G.sep:pad(), "faint" }
     if entry.kind == "directory" then summary[#summary + 1] = { "Entry size  ", "muted" } end
     summary[#summary + 1] = { size < 1024 and exact or ui.file_size(size), "text" }
     if size >= 1024 then summary[#summary + 1] = { " (" .. exact .. ")", "muted" } end
@@ -164,23 +165,25 @@ end
 
 -- The number of files of a folder, as a field: what the count says now, and
 -- after a new one has begun or failed, what the last one found.
-local function counted(count)
+local function counted(ui, count)
+  local G = ui.glyphs
   local found = count and count.data
   local total = found and found.complete and tostring(found.total)
   if not count or count.fetching or not found and not count.error then
-    return "Counting…" .. (total and " · " .. total .. " before" or ""), "muted"
+    return "Counting…" .. (total and " " .. G.sep + total .. " before" or ""), "muted"
   end
   if count.error then
-    return (total and total .. " · Not up to date" or "Unavailable") .. " · " .. count.error, "warning"
+    return (total and total + G.sep + "Not up to date" or "Unavailable") + G.sep + count.error, "warning"
   end
   if total then return total, "text" end
-  return "Incomplete" .. (found.total > 0 and " · " .. found.total .. " found" or ""), "warning"
+  return "Incomplete" .. (found.total > 0 and " " .. G.sep + found.total .. " found" or ""), "warning"
 end
 
 -- Properties, or the start of the content. Both are read again only when asked
 -- for: a file is read over SSH perhaps, and a count can walk a large tree. No
 -- answer outlives the page that shows it.
 function M.detail(ui, fs, args)
+  local G = ui.glyphs
   local loc = args.location or assert(fs.parse(args.address))
   local info, address = args.file_detail == "info", fs.format(loc)
   local reader = ui.rich_text{ word_wrap = true, paragraphs = { "Loading…" } }
@@ -219,10 +222,10 @@ function M.detail(ui, fs, args)
   local function show(page)
     local file = page:observed("file")
     stale.hidden = file.data == nil or not file.error
-    stale.left = { { "⚠ Not up to date · " .. (file.error or ""), "warning" } }
+    stale.left = { { G.alert + "Not up to date" + G.sep + (file.error or ""), "warning" } }
     if file.data == nil and not file.error or page.grab then return end
     local problem, files, style = file.data == nil and file.error or nil, nil, nil
-    if info and file.data and file.data.kind == "directory" then files, style = counted(page:observed("count")) end
+    if info and file.data and file.data.kind == "directory" then files, style = counted(ui, page:observed("count")) end
     local same_file = shown.data == file.data and shown.problem == problem
     if same_file and (shown.files == files and shown.style == style or reader:selection()) then return end
     shown = { data = file.data, problem = problem, files = files, style = style }

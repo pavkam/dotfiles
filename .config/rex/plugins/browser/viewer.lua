@@ -188,7 +188,7 @@ local list = ui.grouped_list{
   end,
   format = function(item)
     if item.fallback then
-      return { label = item.label, icon = icons and tostring(G.jump) or nil, icon_style = "success", detail = "↵", detail_style = "key" }
+      return { label = item.label, icon = icons and tostring(G.jump) or nil, icon_style = "success", detail = tostring(G.key_enter), detail_style = "key" }
     end
     if item.listening then
       -- Pad ports to five digits so process names line up; a dash marks an owner we may not see.
@@ -232,7 +232,7 @@ local function unsaved_visit()
   return unsaved
 end
 -- The key comes first, so a narrow pane cuts the reason and not what to do.
-local function saves_it(why) return "Enter saves it · Page opened, but not saved in the history · " .. why end
+local function saves_it(why) return "Enter saves it" + G.sep + "Page opened, but not saved in the history" + G.sep + why end
 
 app = ui.app {
   icons = icons,
@@ -249,18 +249,18 @@ app = ui.app {
     local item = list:current()
     if item and item.listening then
       local here = on_this_machine(app.where)
-      local route = (here and "Local" or forwards(app.where) and "SSH" or "Out of reach") .. " · " .. item.port
-        .. " · " .. (args.target and "New tab" or "Right pane")
-      if ui.measure(badge) + ui.width(route) + 3 <= w then badge[#badge + 1] = { " · " .. route, "muted" }
-      else badge = { { ui.fit_head((here and "Local" or place_name(app.where)) .. ":" .. item.port ..
-        (args.target and " · New tab" or " · Right pane"), w), "accent" } } end
+      local route = (here and "Local" or forwards(app.where) and "SSH" or "Out of reach") + G.sep + tostring(item.port)
+        + G.sep + (args.target and "New tab" or "Right pane")
+      if ui.measure(badge) + ui.width(route) + 3 <= w then badge[#badge + 1] = { " " .. (G.sep + route), "muted" }
+      else badge = { { ui.fit_head(((here and "Local" or place_name(app.where)) .. ":" .. item.port)
+        + G.sep + (args.target and "New tab" or "Right pane"), w), "accent" } } end
     end
     return badge
   end }, list },
   focus = field,
   message = function()
     if unsaved_visit() then return saves_it(unsaved.why) end
-    return history_error and history_error .. " · ⌃R to retry"
+    return history_error and history_error + G.sep + (G.key_ctrl + "R to retry")
   end,
   -- A reload would forget a page that is already open, and open it twice.
   can_reload = function() return not ui.saving(app) and not unsaved_visit() and not start_address end,
@@ -276,7 +276,7 @@ app = ui.app {
     local item = list:current()
     local hints = (field.value == "" or app.focus == list) and { ui.source_hint } or {}
     if item then hints[#hints + 1] = { "Tab", "Results", action = "tab" } end
-    if item or field.value ~= "" then hints[#hints + 1] = { "↵", "Open", "success" } end
+    if item or field.value ~= "" then hints[#hints + 1] = { tostring(G.key_enter), "Open", "success" } end
     if item and item.listening then hints[#hints + 1] = { "Ctrl+C", "Copy URL", action = "copy" } end
     if item and not item.fallback and not item.listening then
       hints[#hints + 1] = ui.move_hint
@@ -300,8 +300,8 @@ app = ui.app {
     { "Ctrl+X", "With no selection, clear recent addresses and keep pins", short = "Clear recents", style = "danger" },
     { "Ctrl+R", "Refresh history from other Rex tabs", short = "Refresh history" },
     { section = "Pane" },
-    { "Ctrl+Space → B", "Show or hide this tab's browser", short = "Toggle browser" },
-    { "Ctrl+Space → U", "Open the address picker", short = "Open picker" },
+    { "Ctrl+Space" + G.arrow_right + "B", "Show or hide this tab's browser", short = "Toggle browser" },
+    { "Ctrl+Space" + G.arrow_right + "U", "Open the address picker", short = "Open picker" },
     { "Esc", "Clear the field, then dismiss the picker", short = "Clear / close" },
   },
 }
@@ -383,7 +383,7 @@ local function make_forward(exec, where, port)
   if local_port then return forward end
   -- Without an answer the forward can exist all the same.
   unwatched[#unwatched + 1] = forward
-  return nil, "Can't reach " .. place_name(where) .. ":" .. port .. " · " .. tostring(detail)
+  return nil, ("Can't reach " .. place_name(where) .. ":" .. port) + G.sep + tostring(detail)
 end
 
 -- Never let the CLI pick a different browser when several share a Rex tab.
@@ -399,7 +399,7 @@ end
 local function page_title(url)
   -- Keep paths, query parameters and fragments out of native titles.
   local site = url:match("^https?://([^/?#]+)")
-  return ui.pane_title(args.label or "🌐 Browser", site and site:gsub("^.*@", "") or "Web")
+  return ui.pane_title(args.label or (G.globe + "Browser"), site and site:gsub("^.*@", "") or "Web")
 end
 local no_answer = "No answer from the browser, the page may be open already"
 -- True, or nil with the reason and whether the page may be open all the same.
@@ -483,7 +483,7 @@ local function open_page(exec, visit)
   local items, why = history(exec, "add", visit.url)
   if items then return items end
   visit.why = why
-  return nil, "Page opened, but not saved in the history · " .. why
+  return nil, "Page opened, but not saved in the history" + G.sep + why
 end
 
 local visit -- the one under way
@@ -502,7 +502,7 @@ local opening = app:mutation{
     watch_forwards()
     if not ended.opened then
       -- Another key opens it in the desktop's browser.
-      app.edit_notice = (ended.external and "" or "Enter opens it again · ") .. err
+      app.edit_notice = (ended.external and "" or ("Enter opens it again" + G.sep + "")) .. err
       return
     end
     unsaved = ended
@@ -564,7 +564,7 @@ app.actions = function()
     { label = "Remove from recent", key = "Ctrl+D", action = "remove", section = "History",
       enabled = need(saved, "Only saved addresses can be removed") },
     { label = "Clear recents", key = "Ctrl+X", action = "forget", section = "History" },
-    { label = "External browser · " .. local_name, section = "Address", enabled = need(some, "No address selected"),
+    { label = "External browser" + G.sep + local_name, section = "Address", enabled = need(some, "No address selected"),
       run = function() if list:current() then open(list:current().url, { external = true }) end end },
     { label = "Open on " .. local_name, section = "Address",
       enabled = need(some and not on_this_machine(app.where), "The work pane already runs on this machine"),
@@ -624,8 +624,8 @@ local function listening_heading()
     if group.id == "listening" then
       local hidden = false
       for _, item in ipairs(listening_items) do hidden = hidden or item.name == "" end
-      group.title = listen_error and ("Listening  " .. G.alert .. " " .. listen_error .. " · ⌃R Retry")
-        or ("Listening" .. (hidden and "  · — another user's process" or ""))
+      group.title = listen_error and ("Listening  " .. (G.alert + listen_error + G.sep + (G.key_ctrl + "R Retry")))
+        or ("Listening" .. (hidden and "  " .. (G.sep + "— another user's process") or ""))
       group.optional = not listen_error
       group.empty = listen_error and { title = "No listeners read yet" } or nil
     end
@@ -638,7 +638,7 @@ local function listener_problem(where, result, err)
   local reason = ui.readable_error(text or "no answer", label)
   if reason:find("^Can't ") then return reason end
   -- The request can fail before it reaches the machine.
-  if not result and err and not err:lower():find("time", 1, true) then return "Can't read listeners · " .. err end
+  if not result and err and not err:lower():find("time", 1, true) then return "Can't read listeners" + G.sep + err end
   -- No stderr usually means the connection hung until the read gave up.
   if not result or result.code == nil or (result.stderr or "") == "" then
     return "Can't reach " .. (label or "the work pane's machine") .. ": no answer (timed out)"

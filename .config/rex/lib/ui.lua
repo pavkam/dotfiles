@@ -243,11 +243,16 @@ end
 
 ui.actions_hint = { "Ctrl+P", "Actions", "key", action = "palette", priority = 0 }
 ui.views_hint = { "Tab", "Views", "key", priority = 1, action = "tab", navigation = true }
-ui.details_hint = { "↵", "Details ↓", "key" }
 ui.details_hint = { "Ctrl+D", "Details", "key", action = "details" }
 ui.refresh_hint = { "Ctrl+R", "Refresh", "key", action = "refresh" }
-ui.move_hint = { "↑↓", "Move", "key", priority = 1, navigation = true }
-ui.tree_hint = { "←→", "Tree", "key", reminder = true, navigation = true }
+-- A hint whose key is drawn from glyphs follows the icon set in use, each time it is read.
+local function glyph_key(hint, first, second)
+  return setmetatable(hint, { __index = function(_, i)
+    if i == 1 then return ui.glyphs[first] .. ui.glyphs[second] end
+  end })
+end
+ui.move_hint = glyph_key({ nil, "Move", "key", priority = 1, navigation = true }, "arrow_up", "arrow_down")
+ui.tree_hint = glyph_key({ nil, "Tree", "key", reminder = true, navigation = true }, "arrow_left", "arrow_right")
 ui.close_hint = { "Esc", "Close", "key", action = "quit" }
 
 -- Keep cursor movement and clearing consistent across views, and redraw only changed rows.

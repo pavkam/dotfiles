@@ -1,4 +1,5 @@
 local ui = ...
+local G = ui.glyphs
 
 -- Views own their query. Refreshes and page changes can replace it independently
 -- of the editor, so sync only when the model really changed.
@@ -48,7 +49,7 @@ function ui.search_hints(hints, searching, empty, source, local_filter)
   if source or (local_filter and not searching) then result[#result + 1] = ui.source_hint end
   for _, hint in ipairs(hints) do
     local key = hint[1]
-    if not (searching and (key == ui.close_hint[1] or key == "Esc" or key == "⌫")) then
+    if not (searching and (key == ui.close_hint[1] or key == "Esc" or key == tostring(G.key_backspace))) then
       result[#result + 1] = hint
     end
   end
@@ -63,7 +64,7 @@ end
 function ui.draw_search(app, field, frame, w)
   local width = ui.search_width(w)
   local left = w - width
-  local icon = app.source and field == app.source.field and "/" or app.icons == false and "⌕" or ""
+  local icon = app.source and field == app.source.field and "/" or app.icons == false and G.search:text("unicode") or tostring(G.search)
   field.prefix = width >= 18 and "  " .. icon .. "  " or width >= 8 and " " .. icon .. " " or ""
   local lines, _, _, col = ui.compose(field, width, 1, field)
   app.canvas:add(frame, { x = left + 1, y = 1, w = width, h = 1 }, lines)
@@ -76,8 +77,8 @@ function ui.search_shortcuts(source, select_all)
   for _, row in ipairs(source) do shortcuts[#shortcuts + 1] = row end
   shortcuts[#shortcuts + 1] = { section = "Search" }
   shortcuts[#shortcuts + 1] = { "Type", "Filter list" }
-  shortcuts[#shortcuts + 1] = { "↑ ↓", "Select match" }
-  shortcuts[#shortcuts + 1] = { "← →", "Move filter cursor" }
+  shortcuts[#shortcuts + 1] = { G.arrow_up .. " " .. G.arrow_down, "Select match" }
+  shortcuts[#shortcuts + 1] = { G.arrow_left .. " " .. G.arrow_right, "Move filter cursor" }
   shortcuts[#shortcuts + 1] = { "Backspace", "Delete character" }
   if select_all ~= false then shortcuts[#shortcuts + 1] = { "Ctrl+A", "Select filter text" } end
   shortcuts[#shortcuts + 1] = { "Esc", "Clear the filter", short = "Clear filter", alias = "Ctrl+U" }

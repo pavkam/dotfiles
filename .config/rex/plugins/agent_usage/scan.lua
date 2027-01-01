@@ -1,6 +1,6 @@
 -- Names first, then the history and the allowance of each agent. Every read is a query of its own,
 -- so a slow or failed one changes only its part of one row.
-local rex, agents, clock_time = ...
+local rex, agents, clock_time, G = ...
 local backend = require("dot.backend")
 local unpack = table.unpack or unpack
 local fresh = 300 -- seconds before a view that comes back reads again
@@ -27,7 +27,7 @@ end
 
 -- What to say below an answer that a failed refresh left on screen.
 local function kept(result)
-  return result.data and result.error and result.error .. " · Showing " .. clock_time(result.updated, "%H:%M") or ""
+  return result.data and result.error and result.error + G.sep + ("Showing " .. clock_time(result.updated, "%H:%M")) or ""
 end
 
 local function row(id, page)

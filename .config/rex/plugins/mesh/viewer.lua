@@ -1,4 +1,5 @@
 local ui = ui or dofile(rex.args.ui_path or os.getenv("HOME") .. "/.config/rex/lib/ui.lua")
+local G = ui.glyphs -- every symbol comes from the toolkit's table, never as a character in a string
 local panes = ui:viewer_panes(rex)
 local unpack = table.unpack or unpack
 local model = assert(loadfile(ui.plugin_dir() .. "model.lua"))(ui)
@@ -69,7 +70,7 @@ if rex.args.detail_kind then
     end
     page.message = problem or data and not document
       and (data.stopped and model.stopped .. ". Start it in the Mesh pane." or gone[kind])
-      or unread and "Only the start shows: " .. unread .. " · ⌃R to retry" or nil
+      or unread and ("Only the start shows: " .. unread) + G.sep + (G.key_ctrl + "R to retry") or nil
   end
   page = ui.app{
     body = reader, focus = reader, footer_order = ui.action_order{ open = false },
@@ -102,7 +103,7 @@ local width = 80
 local app
 
 local function open(kind, id, label)
-  local result, err = panes.open(ui.pane_title("🕸 Mesh", label), { detail_kind = kind, detail_id = id })
+  local result, err = panes.open(ui.pane_title(G.spiderweb + "Mesh", label), { detail_kind = kind, detail_id = id })
   if not result then app:notify(err or "Cannot open the details", "error") end
 end
 
@@ -138,7 +139,7 @@ local function messages()
       return table.concat(words, " ")
     end,
     on_open = function(_, post)
-      open("post", post.id, model.short(post.from, data.host) .. " → " .. model.recipient(post, data.host))
+      open("post", post.id, model.short(post.from, data.host) + G.arrow_right + model.recipient(post, data.host))
     end,
   }
 end
@@ -152,7 +153,7 @@ local chart = ui.card{
   title = "Last 24 hours", height = 7,
   right = function()
     local said = count(data and data.messages or 0, "message")
-    return { { partial() and ("%s · Latest %d listed"):format(said, #data.posts) or said, "muted" } }
+    return { { partial() and said + G.sep + ("Latest %d listed"):format(#data.posts) or said, "muted" } }
   end,
   body = ui.bar_chart{
     values = function() return data and data.hourly or {} end,
@@ -244,7 +245,7 @@ app = ui.app{
   hints = function()
     local item = active() ~= recent and tabs.index < 3 and view():current()
     local enter = item and item.children and (view():is_expanded(item) and "Fold" or "Unfold") or "Open"
-    local hints = { ui.views_hint, { "↵", enter, action = "open" }, ui.move_hint, ui.refresh_hint, ui.close_hint }
+    local hints = { ui.views_hint, { tostring(G.key_enter), enter, action = "open" }, ui.move_hint, ui.refresh_hint, ui.close_hint }
     if item and (item.kind == "node" or item.kind == "channel") then hints[#hints + 1] = ui.details_hint end
     local can = offer()
     if can == "start" or can == "restart" then
@@ -359,7 +360,7 @@ function app:on_key(key, y, x)
       self:confirm("Restart mesh? Its links drop for a moment. No mail is lost.", function() start_mesh(can) end,
         { verb = "Restart" })
     elseif not launch.pending then
-      self:notify(problem and "Mesh did not answer, so F5 leaves it alone. Press ⌃R to ask again"
+      self:notify(problem and "Mesh did not answer, so F5 leaves it alone. Press " .. (G.key_ctrl + "R to ask again")
         or "Still asking whether Mesh runs", "warning")
     end
     return true

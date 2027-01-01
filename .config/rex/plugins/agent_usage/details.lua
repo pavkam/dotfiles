@@ -1,5 +1,6 @@
 -- A read-only report. The parent owns the agent selection, this pane owns its scan.
 local ui, usage = ...
+local G = ui.glyphs -- every symbol comes from the toolkit's table, never as a character in a string
 local format = usage.format
 local page
 
@@ -32,14 +33,14 @@ end
 local function daily_card(row, width)
   local values, dates = row.totals.history, row.history_dates
   local total, active, peak = stats(values)
-  local peak_label = "Peak " .. format(values[peak]) .. " · " .. os.date("%b %d", dates[peak])
+  local peak_label = ("Peak " .. format(values[peak])) + G.sep + os.date("%b %d", dates[peak])
   local average = format(total / #values) .. "/day"
   local active_label = active .. (active == 1 and " active day" or " active days")
   local caption = { { peak_label, "title" } }
   local right = width >= 41 and active_label or average
   if ui.width(peak_label .. right) + 6 > width then right = "" end
   if width >= ui.width(peak_label .. average .. active_label) + 10 then
-    caption[#caption + 1] = { "  ·  " .. average, "muted" }
+    caption[#caption + 1] = { "  " .. G.sep .. "  " .. average, "muted" }
   end
   return ui.card{
     title = (width >= 35 and "Last " or "") .. #values .. " days",
@@ -78,7 +79,7 @@ local function hour_card(row)
           end
         end,
       },
-      ui.status{ left = { { "Peak ", "muted" }, { time, "yellow" }, { "  ·  " .. format(hourly[peak]) .. " " .. row.unit, "text" } } },
+      ui.status{ left = { { "Peak ", "muted" }, { time, "yellow" }, { "  " .. G.sep .. "  " .. format(hourly[peak]) .. " " .. row.unit, "text" } } },
     },
   }
 end
@@ -125,7 +126,7 @@ local function totals(row, width)
   local month = os.date("%b", row.checked_at)
   local spans
   for _, labels in ipairs({
-    { "Today ", "  ·  7 days ", "  ·  Month " },
+    { "Today ", "  " .. G.sep .. "  7 days ", "  " .. G.sep .. "  Month " },
     { "Today ", "  7d ", "  " .. month .. " " },
     { "1d ", " 7d ", " " .. month .. " " },
   }) do

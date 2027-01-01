@@ -1,4 +1,5 @@
 local ui = ...
+local G = ui.glyphs
 
 -- Choose one folder on the machine the viewer runs on. The dialog opens on the
 -- parent with opts.path selected, so Enter takes the folder it started from.
@@ -51,8 +52,8 @@ function ui.pick_folder(owner, opts)
     body = ui.column{ files, target }, focus = files, search = files,
     keys = { ["\8"] = "hidden", ["[104;5u"] = "hidden" },
     hints = function()
-      local hints = { { "↵", opts.verb or "Choose", "success", action = "open", priority = 0 },
-        { "→", "Expand", action = "right", priority = 1 }, { "⌫", "Up", action = "backspace", priority = 1 },
+      local hints = { { tostring(G.key_enter), opts.verb or "Choose", "success", action = "open", priority = 0 },
+        { tostring(G.arrow_right), "Expand", action = "right", priority = 1 }, { tostring(G.key_backspace), "Up", action = "backspace", priority = 1 },
         { "Ctrl+H", "Hidden", checked = files.show_hidden, action = "hidden", priority = 2 } }
       if files:query() and files:query() ~= "" then hints[#hints + 1] = ui.clear_filter_hint
       else hints[#hints + 1] = { "Esc", "Cancel", "key", action = "quit", priority = 0 } end

@@ -1,8 +1,9 @@
 -- What the Mesh pane says about one reply of `mesh overview`. No reads and no widgets here.
 local ui = ...
+local G = ui.glyphs -- every symbol comes from the toolkit's table, never as a character in a string
 local M = {}
 
-local hex = ("%x"):rep(4)
+local hex = "%x%x%x%x"
 local uuid = "%-" .. hex .. hex .. "%-" .. hex .. "%-" .. hex .. "%-" .. hex .. "%-" .. hex .. hex .. hex .. "$"
 
 M.outdated = "Mesh still runs older code"
@@ -212,7 +213,7 @@ end
 local function join(list, separator)
   local spans = {}
   for i, span in ipairs(list) do
-    if i > 1 then spans[#spans + 1] = { separator or " · ", "muted" } end
+    if i > 1 then spans[#spans + 1] = { separator or (" " .. G.sep:pad()), "muted" } end
     spans[#spans + 1] = span
   end
   return spans
@@ -329,12 +330,12 @@ end
 local function channel_row(item, width)
   local channel = item.channel
   local said = count(#channel.agents, "agent")
-  if channel.posts > 0 and width >= 60 then said = said .. " · " .. count(channel.posts, "message") end
-  if channel.last then said = said .. " · " .. M.time(channel.last) end
+  if channel.posts > 0 and width >= 60 then said = said + G.sep + count(channel.posts, "message") end
+  if channel.last then said = said + G.sep + M.time(channel.last) end
   local detail = { { said, "muted" } }
   local room = width - ui.width(item.label) - ui.width(said) - 14
   if room >= 20 and channel.description ~= "" then
-    table.insert(detail, 1, { ui.fit_head(ui.display(channel.description), room) .. " · ", "muted" })
+    table.insert(detail, 1, { ui.fit_head(ui.display(channel.description), room) + G.sep + "", "muted" })
   end
   return { label = item.label, icon = icon("comment"), icon_style = "accent", detail = detail }
 end
@@ -347,16 +348,16 @@ function M.row(item, data, width)
   if #item.node.path > 0 then
     if M.problem(item.node, data) ~= "" then
       style = "warning"
-      detail[2] = { " · Problem", "warning" }
+      detail[2] = { " " .. (G.sep + "Problem"), "warning" }
     end
     if style ~= "warning" or width >= 60 then
-      detail[#detail + 1] = { " · " .. count(#item.node.agents, "agent"), "muted" }
+      detail[#detail + 1] = { " " .. (G.sep + count(#item.node.agents, "agent")), "muted" }
     end
   end
   local system, kind = M.system(item.node)
   -- The icon says it too, so the name of the system is the first to go.
   if system and ui.width(item.label) + ui.width(system) + ui.measure(detail) + 12 <= width then
-    table.insert(detail, 1, { system .. " · ", "muted" })
+    table.insert(detail, 1, { system + G.sep + "", "muted" })
   end
   return { label = item.label, icon = icon(style == "warning" and "warning" or kind), icon_style = style, detail = detail }
 end
@@ -462,7 +463,7 @@ function M.post_rows(post, data, width)
   local gap = math.max(1, room + 1 - ui.width(from[1]) - ui.width(to[1]))
   local indent = ui.width(icon)
   return {
-    { { icon, style }, from, { " → ", "muted" }, to, { time, "muted", width = gap + ui.width(time), align = "right" } },
+    { { icon, style }, from, { " " .. G.arrow_right:pad(), "muted" }, to, { time, "muted", width = gap + ui.width(time), align = "right" } },
     { { "", width = indent }, { ui.fit_head(ui.display(M.excerpt(post)), math.max(1, width - indent)), "text" } },
   }
 end
@@ -496,10 +497,10 @@ local function agents_section(data, agents, here)
     local name, host = split(agent.address)
     local purpose, style = M.purpose(agent)
     local value = { { purpose, style } }
-    if agent.role ~= "" then value[2] = { " · " .. one_line(agent.role), "muted" } end
+    if agent.role ~= "" then value[2] = { " " .. (G.sep + one_line(agent.role)), "muted" } end
     -- The details of a computer say its name once, above the list.
-    if not here then value[#value + 1] = { " · " .. host, "muted" } end
-    if M.openclaw(agent) then value[#value + 1] = { " · OpenClaw", "accent" } end
+    if not here then value[#value + 1] = { " " .. (G.sep + host), "muted" } end
+    if M.openclaw(agent) then value[#value + 1] = { " " .. (G.sep + "OpenClaw"), "accent" } end
     fields[i] = agent_field({ icon = " ", value = value }, function()
       return agent_span(agent, agent.address, name, data.host)
     end)
@@ -515,7 +516,7 @@ local function posts_section(data, wanted, node)
       local icon, style = M.state(post)
       if #rows > 0 then rows[#rows + 1] = "" end
       rows[#rows + 1] = { { ui.padded_icon(icon), style }, M.agent(data, post.from, { style = "title" }),
-        { " → ", "muted" },
+        { " " .. G.arrow_right:pad(), "muted" },
         M.recipient_span(post, data), { "  " .. M.time(post.sent), "muted" } }
       rows[#rows + 1] = M.excerpt(post)
     end
@@ -543,7 +544,7 @@ local function capacity_section(node)
   system[2] = nil
   system[#system + 1] = fact(node, "arch", "string")
   if cores then system[#system + 1] = count(cores, "core") end
-  add("System", #system > 0 and table.concat(system, " · ") or nil)
+  add("System", #system > 0 and table.concat(system, " " .. G.sep:pad()) or nil)
   for _, resource in ipairs(resources) do
     local said, style = free(node, resource)
     add(resource.label, said and { { said .. " free", style or "text" } })
@@ -584,7 +585,7 @@ function builders.node(data, id)
   local fields = { { label = "Link", value = { { link, style } } } }
   local problem = M.problem(node, data)
   if problem ~= "" then fields[#fields + 1] = { label = "Problem", value = { { problem, "warning" } } } end
-  if #node.path > 2 then fields[#fields + 1] = { label = "Route", value = table.concat(node.path, " → ") } end
+  if #node.path > 2 then fields[#fields + 1] = { label = "Route", value = table.concat(node.path, " " .. G.arrow_right:pad()) } end
   fields[#fields + 1] = { label = "Last day", value = node.earlier and "Update mesh there to see its messages"
     or count(node.messages, "message") }
   return { fields = with_icons(fields), sections = { capacity_section(node), policy_section(node),
@@ -618,7 +619,7 @@ function builders.agent(data, id)
       else
         fields[#fields + 1] = { label = "Mail", value = { { "Known only on " .. node.host, "muted" } } }
       end
-      fields[#fields + 1] = openclaw and { label = "Endpoint", value = { { "OpenClaw", "accent" }, " · " .. openclaw } }
+      fields[#fields + 1] = openclaw and { label = "Endpoint", value = { { "OpenClaw", "accent" }, " " .. (G.sep + openclaw) } }
         or { label = "Block", value = (agent.from:gsub("^rex:", "")) }
       fields[#fields + 1] = { label = "Address", value = agent.address }
       with_icons(fields)[2].icon = role_icon(agent.role)
@@ -649,7 +650,7 @@ function builders.post(data, id, text)
   local only = #post.to == 1 and post.to[1]
   local recipient = { M.recipient_span(post, data) }
   if post.channel then
-    recipient[2] = " · "
+    recipient[2] = " " .. G.sep:pad()
     recipient[3] = only and M.agent(data, only.address, { style = "text" }) or count(#post.to, "agent")
   end
   local fields = {
@@ -662,7 +663,7 @@ function builders.post(data, id, text)
     fields[#fields + 1] = { label = "Latency", value = { { M.span(only.acked - post.sent), "success" } } }
   else
     local state = { { label, style } }
-    if only and only.error then state[2] = { " · " .. only.error, "muted" } end
+    if only and only.error then state[2] = { " " .. (G.sep + only.error), "muted" } end
     fields[#fields + 1] = { label = "State", value = state }
   end
   local sections = { { title = "Message", paragraphs = M.paragraphs(text or post.message) } }

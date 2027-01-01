@@ -2,6 +2,16 @@
 -- Only the Rex viewer host stores bookmarks, including addresses reached by SSH.
 -- The Files backend there reads and writes them ("files places").
 local M = {}
+local toolkit = ...
+-- The toolkit's glyph table, for the one message that carries a symbol.
+local function glyphs()
+  local ui = type(toolkit) == "table" and toolkit.glyphs and toolkit
+  if not ui then
+    local here = debug.getinfo(1, "S").source:gsub("^@", "")
+    ui = assert(loadfile((here:gsub("plugins/files/places%.lua$", "lib/ui.lua"))))()
+  end
+  return ui.glyphs
+end
 local function directory()
   local state = os.getenv("XDG_STATE_HOME")
   if not state or state == "" then state = os.getenv("HOME") .. "/.local/state" end
@@ -32,7 +42,7 @@ function M.new(fs)
     local result, failure, unsure = fs.backend_run(here,
       { "places", "set", directory(), address, saved and "save" or "forget" }, nil, exec)
     if result then return true end
-    if unsure then failure = "Could not confirm the change of the bookmark · " .. (failure or "No answer") end
+    if unsure then failure = "Could not confirm the change of the bookmark" + glyphs().sep + (failure or "No answer") end
     return nil, failure or "Could not change the bookmark"
   end
   return places

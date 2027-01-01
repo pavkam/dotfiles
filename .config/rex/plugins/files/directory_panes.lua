@@ -1,7 +1,6 @@
 -- Directory panes advertise their current location under their native Rex block
 -- ID. Resolve membership and labels against Rex before offering a destination.
 local M = {}
-local base_label = "📁 Files"
 
 local launch = [[
 set -eu
@@ -67,6 +66,8 @@ end
 function M.new(host, fs, ui, open)
   local root = os.getenv("REX_FILES_PANES")
   local me = uuid(host.block_id)
+  local G = ui.glyphs
+  local base_label = G.folder_closed + "Files"
   local panes = { id = host.block_id, label = base_label, open = open }
   if not root or not me then
     -- A viewer run directly from a shell can still open managed native panes.
@@ -83,7 +84,7 @@ function M.new(host, fs, ui, open)
   local seq = 0
   -- A label that this pane has given itself, also before a reload. Any other one
   -- is the user's.
-  local own_label = { start = base_label .. " · ", finish = " · " .. me:sub(-8) }
+  local own_label = { start = base_label + G.sep + "", finish = " " .. G.sep + me:sub(-8) }
   function own_label.is(label)
     return label == base_label or label:sub(1, #own_label.start) == own_label.start
       and label:sub(-#own_label.finish) == own_label.finish

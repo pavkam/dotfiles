@@ -12,6 +12,19 @@ if not host then
   assert(loadfile((here:gsub("plugins/files/location%.lua$", "lib/ui/host.lua"))))(holder)
   host = holder.host
 end
+-- The toolkit's glyph table, for the few messages that carry a symbol. Standalone loads read it next to host.lua.
+local glyph_table
+local function glyphs()
+  if not glyph_table then
+    local ui = type(toolkit) == "table" and toolkit.glyphs and toolkit
+    if not ui then
+      local here = debug.getinfo(1, "S").source:gsub("^@", "")
+      ui = assert(loadfile((here:gsub("plugins/files/location%.lua$", "lib/ui.lua"))))()
+    end
+    glyph_table = ui.glyphs
+  end
+  return glyph_table
+end
 -- Keep the URI authority in the location. OpenSSH receives the port as an
 -- option and an IPv6 literal without URI brackets in its destination operand.
 local ssh_destination = host.destination
@@ -295,7 +308,7 @@ local function scan(loc, action, query, hidden, exec)
   local started = os.time()
   local data, err = fs.backend_run(loc, argv, { timeout = limit }, exec)
   if not data and os.time() - started >= limit - 1 then
-    err = ("Listing timed out after %d s · ⌃R to retry"):format(limit)
+    err = ("Listing timed out after %d s"):format(limit) + glyphs().sep + (glyphs().key_ctrl + "R to retry")
   end
   return decode_scan(loc, data, err)
 end

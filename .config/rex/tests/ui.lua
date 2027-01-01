@@ -3027,7 +3027,7 @@ do
       eq(ui.width(icon), 1)
       eq(seen[icon], nil)
       seen[icon] = true
-      eq(ui.identity("Dev", kind), icon .. " Dev")
+      eq(ui.identity("Dev", kind), ui.identity_icon(kind) .. "Dev")
     end
     eq(ui.identity_glyph("-zsh"), ui.identity_glyph("bash"))
     ui.set_icons(old)

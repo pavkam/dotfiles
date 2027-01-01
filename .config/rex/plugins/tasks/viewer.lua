@@ -4,7 +4,7 @@ local viewer_panes = ui:viewer_panes(rex)
 -- or the bundle's copy on another Rex host (ui points dot.backend at it). It
 -- forwards to the board's host itself (docs/tasks.md).
 local backend = require("dot.backend")
-local store = dofile(ui.plugin_dir() .. "store.lua")
+local store = assert(loadfile(ui.plugin_dir() .. "store.lua"))(ui)
 local limits = dofile(ui.plugin_dir() .. "limits.lua")(ui)
 store.read_pages = dofile(ui.plugin_dir() .. "pages.lua")
 local app, state
@@ -36,6 +36,7 @@ local colors = {
 }
 -- Tasks draws its own geometric vocabulary, so it always takes the unicode icon set.
 local function glyph(kind) return ui.glyphs[kind]:text("unicode") end
+local G = ui.glyphs
 local icons = { project = glyph("project"), lane = glyph("lane"), task = glyph("task"), comment = glyph("comment") }
 local status_icons = {
   backlog = glyph("backlog"), todo = glyph("ready"), blocked = glyph("blocked"), ["needs decision"] = glyph("help"),
@@ -105,7 +106,7 @@ local generic_roles = { [""] = true, shell = true, agent = true, terminal = true
 local function pane_actor(agent, name, block)
   local role = (agent or ""):gsub(" %(board%)$", "")
   if not generic_roles[role] then
-    if named_pane(name) and name ~= role and ui.width(name) <= 20 then return name .. " · " .. role end
+    if named_pane(name) and name ~= role and ui.width(name) <= 20 then return name + G.sep + role end
     return role
   end
   local label = block_label(block)
@@ -145,7 +146,7 @@ end
 local function author_name(item) return actor_name(item) .. machine_suffix(item.block_id) end
 -- A block ID identifies a contact whose pane has no name of its own.
 local function contact_block(item)
-  return not named_pane(item.pane_name) and { "  ·  " .. item.block_id, "muted" } or nil
+  return not named_pane(item.pane_name) and { "  " .. G.sep .. "  " .. item.block_id, "muted" } or nil
 end
 
 local function pane_field(item)
@@ -202,7 +203,7 @@ end
 local feed = ui.activity_feed{
   hidden = true, render = feed_line, heading_height = ui.section_height,
   heading = function(self, w)
-    return { title = "Activity · " .. ui.fit_head(self.title, w - 13), style = "accent" }
+    return { title = "Activity" + G.sep + ui.fit_head(self.title, w - 13), style = "accent" }
   end,
 }
 
@@ -238,7 +239,7 @@ local function board_route(width)
     place = ui.host.remote_place(folder.host)
     opts.name, extra = nil, folder.path and folder.path ~= "" and { text = folder.path, tail = true } or nil
   elseif remote and host then
-    place = ui.host.remote_place(host, "Mesh → ")
+    place = ui.host.remote_place(host, "Mesh " .. G.arrow_right:pad())
   elseif host then
     place = ui.host.here()
   else
@@ -261,8 +262,8 @@ local function board_route(width)
   if notice and feed.hidden and width >= 60 then
     local room = math.floor(width * 0.4)
     local badge = segments(width - room - 2)
-    local message = notice.byline .. " · " .. agent_span(notice.change)[1]
-    if room >= ui.width(message) + 10 and notice.title ~= "" then message = message .. " · " .. notice.title end
+    local message = notice.byline + G.sep + agent_span(notice.change)[1]
+    if room >= ui.width(message) + 10 and notice.title ~= "" then message = message + G.sep + notice.title end
     local list = { { text = ui.fit_head(message, room) } }
     if cells(badge) <= width - room then
       for _, s in ipairs(badge) do list[#list + 1] = s end
@@ -295,8 +296,9 @@ end
 local function read_only_message()
   if not route.read_only then return end
   local since = ui.local_time(route.last_sync, "%H:%M")
-  return "Board on " .. (route.master or "the master host") .. " is unreachable · read-only"
-    .. (since and " since " .. since or "") .. " · ⌃R Retry"
+  local text = ("Board on " .. (route.master or "the master host") .. " is unreachable") + G.sep + "read-only"
+    .. (since and " since " .. since or "")
+  return text + G.sep + G.key_ctrl + "R Retry"
 end
 local function expire_notice(now)
   if notice_until and now >= notice_until then
@@ -332,7 +334,7 @@ end
 local function summary(item)
   if item.kind == "task" then return item.effective_status end
   local count = progress_count(item)
-  return item.effective_status == "open" and count or count .. "  ·  " .. item.effective_status
+  return item.effective_status == "open" and count or count .. "  " .. G.sep .. "  " .. item.effective_status
 end
 
 local function row_parts(item)
@@ -349,11 +351,11 @@ local function row_detail(item, style, width)
   end
   local spans = { { summary(item), style } }
   if item.kind == "task" and item.owner_agent ~= "" then
-    spans[2] = { "  ·  ", style }
+    spans[2] = { "  " .. G.sep .. "  ", style }
     spans[3] = agent_span(item, true, { place = true, style = style,
       width = width and math.max(0, width - ui.measure(spans)) })
   elseif item.assignee then
-    spans[2] = { "  ·  " .. assignee(item), "info" }
+    spans[2] = { "  " .. G.sep .. "  " .. assignee(item), "info" }
   end
   return spans
 end
@@ -377,7 +379,7 @@ local function blocker_label(item)
   local b = item.blocker
   if b then
     local more = b.count > 1 and (" (+" .. (b.count - 1) .. " more)") or ""
-    return "Blocked by " .. b.kind .. " #" .. b.id .. more .. " · " .. first_line(b.title)
+    return ("Blocked by " .. b.kind .. " #" .. b.id .. more) + G.sep + first_line(b.title)
   end
   if item.effective_status == "unmet prerequisites" then return "Waiting on prerequisites" end
 end
@@ -433,8 +435,9 @@ end
 -- What the board does next about a task over its limit, the longest text first.
 local function timeout_texts(item, step)
   local text = step[1] .. step[2]
-  if item.timeout_missed ~= true then return { "Over limit · " .. text, text } end
-  return { "Alert missed · " .. text, "Missed · " .. text, "Missed · " .. step.short .. step[2]:gsub("^ in", "") }
+  if item.timeout_missed ~= true then return { "Over limit" + G.sep + text, text } end
+  return { "Alert missed" + G.sep + text, "Missed" + G.sep + text,
+    "Missed" + G.sep + step.short .. step[2]:gsub("^ in", "") }
 end
 local function timeout_line(item, indent, step, width)
   local texts = timeout_texts(item, step)
@@ -477,7 +480,7 @@ local function task_activity(lines, item, phase, blocked, indent, width)
     if claimed then
       local who = agent_span(item, true)
       if who[1] == "" then who = { item.owner_block, "info" } end
-      local label = phase and " · Owner " or "Claim held by "
+      local label = phase and " " .. G.sep:pad() .. "Owner " or "Claim held by "
       if phase and ui.measure(work) + ui.width(label .. who[1]) > limit then
         finish()
         work, label = { inset }, "Owner "
@@ -493,15 +496,15 @@ local function task_activity(lines, item, phase, blocked, indent, width)
         work[#work + 1] = { (#work > 1 and "  " or "") .. badge, ink }
       end
     elseif not item.assignee and phase ~= "Manually blocked" and not item.lead_only and item.status ~= "needs decision" then
-      work[#work + 1] = { " · Unassigned", "muted" }
+      work[#work + 1] = { " " .. G.sep:pad() .. "Unassigned", "muted" }
     end
     if item.assignee and (not claimed or item.status == "needs decision") then
       local label, name = "Assigned to ", assignee(item)
-      if #work > 1 and ui.measure(work) + ui.width(" · " .. label .. name) > limit then
+      if #work > 1 and ui.measure(work) + ui.width(" " .. G.sep:pad() .. label .. name) > limit then
         finish()
         work = { inset }
       end
-      if #work > 1 then label = " · " .. label end
+      if #work > 1 then label = " " .. G.sep:pad() .. label end
       work[#work + 1] = { label, "muted" }
       work[#work + 1] = { ui.fit_head(name, math.max(0, limit - ui.measure(work))), "info" }
     end
@@ -660,7 +663,7 @@ local function tree_row(item, width, flat)
     end
   else
     if item.total == 0 then
-      first[#first + 1] = { "  · empty", "faint" }
+      first[#first + 1] = { "  " .. G.sep:pad() .. "empty", "faint" }
     else
       -- Choose the meter width once for the pane, regardless of title length.
       local cells = narrow and 6 or width >= 90 and 12 or 8
@@ -767,10 +770,10 @@ local records = ui.records{
       local who = item.coordinator and agent_span(item.coordinator, false) or { glyph("agent") .. " No lead", "info" }
       -- The recipient matters most: the count goes first, then part of the project.
       local room = width - 2 - ui.width(who[1])
-      local place = "  " .. project .. "  ·  " .. (#questions > 1 and #questions .. " questions  ·  " or "")
-      if ui.width(place) - 2 > room then place = "  " .. project .. "  ·  " end
+      local place = "  " .. project .. "  " .. G.sep .. "  " .. (#questions > 1 and #questions .. " questions  " .. G.sep .. "  " or "")
+      if ui.width(place) - 2 > room then place = "  " .. project .. "  " .. G.sep .. "  " end
       if ui.width(place) - 2 > room then
-        place = "  " .. (room >= 10 and ui.fit_head(project, room - 5) .. "  ·  " or "")
+        place = "  " .. (room >= 10 and ui.fit_head(project, room - 5) .. "  " .. G.sep .. "  " or "")
       end
       if item.coordinator then
         who = agent_span(item.coordinator, false, { width = math.max(0, width - ui.width(place)) })
@@ -839,7 +842,7 @@ end
 local function event_change(event)
   local change = event.changes.effective_status or event.changes.status
   local action = event_action(event)
-  return change and change.after and (action .. " → " .. change.after) or action
+  return change and change.after and (action + G.arrow_right + change.after) or action
 end
 local history_kinds = icons
 -- One-cell glyphs only: a double-width icon would shift every column after it.
@@ -905,7 +908,7 @@ local ready = ui.table{
   empty = { title = "No tasks ready to claim", actions = { { "Tab", "Progress shows what is blocked" } } },
   columns = {
     { title = "Ready to claim", value = function(t)
-      return t.assignee and (t.title .. " · " .. assignee(t)) or t.title
+      return t.assignee and (t.title + G.sep + assignee(t)) or t.title
     end, min = 12, weight = 4 },
     { title = "Lane", value = lane_name, min = 8, fit = 28, style = "accent" },
     { title = "Pri", value = function(t) return t.priority and t.priority ~= 0 and "P" .. t.priority or "" end,
@@ -994,7 +997,7 @@ local function set_board(repository, alias)
   remote, pane_remote = board ~= "local", false
   local name = alias or repository:match("([^/]+)/*$") or repository
   if rex.session and rex.session.set_block_label then
-    viewer_panes.rename(ui.pane_title(rex.args.collection == "decisions" and "Decisions" or "📋 Tasks", name))
+    viewer_panes.rename(ui.pane_title(rex.args.collection == "decisions" and "Decisions" or G.clipboard + "Tasks", name))
   end
 end
 
@@ -1090,7 +1093,7 @@ if rex.args.decision_id then
       -- A write receipt, on the other hand, only needs the matching ID.
       if op == "get" and data.destination and (data.kind ~= "task" or type(data.title) ~= "string"
         or type(data.effective_status) ~= "string" or not data.project or not data.lane) then
-        return nil, "Incomplete task details. Press ⌃R to retry."
+        return nil, "Incomplete task details. Press " .. (G.key_ctrl + "R to retry.")
       end
       return data
     end
@@ -1117,7 +1120,7 @@ if rex.args.decision_id then
     local status = { { icon(item) .. " " .. title_case(item.effective_status), tone(item) } }
     if item.priority and item.priority ~= 0 then status[#status + 1] = { "  " .. glyph("ahead") .. " Priority " .. item.priority, "muted" } end
     header.left = { { "#" .. item.id .. "  ", tone(item) }, { item.title, "title" },
-      { "  ·  " .. icons.project .. " " .. project, "muted" }, { "  " .. glyph("prompt") .. "  " .. icons.lane .. " " .. lane, "info" } }
+      { "  " .. G.sep .. "  " .. icons.project .. " " .. project, "muted" }, { "  " .. glyph("prompt") .. "  " .. icons.lane .. " " .. lane, "info" } }
     header.right = width >= ui.measure(status) + 18 and status or { { icon(item), tone(item) } }
     destination.left = not item.coordinator
       and { { glyph("agent") .. " No lead", "muted" }, { "  " .. glyph("returns") .. " Return to queue", "info" } }
@@ -1139,7 +1142,7 @@ if rex.args.comment_target then
   local editor = ui.editor{ value = "", word_wrap = true }
   local heading = ui.status{
     left = { { target.icon .. "  ", target.color }, { title_case(target.kind) .. " #" .. target.id, "info" },
-      { " · Comment on ", "muted" }, { target.title, "title" } },
+      { " " .. G.sep:pad() .. "Comment on ", "muted" }, { target.title, "title" } },
   }
   local post, submit
   -- The board knows a repeat by this ID, so trying again never posts twice.
@@ -1166,12 +1169,12 @@ if rex.args.comment_target then
       local text = input.text
       -- A narrow pane gets short words whole. Its key bar still explains F2.
       local function fit(wide, short) return ui.width(wide) + 6 <= (form.width or 80) and wide or short end
-      local lost = fit("Post not confirmed · F2 Try again", "Not confirmed · F2")
+      local lost = fit("Post not confirmed" + G.sep + "F2 Try again", "Not confirmed" + G.sep + "F2")
       -- The board can't tell whether this is a repeat. Look for the first one.
       local function look()
         local reply, problem = decode(exec(command{ op = "list", kind = "comment", parent = target.id, limit = 100 }))
         if type(reply) ~= "table" or type(reply.items) ~= "table" then
-          return nil, "Can't check the comments · " .. ui.readable_error(problem or "Invalid task response")
+          return nil, "Can't check the comments" + G.sep + ui.readable_error(problem or "Invalid task response")
         end
         local same, earlier
         for _, row in ipairs(reply.items) do
@@ -1214,13 +1217,13 @@ if rex.args.comment_target then
         -- An earlier try had arrived, but it is not what the editor holds now.
         new_request()
         if reply.deleted == 1 then
-          return nil, fit("Posted before, then deleted · F2 Post again", "Deleted · F2")
+          return nil, fit("Posted before, then deleted" + G.sep + "F2 Post again", "Deleted" + G.sep + "F2")
         end
-        return nil, fit("Posted before as #" .. reply.id .. " · F2 Post this too", "Old text is #" .. reply.id)
+        return nil, fit(("Posted before as #" .. reply.id) + G.sep + "F2 Post this too", "Old text is #" .. reply.id)
       end
       -- A refusal is about this try. An earlier one may be on the board all the same.
       if problem and not missing then
-        return nil, (unsure and "Post not confirmed · " or "Not posted · ") .. ui.readable_error(problem)
+        return nil, (unsure and "Post not confirmed" or "Not posted") + G.sep + ui.readable_error(problem)
       end
       unsure, tried[text] = true, true
       return nil, lost
@@ -1407,10 +1410,10 @@ local function event_document(event, pane)
   local subject = title_case(event_item(event))
   local parent = parent_label(event)
   if comment then subject = subject .. " " .. event.action .. (parent and " on " .. parent or "")
-  else subject = subject .. "  ·  " .. (actions[event.action] or title_case(event_action(event))) end
+  else subject = subject .. "  " .. G.sep .. "  " .. (actions[event.action] or title_case(event_action(event))) end
   local stamp = event_time(event.at, { precise = true })
-  local byline = { agent_span(event, false, { place = true }), { "  ·  " .. stamp, "muted" } }
-  if parent and not comment then byline[#byline + 1] = { "  ·  " .. parent, "muted" } end
+  local byline = { agent_span(event, false, { place = true }), { "  " .. G.sep .. "  " .. stamp, "muted" } }
+  if parent and not comment then byline[#byline + 1] = { "  " .. G.sep .. "  " .. parent, "muted" } end
   local sections = {}
   local body = changes.description
   if body then
@@ -1447,7 +1450,7 @@ local function event_document(event, pane)
     local after = change.after ~= nil and change.after ~= ""
     local from, to = party(key, "before", "text"), party(key, "after", "accent")
     if before and after and change.before ~= change.after then
-      if from then field.value = { from, { " → ", "muted" }, to } else field.transition = change end
+      if from then field.value = { from, { " " .. G.arrow_right:pad(), "muted" }, to } else field.transition = change end
     elseif after then field.value = to and { to } or change.after
     elseif before then field.value = from and { from, " (removed)" } or tostring(change.before) .. " (removed)"
     else field.value, field.style = "Cleared", "muted" end
@@ -1504,7 +1507,7 @@ local function open_entry(_, item)
     if not location then
       document = { byline = artifact and "Artifact no longer attached" or "File scope no longer declared" }
     elseif artifact then
-      document = { title = entry.title, byline = { { entry.kind, "accent" }, { "  ·  ", "info" },
+      document = { title = entry.title, byline = { { entry.kind, "accent" }, { "  " .. G.sep .. "  ", "info" },
         agent_span(entry, false, { place = true }) },
         fields = { { icon = glyph("link"), label = "Location", value = entry.location }, pane_field(entry) },
         sections = { { title = "Description", paragraphs = entry.description ~= "" and { entry.description } or nil } } }
@@ -1553,7 +1556,7 @@ local function limit_section(item)
       local source = item[field.key] and "set here" or item.kind == "lane" and "inherited" or "default"
       entries[#entries + 1] = { id = "limit:" .. field.key, icon = glyph("time"), icon_style = "accent",
         label = ui.compact() and field.short or field.label,
-        value = { { limits.label(minutes), "text" }, { "  ·  " .. source, item[field.key] and "accent" or "muted" } },
+        value = { { limits.label(minutes), "text" }, { "  " .. G.sep .. "  " .. source, item[field.key] and "accent" or "muted" } },
         action = "Edit limits", on_open = function() edit_limits(item, field.key) end }
     end
   end
@@ -1566,11 +1569,11 @@ local function metadata(item, now)
   local rows = {}
   if group then
     local bar = progress_spans(item, 12)
-    if item.effective_status ~= "open" then bar[#bar + 1] = { "  ·  " .. item.effective_status, tone(item) } end
+    if item.effective_status ~= "open" then bar[#bar + 1] = { "  " .. G.sep .. "  " .. item.effective_status, tone(item) } end
     rows[#rows + 1] = bar
   else
     local status = styled(icon(item) .. " " .. title_case(item.effective_status), tone(item))
-    if item.priority ~= nil then status[#status + 1] = { "  ·  Priority " .. item.priority, "muted" } end
+    if item.priority ~= nil then status[#status + 1] = { "  " .. G.sep .. "  Priority " .. item.priority, "muted" } end
     rows[#rows + 1] = status
     local clock, step = status_clock(item, now)
     if clock then rows[#rows + 1] = { clock[1] } end
@@ -1579,7 +1582,7 @@ local function metadata(item, now)
     if item.lead_only then rows[#rows + 1] = styled("Queued for lead", "info") end
     if item.assignee then rows[#rows + 1] = styled("Assigned to " .. assignee(item), "info") end
     if item.user_hold then rows[#rows + 1] = styled("Blocked by user", "warning") end
-    if item.effective_status ~= item.status then rows[#rows + 1] = "Workflow · " .. item.status end
+    if item.effective_status ~= item.status then rows[#rows + 1] = "Workflow" + G.sep + item.status end
   end
   local function byline(label, record, held)
     local _, name, block = contact_fields(record, held)
@@ -1624,7 +1627,7 @@ local function recent_activity(item, now)
     elseif event.category == "claim" then symbol = status_icons["in progress"] end
     -- Keep the separator and age together when the byline wraps.
     local line = { agent_span(event, false, { place = true }), { "  " .. action, style },
-      { "  ·  " .. event_time(event.at, { now = now }), "muted", keep_together = true } }
+      { "  " .. G.sep .. "  " .. event_time(event.at, { now = now }), "muted", keep_together = true } }
     if event.subject_id ~= item.id then
       line[#line + 1] = { "\n#" .. event.subject_id .. " " .. event.subject_title, "title" }
     end
@@ -1646,9 +1649,10 @@ local function open_pane(label, options)
   options.source_block = rex.args.source_block or rex.block_id
   options.source_label = rex.args.source_label
   options.source_pane_name, options.source_program = rex.args.source_pane_name, rex.args.source_program
-  local glyph = options.comment_target and "💬" or options.event_id and "🕓"
-    or options.collection and "📊" or ({ project = "📋", lane = "📂", task = "📌", comment = "💬" })[options.record_kind]
-  local title = ui.pane_title((glyph or "📄") .. " " .. label)
+  local mark = options.comment_target and G.speech or options.event_id and G.clock_four
+    or options.collection and G.chart_bar
+    or ({ project = G.clipboard, lane = G.folder_opened, task = G.pushpin, comment = G.speech })[options.record_kind]
+  local title = ui.pane_title((mark or G.page) + label)
   local floating = options.decision_id and { bounds = { 0.1, 0.15, 0.8, 0.7 } }
     or options.comment_target and { bounds = { 0.2, 0.25, 0.6, 0.5 } }
   local result, err = viewer_panes.open(title, options, floating)
@@ -1664,8 +1668,8 @@ local function relation_label(row)
     if row.unmet then return "Blocking", "warning", glyph("move") end
     return "Required by", "accent", glyph("move")
   end
-  if row.unmet then return "Blocked by", "danger", "←" end
-  return "Requires", "accent", "←"
+  if row.unmet then return "Blocked by", "danger", glyph("arrow_left") end
+  return "Requires", "accent", glyph("arrow_left")
 end
 
 -- Older hosts only previewed a few prerequisites and file conflicts.
@@ -1693,7 +1697,7 @@ local function relations(item, compact)
     if row.relation == "conflict" then
       value[#value + 1] = "\n"
       value[#value + 1] = agent_span(row, true, { place = true, style = "muted" })
-      value[#value + 1] = { "  ·  " .. row.repo .. ":" .. row.path, "muted" }
+      value[#value + 1] = { "  " .. G.sep .. "  " .. row.repo .. ":" .. row.path, "muted" }
     end
     entries[#entries + 1] = {
       id = table.concat({ row.relation, row.id, row.repo or "", row.path or "" }, "\0"),
@@ -1722,9 +1726,9 @@ local function describe(item, keep_position, compact)
     local byline = { { latest and latest.action == "created" and "Posted by " or "Last updated by ", "muted" },
       agent_span(item, false, { place = true }) }
     if latest and latest.at then
-      byline[#byline + 1] = { "  ·  " .. event_time(latest.at, { now = details.as_of }), "muted" }
+      byline[#byline + 1] = { "  " .. G.sep .. "  " .. event_time(latest.at, { now = details.as_of }), "muted" }
     end
-    if parent then byline[#byline + 1] = { "  ·  " .. parent, "muted" } end
+    if parent then byline[#byline + 1] = { "  " .. G.sep .. "  " .. parent, "muted" } end
     if not keep_position or not details.pane then details.pane = pane_field(item) end
     details:set_content(ui.detail_document{ byline = byline, sections = {
       { title = "Message", paragraphs = { { body } } }, { fields = { details.pane } },
@@ -1798,7 +1802,7 @@ end
 local activity_pane = ui.pane_toggle(rex, function()
   local project = feed:current()
   if project then
-    return open_pane("Activity · " .. ui.fit_head(project.title, 48),
+    return open_pane("Activity" + G.sep + ui.fit_head(project.title, 48),
       { record_id = project.id, record_kind = "project", collection = "timeline" })
   end
 end)
@@ -1828,11 +1832,11 @@ function records:on_open(item)
     return
   end
   local label = title_case(item.kind) .. " #" .. item.id
-  if item.title and item.title ~= "" then label = label .. " · " .. ui.fit_head(item.title, 48) end
+  if item.title and item.title ~= "" then label = label + G.sep + ui.fit_head(item.title, 48) end
   open_pane(label, { record_id = item.id, record_kind = item.kind, record_title = item.title, hide_finished = not finished.checked })
 end
 function history:on_open(item)
-  open_pane("History #" .. item.id .. " · " .. event_item(item), { event_id = item.id })
+  open_pane(("History #" .. item.id) + G.sep + event_item(item), { event_id = item.id })
 end
 activity.on_open = history.on_open
 ready.on_open, project_rows.on_open = records.on_open, records.on_open
@@ -1850,7 +1854,7 @@ end
 
 local function board_search()
   return {
-    title = (state.project_title or "Board") .. " · " .. (collection_title or ui.caption(tabs:current().label)), label = source_label,
+    title = (state.project_title or "Board") + G.sep + (collection_title or ui.caption(tabs:current().label)), label = source_label,
     open = function(item) list:on_open(item) end,
     scope = function()
       return { tostring(board), tostring(board_folder), tostring(state.tab), tostring(scope_id()),
@@ -1884,7 +1888,7 @@ local function unavailable_board() return store.board_status() == "unavailable" 
 function store.board_problem()
   local read = app:observed(rex.args.ssh and "target" or "page")
   if read and read.error and not read.fetching then
-    return read.error .. (state.revision ~= nil and " · ⌃R to retry" or "")
+    return state.revision ~= nil and read.error + G.sep + G.key_ctrl + "R to retry" or read.error
   end
   local news = app:observed("news")
   return news and news.error or nil
@@ -1996,7 +2000,7 @@ local function show_page(plan, data)
         -- The reason comes first: a narrow pane cuts the end of a notice.
         local path = home_path(found.repository)
         local place = found.board or path:match("[^/]+$") or path
-        if found.reason == "gone" then app:notify("This pane's folder is gone · Showing " .. place, "warning")
+        if found.reason == "gone" then app:notify("This pane's folder is gone" + G.sep + ("Showing " .. place), "warning")
         elseif found.reason == "mesh" then app:notify("The projects of this repository are on " .. place, "info")
         elseif found.reason == "picked" then app:notify("Picked for this pane: " .. place, "info")
         else app:notify("This pane's agent works in " .. place, "info") end
@@ -2275,7 +2279,7 @@ end
 
 local function comment(target)
   if target.kind == "comment" then return end
-  open_pane("Comment · " .. title_case(target.kind) .. " #" .. target.id, {
+  open_pane("Comment" + G.sep + (title_case(target.kind) .. " #" .. target.id), {
     comment_target = { id = target.id, kind = target.kind, title = ui.fit_head(target.title, 100),
       icon = icon(target), color = color(target), revision = state.revision },
   })
@@ -2299,7 +2303,7 @@ local shortcuts = {
   { "F3", "Open another board from the ones this machine knows, or from any folder.", short = "Open a board" },
   { "Esc", "Close pane" },
   { section = "Progress" },
-  { "← →", "Fold or expand a branch, or move to its parent or first child.", short = "Fold / expand" },
+  { G.arrow_left + G.arrow_right, "Fold or expand a branch, or move to its parent or first child.", short = "Fold / expand" },
   { "F7", "Include finished work in Progress and Tasks.", short = "Show finished" },
   { section = "Records" },
   { "Ctrl+X", "Cancel the selected task, or every unfinished task in a lane.", short = "Cancel" },
@@ -2314,7 +2318,8 @@ local board_loading = ui.column{ tabs, loader }
 local no_project = ui.column{ tabs, ui.list{ center_empty = true, empty = "Select a project in Progress" } }
 local record_loading = ui.column{ heading, record_nav, loader }
 local unavailable = ui.list{ focusable = false, center_empty = true,
-  empty = { text = glyph("alert") .. "  Board unavailable  ·  ⌃R to retry", short = glyph("alert") .. "  ⌃R to retry" } }
+  empty = { text = glyph("alert") .. "  Board unavailable  " .. G.sep .. "  " .. (G.key_ctrl + "R to retry"),
+    short = glyph("alert") .. "  " .. (G.key_ctrl + "R to retry") } }
 -- A project header on a child list is context, never the selection.
 local function deletable_project()
   if collection_title or waiting_for_page() or unavailable_board() or app.source then return end
@@ -2527,7 +2532,7 @@ function app:end_handoff(problem)
   if self.notice == self.handoff.notice then self:notify(nil) end
   self.handoff = nil
   self:unobserve("handoff")
-  self.edit_notice = problem and problem .. " · Current board kept open" or nil
+  self.edit_notice = problem and problem + G.sep + "Current board kept open" or nil
   self.needs_frame = true
 end
 -- Runs while this page is on top, so a comment being written is never closed.
@@ -2592,7 +2597,7 @@ function app:before_frame()
     heading.right = { { (compact and "" or (state.kind or "") .. " ") .. "#" .. state.id, "muted" } }
   end
   if collection_title then
-    heading.left = { { collection_title, "title" }, { item and " · " .. item.title or "", "muted" } }
+    heading.left = { { collection_title, "title" }, { item and " " .. G.sep:pad() .. item.title or "", "muted" } }
   elseif item and item.kind == "comment" then
     heading.left, heading.right = { { (parent_label(item) or "") .. " " .. glyph("prompt") .. " ", "info" }, { "Comment #" .. item.id, "title" } }, nil
   end
@@ -2634,13 +2639,13 @@ function app:before_frame()
     local selected = details:current_item()
     self.hints[#self.hints + 1] = ui.move_hint
     if selected then
-      self.hints[#self.hints + 1] = { "↵", selected.entry.action, "success", action = "open" }
+      self.hints[#self.hints + 1] = { tostring(G.key_enter), selected.entry.action, "success", action = "open" }
     end
   elseif not reading and list:current() then
     self.hints[#self.hints + 1] = ui.move_hint
     local label = (list == history or list == activity) and "View event" or list == ready and "View task" or "Open"
     if state.tab ~= "decisions" and (list ~= records or list:current().kind ~= "project") then
-      self.hints[#self.hints + 1] = { "↵", label, "success" }
+      self.hints[#self.hints + 1] = { tostring(G.key_enter), label, "success" }
     end
     if history_target() then
       self.hints[#self.hints + 1] = { "Ctrl+Enter", "Open record", action = "root", priority = 3 }
@@ -2660,7 +2665,7 @@ function app:before_frame()
     self.hints[#self.hints + 1] = { "Ctrl+X", "Cancel " .. status_item.kind, "danger", short = "Cancel", action = "cancel" }
   end
   if tree_active() then
-    self.hints[#self.hints + 1] = { "← →", "Fold", "accent", reminder = true }
+    self.hints[#self.hints + 1] = { G.arrow_left + G.arrow_right, "Fold", "accent", reminder = true }
     local count = state.decision_count or 0
     self.hints[#self.hints + 1] = { "F9", decision_pane.id and "Close decisions" or "Open pending decisions",
       short = count > 0 and ("Decisions " .. count) or "Decisions", checked = decision_pane.id ~= nil,
@@ -2685,8 +2690,8 @@ function app:before_frame()
     records.empty = {
       title = where and "No Rex Tasks board in " .. where or "No projects on this board yet",
       short = where and "No board on " .. place.host or "No projects yet",
-      actions = place and { { "⌃R", "Refresh" }, { "F5", "Open local board" }, { nil, "Agents start one with op=create kind=project" } }
-        or { { "F3", "Other boards" }, { "⌃R", "Refresh" }, { nil, "Agents start one with op=create kind=project" } },
+      actions = place and { { G.key_ctrl + "R", "Refresh" }, { "F5", "Open local board" }, { nil, "Agents start one with op=create kind=project" } }
+        or { { "F3", "Other boards" }, { G.key_ctrl + "R", "Refresh" }, { nil, "Agents start one with op=create kind=project" } },
     }
   else
     if list == project_rows then project_rows.empty = "No " .. empty else records.empty = "No " .. empty end
@@ -2856,7 +2861,7 @@ function app:on_key(key)
       write{ op = "block" }
     else
       self:confirm({ "Mark " .. item.kind .. " #" .. item.id .. " “" .. item.title .. "” as cancelled?",
-        "Board · " .. (board or "local"),
+        "Board" + G.sep + (board or "local"),
         item.kind == "lane" and "Every unfinished task in this lane is cancelled." or "The task is marked cancelled." },
         function() write{ op = "cancel" } end, { danger = true, verb = "Mark cancelled" })
     end
@@ -2867,7 +2872,7 @@ function app:on_key(key)
     if project and app.board_write.pending then self.edit_notice = "Wait for the last change to be saved"
     elseif project then
       self:confirm({ "Permanently delete project #" .. project.id .. " “" .. project.title .. "”?",
-        "Board · " .. (board or "local"),
+        "Board" + G.sep + (board or "local"),
         "This removes all its lanes, tasks, comments, history and reminders." }, function()
         app.board_write:run{ op = "delete", id = project.id, version = project.version }
       end, { danger = true, verb = "Delete" })
@@ -2940,7 +2945,7 @@ if not state.id and not collection_title and board == "local" and ui.host and ui
     moved = where.id ~= here and where or nil
     if moved then
       self.edit_notice = (moved.kind == "local" and "The pane is back on this machine"
-        or "The pane is now on " .. (ui.host.label(moved) or moved.label)) .. " · F5 Open its board"
+        or "The pane is now on " .. (ui.host.label(moved) or moved.label)) + G.sep + "F5 Open its board"
     elseif before then
       self.edit_notice = nil
     end

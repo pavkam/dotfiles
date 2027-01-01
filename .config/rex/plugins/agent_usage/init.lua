@@ -1,10 +1,11 @@
 local M = {}
 
 function M.setup(opts)
+  local G = opts.ui.glyphs
   local status = { id = "agent-usage", app = "rex-agent-usage" }
   local pane = opts.sidebar.new{
     ui = opts.ui, viewer = opts.viewer, status = status,
-    label = "📊 Agent Usage", full_height = true, ratio = 0.65,
+    label = G.chart_bar + "Agent Usage", full_height = true, ratio = 0.65,
   }
 
   rex.action{

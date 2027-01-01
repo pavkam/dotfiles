@@ -262,8 +262,8 @@ local shortcuts = {
   title = "Processes",
   { section = "Process tree" },
   { G.arrow_up .. " " .. G.arrow_down, "Select a process" },
-  { "←", "Collapse a branch or go to its parent", short = "Fold / parent" },
-  { "→", "Expand a branch or go to its first child", short = "Expand / child" },
+  { tostring(G.arrow_left), "Collapse a branch or go to its parent", short = "Fold / parent" },
+  { tostring(G.arrow_right), "Expand a branch or go to its first child", short = "Expand / child" },
   { "Enter", "Open live details below the tree", short = "Open details" },
   { "PgUp PgDn", "Move one page" },
   { "Home End", "Jump to the first or last process", short = "First / last" },
@@ -284,7 +284,7 @@ local shortcuts = {
   { "Sampled", "Time of the latest successful refresh", short = "Last refresh" },
   { section = "Pane" },
   { "Tab Shift+Tab", "Switch tabs" },
-  { "Ctrl+Space → A", "Toggle Activity" },
+  { "Ctrl+Space" + G.arrow_right + "A", "Toggle Activity" },
   { "Esc", "Close Activity" },
   (table.unpack or unpack)(signal_help),
 }
@@ -304,9 +304,9 @@ local generic = { G.gear, "accent" }
 local function program_for(entry)
   local name = entry.name:lower():gsub("^%-", ""):gsub("[%d.]+$", "")
   local kind = ui.program_kind(name)
-  if kind then return { ui.identity_glyph(kind, icons), kind == "shell" and "accent" or "special", true } end
+  if kind then return { ui.identity_icon(kind, icons), kind == "shell" and "accent" or "special", true } end
   local found = programs[name] or generic
-  return { tostring(found[1]), found[2] }
+  return { found[1], found[2] }
 end
 local states = {
   R = { "Running", "success" }, S = { "Sleeping", "accent" }, I = { "Idle", "muted" },
@@ -370,7 +370,7 @@ local function record(entry, w, selected, height, searching)
   local folded = not filtered and collapsed[entry.identity]
   local mark = #entry.children > 0 and (folded and G.collapsed or G.expanded):pad() or "  "
   local program = program_for(entry)
-  local icon = program[3] and program[1] .. " " or left >= 9 and glyph(program[1]) or ""
+  local icon = program[3] and program[1] or left >= 9 and glyph(program[1]) or ""
   local prefix = not filtered and left >= 6 and mark or ""
   entry.toggle = not filtered and #entry.children > 0 and prefix ~= "" and ui.width(guide) + 3 or nil
   local title = { { guide, "muted" }, { prefix, "accent" }, { icon, program[2] } }
@@ -647,12 +647,12 @@ end
 local function process_hints(entry, root, details)
   local hints = details and {} or { ui.views_hint, ui.move_hint }
   if not details and entry then
-    hints[#hints + 1] = { "↵", "Inspect", action = "open" }
+    hints[#hints + 1] = { tostring(G.key_enter), "Inspect", action = "open" }
     if #entry.children > 0 or entry ~= root then hints[#hints + 1] = ui.tree_hint end
   end
   if can_signal(entry, root) then
-    hints[#hints + 1] = { "⌃X", "TERM", "warning", menu_only = true }
-    hints[#hints + 1] = { "⌃K", "KILL", "danger", menu_only = true }
+    hints[#hints + 1] = { G.key_ctrl + "X", "TERM", "warning", menu_only = true }
+    hints[#hints + 1] = { G.key_ctrl + "K", "KILL", "danger", menu_only = true }
   end
   hints[#hints + 1] = ui.refresh_hint
   hints[#hints + 1] = ui.close_hint
@@ -724,7 +724,7 @@ local function signal_key(self, key, entry, root)
       local now = rex.args.detail_pid and entry or tree:current()
       return now ~= nil and now.identity == target.identity
     end
-    self:confirm({ ("⌃Y Send %s to %d?"):format(key, entry.pid), host .. " · " .. ui.process_name(ui.display(entry.name), icons) },
+    self:confirm({ G.key_ctrl + ("Y Send %s to %d?"):format(key, entry.pid), host + G.sep + ui.process_name(ui.display(entry.name), icons) },
       function()
         send_signal(self, target)
       end, { verb = "Send", danger = true, keys = confirm_keys, cancel_on_input = true,
@@ -838,7 +838,7 @@ local function scope_badge(available)
   if not rest then return host end
   local spans = {}
   for _, span in ipairs(host) do spans[#spans + 1] = span end
-  spans[#spans + 1] = { " · ", "muted" }
+  spans[#spans + 1] = { " " .. G.sep:pad(), "muted" }
   for _, span in ipairs(rest) do spans[#spans + 1] = span end
   return spans
 end
@@ -846,14 +846,14 @@ function scope_spans(available)
   local n = snapshot and snapshot.count or 0
   local name = scope == "all" and "All processes" or "This pane"
   local choices = scope == "all" and {
-    { { name, "accent" }, { " · " .. (os.getenv("USER") or "you") .. " · " .. count_text(n, "process"), "text" } },
-    { { name, "accent" }, { " · " .. n, "text" } },
-    { { "All", "accent" }, { " · " .. n, "text" } },
+    { { name, "accent" }, { " " .. (G.sep + (os.getenv("USER") or "you") + G.sep + count_text(n, "process")), "text" } },
+    { { name, "accent" }, { " " .. (G.sep + n), "text" } },
+    { { "All", "accent" }, { " " .. (G.sep + n), "text" } },
   } or {
-    { { name, "accent" }, { " · " .. (snapshot and snapshot.root and ui.process_name(snapshot.root.name, icons) .. " · " or "")
-      .. count_text(n, "process"), "text" } },
-    { { name, "accent" }, { " · " .. count_text(n, "process"), "text" } },
-    { { "Pane", "accent" }, { " · " .. n, "text" } },
+    { { name, "accent" }, { " " .. (G.sep + (snapshot and snapshot.root and (ui.process_name(snapshot.root.name, icons) + G.sep + "") or "")
+      .. count_text(n, "process")), "text" } },
+    { { name, "accent" }, { " " .. (G.sep + count_text(n, "process")), "text" } },
+    { { "Pane", "accent" }, { " " .. (G.sep + n), "text" } },
   }
   if not snapshot then return nil end
   for _, spans in ipairs(choices) do
@@ -1016,7 +1016,7 @@ local function detail_rows(entry, snap, opts)
     for _, line in ipairs(ui.sparkbars(entry.history, opts.history, opts.chart_rows or 4, 100, { style = "focus" })) do
       rows[#rows + 1] = line
     end
-    rows[#rows + 1] = { { ("last %d samples · full height is 100%% of one core"):format(#entry.history), "muted" } }
+    rows[#rows + 1] = { { ("last %d samples"):format(#entry.history) + G.sep + "full height is 100% of one core", "muted" } }
     sections[#sections + 1] = { title = heading(G.cpu, "CPU history"), paragraphs = rows }
   end
   return ui.detail_document{ columns = opts.columns, sections = sections }
@@ -1084,7 +1084,7 @@ local function process_details()
       local entry = displayed or latest
       local program = entry.pid and program_for(entry) or generic
       local name = entry.name or "Process"
-      local label = program[3] and { text = ui.process_name(name, icons) } or { text = name, icon = program[1] }
+      local label = program[3] and { text = ui.process_name(name, icons) } or { text = name, icon = tostring(program[1]) }
       header.segments = { label, { text = "PID " .. pid } }
       header.right = {}
       if entry.pid and w >= 36 then
@@ -1169,7 +1169,7 @@ function app:on_layout(w, h)
   if not inline and self.focus == info then self.focus = tree end
   if inline then
     local width = master and w - master - 2 or w
-    info_title.detail = width >= 50 and "↵ live pane" or ""
+    info_title.detail = width >= 50 and (G.key_enter + "live pane") or ""
     local key = table.concat({ entry.identity, entry.sampled or snapshot.sampled, entry.owner or "",
       entry.cwd or "", entry.args or "", width, room }, "\0")
     if key ~= shown_info and not info:selection() and not self.grab then

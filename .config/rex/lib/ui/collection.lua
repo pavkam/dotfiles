@@ -1,4 +1,5 @@
 local ui = ...
+local G = ui.glyphs
 local function clamp(i, n) return math.max(1, math.min(i, n)) end
 
 function ui.navigate(index, count, key, page)
@@ -27,10 +28,10 @@ function ui.list_row(columns, item, selected, focus, marked, compact_marks, guid
   local label = ui.item_label(item)
   local meta = type(item) == "table" and item or {}
   local parts = ui.badge_cells(columns, meta.badge) > 0 and { meta.badge, " " } or {}
-  parts[#parts + 1] = { selected and "❯ " or "  ", focus == false and "muted" or "focus" }
+  parts[#parts + 1] = { selected and G.prompt_chevron + "" or "  ", focus == false and "muted" or "focus" }
   if marked ~= nil then
-    if compact_marks then parts[#parts + 1] = { marked and "✓ " or "  ", "warning" }
-    else parts[#parts + 1] = { marked and "[✓] " or "[ ] ", marked and "success" or "muted" } end
+    if compact_marks then parts[#parts + 1] = { marked and G.check + "" or "  ", "warning" }
+    else parts[#parts + 1] = { marked and "[" .. G.check .. "] " or "[ ] ", marked and "success" or "muted" } end
   end
   if guide then parts[#parts + 1] = { guide, "muted" } end
   if meta.icon then parts[#parts + 1] = { meta.icon .. " ", meta.icon_style or "accent" } end
@@ -111,7 +112,7 @@ end
 
 local function table_row(self, w, item, selected, focus)
   if item and item == self.more_item then
-    return ui.list_row(w, { label = "↓  Load more", style = "accent" }, selected, focus)
+    return ui.list_row(w, { label = G.arrow_down .. "  Load more", style = "accent" }, selected, focus)
   end
   local header = item == nil
   local bold = not header and ui.resolve(self.row_bold, item, selected)
@@ -119,7 +120,7 @@ local function table_row(self, w, item, selected, focus)
   local gap = self.column_gap or 1
   local used = math.min(2, w)
   local cells = ui.cells{ background = background, bold = bold,
-    { text = selected and "❯ " or "  ", style = focus and "focus" or "muted", width = used } }
+    { text = selected and G.prompt_chevron + "" or "  ", style = focus and "focus" or "muted", width = used } }
   local row = cells
   for i, size in ipairs(self.widths) do
     local col = self.columns[i]
@@ -131,7 +132,7 @@ local function table_row(self, w, item, selected, focus)
     if header then
       value, style = col.title or col.key or "", "table_heading"
       if self.sorted == i then
-        value = (self.desc and "↓" or "↑") .. value
+        value = (self.desc and G.arrow_down or G.arrow_up) .. value
         style = "active"
       end
       self.hits[i] = { used + 1, used + size }
@@ -564,7 +565,7 @@ function ui.empty_actions(actions, w)
     local key, label = action[1] and ui.key_label(action[1]), action[2]
     local size = (key and ui.width(key) + 1 or 0) + ui.width(label) + (used > 0 and 3 or 0)
     if used + size > w then break end
-    if used > 0 then spans[#spans + 1] = { " · ", "muted" } end
+    if used > 0 then spans[#spans + 1] = { " " .. G.sep:pad(), "muted" } end
     if key then spans[#spans + 1] = { key .. " ", ui.theme.key and "key" or "accent" } end
     spans[#spans + 1] = { label, "muted" }
     used = used + size
@@ -626,7 +627,7 @@ function list_line(self, i, w, focus)
     row.mark_x = mark_x
     return ui.content(node or {}, { height = 1 })
   end
-  local label = row.item == self.more_item and { label = "↓  Load more", style = "accent" }
+  local label = row.item == self.more_item and { label = G.arrow_down .. "  Load more", style = "accent" }
     or self.format and self.format(row.item, i) or row.item
   local marked
   if self.multiple then
@@ -923,7 +924,7 @@ local function group_empty(self, group, w)
   local row = { "  ", { state.title, "muted" } }
   local spans = ui.empty_actions(state.actions, w - 5 - ui.width(state.title))
   if #spans > 0 then
-    row[#row + 1] = { " · ", "muted" }
+    row[#row + 1] = { " " .. G.sep:pad(), "muted" }
     for _, span in ipairs(spans) do row[#row + 1] = span end
   end
   return ui.label{ spans = row }

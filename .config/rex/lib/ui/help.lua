@@ -1,4 +1,5 @@
 local ui = ...
+local G = ui.glyphs
 
 -- Keep contextual meanings (e.g. arrows in a filter) distinct from the
 -- same keys outside it. Shared gestures use the same groups in every view.
@@ -10,10 +11,10 @@ local function shortcut_group(section, key, text)
   if key == "Tab" or key == "Shift+Tab" or key == "Tab / Shift+Tab" then return "Tabs" end
   if key == "/" or key == "Type" then return "Search" end
   if key == "Ctrl+P" or key == "Alt+Space" then return "Rex" end
-  if key:match("^Ctrl%+Space →") then return "Panes" end
+  if key:find("Ctrl+Space " .. G.arrow_right, 1, true) == 1 then return "Panes" end
   if key == "Esc" and text:match("^Close") then return "Panes" end
   if key:match("PgUp") or key:match("PageUp") or key == "Home End" or key:match("Ctrl%+Home") or key == "Wheel"
-    or key == "← →" or key == "↑ ↓" then return "Navigate" end
+    or key == G.arrow_left .. " " .. G.arrow_right or key == G.arrow_up .. " " .. G.arrow_down then return "Navigate" end
   if text:match("^Copy ") or text:match("^Select text") or text:match("^Select the whole") then return "Selection" end
   return section
 end
@@ -79,8 +80,8 @@ function ui.palette_shortcuts(app, items, add)
   else describe("Ctrl+P", "Actions", "F1 / F10") end
   if not app.is_page then
     describe("Alt+Space", "Rex commands")
-    describe("Ctrl+Space → Ctrl+V", "Split below")
-    describe("Ctrl+Space → Ctrl+H", "Split right")
+    describe("Ctrl+Space" + G.arrow_right + "Ctrl+V", "Split below")
+    describe("Ctrl+Space" + G.arrow_right + "Ctrl+H", "Split right")
     if view then describe("PageUp / PageDown", "Change page") end
   end
 end

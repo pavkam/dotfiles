@@ -1,4 +1,5 @@
 local ui = ...
+local G = ui.glyphs
 local terminal = "com.superlogical.terminal"
 local agents = { codex = true, claude = true, opencode = true, gemini = true, aider = true,
   copilot = true, crush = true, pi = true, vibe = true, cursor = true }
@@ -43,7 +44,9 @@ end
 -- Mark the prefix on a rendered byline as display-only for text selection.
 function ui.identity_span(rendered, style)
   local gap = rendered:find(" ", 1, true)
-  return { rendered, style or "info", copy_skip = gap and ui.width(rendered:sub(1, gap - 1)) == 1 and gap or nil }
+  -- The glyph and all the room after it are display only: a glyph may want more than one space.
+  local stop = gap and (rendered:find("[^ ]", gap) or #rendered + 1) - 1
+  return { rendered, style or "info", copy_skip = gap and ui.width(rendered:sub(1, gap - 1)) == 1 and stop or nil }
 end
 
 -- Prefer the terminal's application report over node, python or a login shell.
@@ -104,7 +107,7 @@ function ui.pane_title(title, ...)
     local value = select(i, ...)
     if value and value ~= "" then parts[#parts + 1] = tostring(value) end
   end
-  return ui.fit_head(ui.display(table.concat(parts, " · ")), 72)
+  return ui.fit_head(ui.display(table.concat(parts, " " .. G.sep:pad())), 72)
 end
 
 -- Named blocks keep their Rex label. Default shell blocks show the foreground program's terminal title.
@@ -257,7 +260,7 @@ function ui.pick_work_pane(app, items, choose, cancel, title)
       if key == "quit" and list.query == "" and cancel then cancel() end
     end,
     hints = function()
-      return { { "↵", "Paste", "success", action = "open" },
+      return { { tostring(G.key_enter), "Paste", "success", action = "open" },
         list.query ~= "" and ui.clear_filter_hint or { "Esc", "Cancel", "muted", action = "quit" } }
     end,
   }
@@ -344,11 +347,11 @@ local function sent(app, input, result)
       else feedback(input.copy_err or "Nothing sent") end
     end, result.moved and "Work pane changed. Paste into" or nil)
   elseif result.sent then
-    local message = copied and "Copied and pasted" or "Pasted · clipboard unavailable"
-    if result.text then message = message .. " · " .. result.text end
+    local message = copied and "Copied and pasted" or "Pasted" + G.sep + "clipboard unavailable"
+    if result.text then message = message + G.sep + result.text end
     feedback(message, copied and not result.text and "success" or "warning")
   else
-    feedback((copied and not result.bare and "Copied · " or "") .. result.text)
+    feedback((copied and not result.bare and "Copied" + G.sep + "" or "") .. result.text)
   end
 end
 

@@ -49,7 +49,7 @@ local shortcuts = is_editor and {
 } or {
   title = "Notes",
   { section = "Add a note" },
-  { "Ctrl+Space → Enter", "Capture selected text, then choose a title", short = "Capture selection" },
+  { "Ctrl+Space" + G.arrow_right + "Enter", "Capture selected text, then choose a title", short = "Capture selection" },
   { "Alt+Space", "Search “Add Note” to type a note or save clipboard text", short = "Add note" },
   { section = "Notes" },
   { "Enter", "Edit in a pane below the list", short = "Open note", alias = "F4 / Double-click" },
@@ -63,7 +63,7 @@ local shortcuts = is_editor and {
   { "Home End", "Go to the start or end of the list", short = "Start / end" },
   { "Wheel", "Move three rows" },
   { section = "Pane" },
-  { "Ctrl+Space → n", "Toggle Notes" },
+  { "Ctrl+Space" + G.arrow_right + "n", "Toggle Notes" },
   { "Esc", "Close Notes" },
 }
 
@@ -256,9 +256,9 @@ end
 
 local git_icon = icons and ui.icon("git") or ""
 local states = {
-  outside = { git_icon .. "Outside Git", "muted" }, ignored = { git_icon .. "Git · Ignored", "success" },
-  visible = { git_icon .. "Git · Not versioned", "warning" }, tracked = { git_icon .. "Git · Versioned", "info" },
-  unknown = { git_icon .. "Git · Unknown", "warning" }, checking = { git_icon .. "Checking Git…", "muted" },
+  outside = { git_icon .. "Outside Git", "muted" }, ignored = { git_icon .. ("Git" + G.sep + "Ignored"), "success" },
+  visible = { git_icon .. ("Git" + G.sep + "Not versioned"), "warning" }, tracked = { git_icon .. ("Git" + G.sep + "Versioned"), "info" },
+  unknown = { git_icon .. ("Git" + G.sep + "Unknown"), "warning" }, checking = { git_icon .. "Checking Git…", "muted" },
 }
 local personal = { id = "home", title = "Home", icon = ui.glyph("home"), store = editor_store,
   detail = home.host, git = rex.args.git_state }
@@ -268,7 +268,7 @@ local folder = { id = "folder", icon = ui.glyph("folder"), title = function(grou
   if not dir or room < 4 then return "Folder" end
   local title = ui.text(dir)
   if ui.width(title) > room then title = title:match("([^/]+)/?$") or title end
-  return "Folder · " .. ui.fit_tail(title, room)
+  return "Folder" + G.sep + ui.fit_tail(title, room)
 end }
 local groups = grouped and { folder, personal } or { personal }
 -- A group waits for its host or its first answer.
@@ -389,7 +389,7 @@ local app = ui.app {
     elseif editor.body:at_first_row() then
       edit_hints[1] = { tostring(G.arrow_up), "Title", "accent" }
     else
-      edit_hints[1] = { "↵", "New line", "accent" }
+      edit_hints[1] = { tostring(G.key_enter), "New line", "accent" }
     end
     return edit_hints
   end,
@@ -447,8 +447,8 @@ function app:on_layout(w, h)
 end
 
 local function note_label(store, item)
-  if item then return ui.pane_title("📝 Note", list.format(item).label, store.host) end
-  return ui.pane_title("📝 New note", destination(store, folder.git), store.host)
+  if item then return ui.pane_title(G.memo + "Note", list.format(item).label, store.host) end
+  return ui.pane_title(G.memo + "New note", destination(store, folder.git), store.host)
 end
 
 local function open_editor(store, item)
@@ -500,14 +500,14 @@ local function examine(answer)
     return -- this read can be older than the save, whose end reads again
   elseif not found then
     if not note_id then
-      if lost then unconfirmed_save = "Couldn't confirm the save. The note isn't stored yet · F2 saves again" end
+      if lost then unconfirmed_save = "Couldn't confirm the save. The note isn't stored yet" + G.sep + "F2 saves again" end
       return
     end
     unconfirmed_save = nil
     if dirty() then message = "Deleted elsewhere. Ctrl+C copies body" else app.closed = true end
   elseif draft and found.text == draft.text then
     draft = found -- only its times can be new, so the cursor and undo history stay
-    if lost then unconfirmed_save = "Couldn't confirm the save. The stored note is unchanged · F2 saves again" end
+    if lost then unconfirmed_save = "Couldn't confirm the save. The stored note is unchanged" + G.sep + "F2 saves again" end
   elseif dirty() then
     unconfirmed_save = nil
     message = "Changed elsewhere. Ctrl+C copies body"
@@ -523,7 +523,7 @@ local function examine_again()
 end
 
 local function still_here(item)
-  return "Couldn't confirm the delete. " .. item.name .. " is still here · F8 tries again"
+  return ("Couldn't confirm the delete. " .. item.name .. " is still here") + G.sep + "F8 tries again"
 end
 -- A read that began after a delete without an answer shows what became of it.
 local function settle_delete(origin, answer)
@@ -617,7 +617,7 @@ local function rename_note(item)
   local help
   local tried = {}
   if grouped then
-    help = store.directory and ("Folder · " .. states[folder.git or "checking"][1] .. " · .rex/notes.json") or "Home"
+    help = store.directory and ("Folder" + G.sep + states[folder.git or "checking"][1] + G.sep + ".rex/notes.json") or "Home"
   end
   app:prompt{
     help = help, title = "Rename note", label = "Title",
@@ -632,7 +632,7 @@ local function rename_note(item)
         { id = item.id, original = item.text, text = text, sent = before })
       -- Look instead of sending it again.
       if outcome == "unsure" then
-        done, err = stored_text(work.exec, store, item.id) == text, "Couldn't confirm the rename · " .. err
+        done, err = stored_text(work.exec, store, item.id) == text, "Couldn't confirm the rename" + G.sep + err
       end
       ui.queries(app.host):invalidate{ "notes" }
       if not done then return nil, err end
@@ -656,7 +656,7 @@ save_note = app:mutation{
     end
     if outcome ~= "unsure" then return done, err end
     doubts = doubts + 1
-    unconfirmed_save = "Couldn't confirm the save · " .. err
+    unconfirmed_save = "Couldn't confirm the save" + G.sep + err
     return nil, unconfirmed_save
   end,
   on_success = function(_, text)
@@ -715,7 +715,7 @@ local delete_note = app:mutation{
     local text = stored_text(exec, item.origin, item.id)
     if text == false then return "" end
     doubts = doubts + 1
-    why = text and still_here(item) or "Couldn't confirm the delete of " .. item.name .. " · " .. why
+    why = text and still_here(item) or ("Couldn't confirm the delete of " .. item.name) + G.sep + why
     item.lost = { item = item, text = why, doubts = doubts, seen = text ~= nil }
     return nil, why
   end,

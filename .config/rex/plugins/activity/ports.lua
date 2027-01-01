@@ -4,6 +4,7 @@ local forward = dofile(ui.plugin_dir() .. "forward.lua")
 local route = rex.args.forward
 local icons = rex.args.icons ~= false
 local G = ui.glyphs -- every symbol comes from the toolkit's table, never as a character in a string
+local function gap() return "  " .. G.sep .. "  " end
 local glyph = {
   map = G.link,
   tcp = G.tcp,
@@ -86,9 +87,9 @@ local function listener_rows(listeners)
     row.name = row.owned and table.concat(names, ", ") or "—"
     for i, name in ipairs(names) do names[i] = ui.process_name(name, icons) end
     row.display_name = row.owned and table.concat(names, ", ") or nil
-    row.search = (row.id .. " " .. table.concat(processes, "  ·  ")):lower()
+    row.search = (row.id .. " " .. table.concat(processes, gap())):lower()
     for i, label in ipairs(processes) do processes[i] = identities[label] or label end
-    row.detail = row.owned and table.concat(processes, "  ·  ") or nil
+    row.detail = row.owned and table.concat(processes, gap()) or nil
     if not next(identities) then row.process_icon = tostring(glyph.process) end
     rows[#rows + 1] = row
   end
@@ -186,16 +187,16 @@ local function combine(listeners, mappings)
     if mapping then
       row.mapping, row.mapped = mapping, mapping.port
       row.id = "forward:" .. mapping.id
-      local direction = mapping.remote and "Host → client" or "Client → host"
+      local direction = mapping.remote and ("Host" + G.arrow_right + "client") or ("Client" + G.arrow_right + "host")
       local client = route and forward.on_client(route, mapping) and route.client or mapping.client
       if route and client ~= "" then
         local server = clean(route.server)
         client = clean(client)
-        direction = mapping.remote and server .. " → " .. client or client .. " → " .. server
+        direction = mapping.remote and (server + G.arrow_right + client) or (client + G.arrow_right + server)
       end
       row.segments = {
         { text = direction, icon = tostring(glyph.map) },
-        { text = mapping.listen .. " → " .. mapping.connect },
+        { text = mapping.listen + G.arrow_right + mapping.connect },
         { text = mapping.state, style = mapping.state == "active" and "success" or "warning" },
         { text = mapping.connections .. (mapping.connections == 1 and " connection" or " connections") },
       }
@@ -263,7 +264,7 @@ local shortcuts = {
   { "—", "The listener belongs to another user. Its owner needs sudo to read, so it is hidden.", short = "Owner hidden" },
   { section = "Pane" },
   { "Tab Shift+Tab", "Switch tabs" },
-  { "Ctrl+Space → A", "Toggle Activity" },
+  { "Ctrl+Space" + G.arrow_right + "A", "Toggle Activity" },
   { "Esc", "Close Activity" },
 }
 
@@ -612,7 +613,7 @@ local function change_ended(done)
   -- When the pane has moved on, the rows are those of another machine.
   if current and not remote(app.where) then grid:select_id("forward:" .. current.id) end
   if done.warning then notify(done.warning, "warning")
-  elseif current then notify("Mapped " .. current.listen .. " → " .. current.connect, "success")
+  elseif current then notify("Mapped " .. (current.listen + G.arrow_right + current.connect), "success")
   else notify("Closed " .. done.closed.listen, "success") end
 end
 
@@ -671,8 +672,8 @@ if tabs and options.tab_options then
     local total = #listeners
     local choices = {
       { { total .. (total == 1 and " listener" or " listeners"), "accent" },
-        { hidden > 0 and " · " .. hidden .. " owners hidden" or "", "text" } },
-      { { total .. " listeners", "accent" }, { hidden > 0 and " · " .. hidden .. " hidden" or "", "text" } },
+        { hidden > 0 and " " .. (G.sep + (hidden .. " owners hidden")) or "", "text" } },
+      { { total .. " listeners", "accent" }, { hidden > 0 and " " .. (G.sep + (hidden .. " hidden")) or "", "text" } },
       { { tostring(total), "accent" } },
     }
     -- Lead with the shared route badge (Local, SSH → host, Rex → host).
@@ -685,7 +686,7 @@ if tabs and options.tab_options then
         if #host == 0 then return spans end
         local out = {}
         for _, span in ipairs(host) do out[#out + 1] = span end
-        out[#out + 1] = { " · ", "muted" }
+        out[#out + 1] = { " " .. G.sep:pad(), "muted" }
         for _, span in ipairs(spans) do out[#out + 1] = span end
         return out
       end
@@ -756,10 +757,10 @@ function app:before_frame(w, h)
   self.palette_enabled = not form
   self.footer_order = not form and options.shared.footer_order or nil
   if form then
-    self.hints = { form.remove and { "↵", "Unmap", "danger" } or { "F2", "Save", "success" },
+    self.hints = { form.remove and { tostring(G.key_enter), "Unmap", "danger" } or { "F2", "Save", "success" },
       { "Esc", "Cancel", "special" } }
-    local text = form.remove and "Close " .. row.mapping.listen .. " → " .. row.mapping.connect .. "?"
-      or (clean(route and route.client or "Local") .. " port → " .. row.target .. "  ·  0 for automatic")
+    local text = form.remove and "Close " .. (row.mapping.listen + G.arrow_right + row.mapping.connect) .. "?"
+      or ((clean(route and route.client or "Local") .. " port") + G.arrow_right + tostring(row.target)) .. gap() .. "0 for automatic"
     detail.left = { { compact and ui.fit_tail(row.target, w) or text, form.remove and "warning" or "muted" } }
     self.message = form.error or (form.remove and h < 6 and text or nil)
   else
@@ -769,10 +770,10 @@ function app:before_frame(w, h)
     if row and row.protocol ~= "UDP" then
       local editable = can_edit(row)
       if editable then
-        self.hints[#self.hints + 1] = { "↵", row.mapping and "Edit" or "Map", "success", action = "edit_mapping" }
+        self.hints[#self.hints + 1] = { tostring(G.key_enter), row.mapping and "Edit" or "Map", "success", action = "edit_mapping" }
       end
       if row.mapping then
-        self.hints[#self.hints + 1] = { "⌃D", "Unmap", "warning", action = "unmap" }
+        self.hints[#self.hints + 1] = { G.key_ctrl + "D", "Unmap", "warning", action = "unmap" }
       end
     end
     self.hints[#self.hints + 1] = ui.refresh_hint

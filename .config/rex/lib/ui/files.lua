@@ -1,64 +1,72 @@
 local ui = ...
 local width, display, fit_tail, utf8_char = ui.width, ui.display, ui.fit_tail, ui.utf8_char
-local folder_open = ""
+local G = ui.glyphs
+
+-- The icon of a file type: a registered kind, drawn in the icon set in use, or any text of its own.
+local function style_of(icon, color)
+  if not ui.icons[icon] then return { icon = icon, color = color } end
+  return setmetatable({ color = color }, { __index = function(_, key)
+    if key == "icon" then return tostring(G[icon]) end
+  end })
+end
 
 -- Use the terminal theme's ANSI colors for both light and dark themes.
-local folder = { icon = "", color = "accent" }
-local generic = { icon = "", color = "text" }
-local git = { icon = "", color = "red" }
-local config = { icon = "", color = "magenta" }
-local lock = { icon = "", color = "yellow" }
+local folder = style_of("folder", "accent")
+local generic = style_of("file", "text")
+local git = style_of("lang_git", "red")
+local config = style_of("gear", "magenta")
+local lock = style_of("ft_lock", "yellow")
 local named_styles = {
   [".env"] = config,
   [".gitattributes"] = git,
   [".gitignore"] = git,
   [".gitmodules"] = git,
-  ["dockerfile"] = { icon = "", color = "cyan" },
-  ["makefile"] = { icon = "", color = "yellow" },
+  ["dockerfile"] = style_of("ft_docker", "cyan"),
+  ["makefile"] = style_of("ft_make", "yellow"),
   ["package-lock.json"] = lock,
-  ["readme"] = { icon = "", color = "magenta" },
+  ["readme"] = style_of("ft_markdown", "magenta"),
 }
 
 local extension_styles = {}
 function ui.file_type(icon, color, extensions)
-  local style = { icon = icon, color = color }
+  local style = style_of(icon, color)
   for extension in extensions:gmatch("%S+") do
     extension_styles[extension] = style
   end
 end
 
-ui.file_type("", "blue", "lua")
-ui.file_type("", "green", "py pyi pyw")
-ui.file_type("", "yellow", "js jsx mjs cjs")
-ui.file_type("", "blue", "ts tsx mts cts")
-ui.file_type("", "red", "swift")
-ui.file_type("", "red", "rs")
-ui.file_type("", "cyan", "go")
-ui.file_type("", "red", "java")
-ui.file_type("", "blue", "c h")
-ui.file_type("", "magenta", "cc cpp cxx hh hpp hxx")
-ui.file_type("", "magenta", "cs")
-ui.file_type("", "red", "rb")
-ui.file_type("", "magenta", "php")
-ui.file_type("", "yellow", "zig")
-ui.file_type("", "magenta", "ex exs")
-ui.file_type("", "green", "sh bash zsh fish")
-ui.file_type("", "red", "html htm")
-ui.file_type("", "cyan", "css scss sass less")
-ui.file_type("", "yellow", "json jsonc")
+ui.file_type("ft_lua", "blue", "lua")
+ui.file_type("lang_python", "green", "py pyi pyw")
+ui.file_type("ft_js", "yellow", "js jsx mjs cjs")
+ui.file_type("ft_ts", "blue", "ts tsx mts cts")
+ui.file_type("ft_swift", "red", "swift")
+ui.file_type("ft_rust", "red", "rs")
+ui.file_type("ft_go", "cyan", "go")
+ui.file_type("lang_java", "red", "java")
+ui.file_type("ft_c", "blue", "c h")
+ui.file_type("ft_cpp", "magenta", "cc cpp cxx hh hpp hxx")
+ui.file_type("ft_csharp", "magenta", "cs")
+ui.file_type("lang_ruby", "red", "rb")
+ui.file_type("ft_php", "magenta", "php")
+ui.file_type("ft_zig", "yellow", "zig")
+ui.file_type("ft_elixir", "magenta", "ex exs")
+ui.file_type("ft_shell", "green", "sh bash zsh fish")
+ui.file_type("ft_html", "red", "html htm")
+ui.file_type("ft_css", "cyan", "css scss sass less")
+ui.file_type("ft_json", "yellow", "json jsonc")
 ui.file_type(config.icon, config.color, "yaml yml toml ini conf cfg")
 ui.file_type(lock.icon, lock.color, "lock")
-ui.file_type("", "cyan", "sql db sqlite sqlite3")
-ui.file_type("", "magenta", "md markdown mdx")
-ui.file_type("", "red", "pdf")
-ui.file_type("", "blue", "doc docx odt")
-ui.file_type("", "green", "csv tsv xls xlsx ods")
-ui.file_type("", "red", "ppt pptx odp")
-ui.file_type("", "magenta", "png jpg jpeg gif svg webp avif ico heic tiff")
-ui.file_type("", "cyan", "mp3 wav flac m4a ogg")
-ui.file_type("", "magenta", "mp4 mov mkv webm avi")
-ui.file_type("", "yellow", "zip tar gz bz2 xz tgz 7z rar")
-ui.file_type("", "cyan", "ttf otf woff woff2")
+ui.file_type("ft_sql", "cyan", "sql db sqlite sqlite3")
+ui.file_type("ft_markdown", "magenta", "md markdown mdx")
+ui.file_type("ft_pdf", "red", "pdf")
+ui.file_type("ft_word", "blue", "doc docx odt")
+ui.file_type("ft_sheet", "green", "csv tsv xls xlsx ods")
+ui.file_type("ft_slides", "red", "ppt pptx odp")
+ui.file_type("ft_image", "magenta", "png jpg jpeg gif svg webp avif ico heic tiff")
+ui.file_type("ft_audio", "cyan", "mp3 wav flac m4a ogg")
+ui.file_type("ft_video", "magenta", "mp4 mov mkv webm avi")
+ui.file_type("ft_archive", "yellow", "zip tar gz bz2 xz tgz 7z rar")
+ui.file_type("ft_font", "cyan", "ttf otf woff woff2")
 
 function ui.file_size(bytes)
   for _, unit in ipairs({ "B", "KiB", "MiB", "GiB", "TiB", "PiB" }) do
@@ -159,23 +167,24 @@ function ui.file_row(columns, row, opts)
   local name_style = opts.selected and "selected" or hidden and "muted" or entry.file and "text" or "accent"
   local guide_style = "muted"
   local icon_style = hidden and guide_style or style.color
-  local icon = icons and columns >= 7 and ((open and folder_open or style.icon) .. " ") or ""
-  local mark = open and (icons and "" or "⌄") or (icons and "" or "›")
+  local icon = icons and columns >= 7 and ((open and tostring(G.folder_open) or style.icon) .. " ") or ""
+  local mark = open and (icons and tostring(G.fold_open) or ui.glyph("fold_open", "unicode"))
+    or (icons and tostring(G.fold_closed) or ui.glyph("fold_closed", "unicode"))
   local branch = columns >= 4 and (entry.file and "  " or mark .. " ") or ""
   local badge = ui.badge_cells(columns, opts.badge)
   local room = columns - 1 - width(branch) - width(icon) - badge
   -- What a folder is doing or why it can't be read gives way to its name.
-  local note = opts.note and opts.note[1] and " · " .. opts.note[1] or ""
+  local note = opts.note and opts.note[1] and " " .. G.sep + opts.note[1] or ""
   if note ~= "" and room - width(note) < math.min(12, width(display(entry.label or entry.name)) + 1) then note = "" end
   room = room - width(note)
   local guide = fit_tail(row.guide or "", room - 3)
   room = room - width(guide)
   local suffix = room >= 2 and not entry.file and "/" or ""
-  local link = entry.symlink and room - #suffix >= 4 and " ↗" or ""
+  local link = entry.symlink and room - #suffix >= 4 and " " .. G.arrow_ne or ""
   local full = display(entry.label or entry.name)
   local label = ui.fit_head(full, room - #suffix - width(link))
   local parts = badge > 0 and { opts.badge, " " } or {}
-  parts[#parts + 1] = { opts.selected and "❯" or " ", opts.focus == false and "muted" or "focus" }
+  parts[#parts + 1] = { opts.selected and tostring(G.prompt_chevron) or " ", opts.focus == false and "muted" or "focus" }
   parts[#parts + 1] = { guide .. branch, guide_style }
   parts[#parts + 1] = { icon, icon_style }
   local cursor = 1
@@ -512,7 +521,7 @@ function ui.file_view(opts)
     local shown_path = view:display_path(view:directory() or "")
     -- The reason of a failed refresh needs its room beside a long path.
     if root and root.error then shown_path = fit_tail(shown_path, math.max(8, columns - width(root.error) - 10)) end
-    local segments = { { text = shown_path, icon = folder_open, tail = true } }
+    local segments = { { text = shown_path, icon = tostring(G.folder_open), tail = true } }
     segments[2] = ui.resolve(view.context, view)
     if root and root.error then
       segments[#segments + 1] = { text = root.error, icon = show_icons and ui.glyph("warning") or nil,

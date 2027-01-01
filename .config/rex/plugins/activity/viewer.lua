@@ -1,9 +1,16 @@
 local ui = ui or dofile(rex.args.ui_path or os.getenv("HOME") .. "/.config/rex/lib/ui.lua")
 local G = ui.glyphs -- every symbol comes from the toolkit's table, never as a character in a string
 local viewer_panes = ui:viewer_panes(rex)
+-- Facts on one line, set apart by a dot with two spaces each side.
+local function gap() return "  " .. G.sep .. "  " end
+local function dotted(...)
+  local parts = { ... }
+  for i = 1, select("#", ...) do parts[i] = tostring(parts[i]) end
+  return table.concat(parts, gap())
+end
 local function process_name(name) return ui.process_name(name, rex.args.icons) end
 local function open_process_pane(pid, options, name)
-  return viewer_panes.open(ui.pane_title("📈 Process", "PID " .. pid, process_name(name)), options)
+  return viewer_panes.open(ui.pane_title(G.chart_up + "Process", "PID " .. pid, process_name(name)), options)
 end
 
 -- Pages register tab-row controls and a divider badge for their tab.
@@ -878,8 +885,8 @@ local header = ui.status{
   left = function()
     if not rates then return { { "Terminal Activity", "title" } } end
     local m = rates.memory
-    return { { "Terminal Activity", "title" }, { "  " .. rates.cpu_model .. "  ·  " .. rates.logical_cpus
-      .. " cores  ·  " .. size_text(m.total, 1024) .. "  ·  up " .. uptime_text(rates.uptime), "muted" } }
+    return { { "Terminal Activity", "title" }, { "  " .. dotted(rates.cpu_model, rates.logical_cpus .. " cores", size_text(m.total, 1024),
+      "up " .. uptime_text(rates.uptime)), "muted" } }
   end,
   right = function()
     if sampler.paused then return { { "paused", "warning" } } end
@@ -947,7 +954,7 @@ local cpu_card_mac = card(function() return "CPU  " .. percent_text(rates and ra
   ui.rows(function()
     if not rates then return { faint(unread()) } end
     local unit = rates.linux and rates.cores and #rates.cores > 0 and "core" or "sample"
-    return { faint(("one chip per %s  ·  load %.1f"):format(unit, rates.load[1])) }
+    return { faint(dotted(("one chip per %s"):format(unit), ("load %.1f"):format(rates.load[1]))) }
   end, { height = 1 }),
 }, "cpu")
 -- Linux shows every core, so the history moves into a plot below the chips.
@@ -956,7 +963,7 @@ local cpu_card_linux = card(function() return "CPU  " .. percent_text(rates and 
   plot(function() return { { values = hist.cpu, style = "red", fill = true }, { values = hist.sys, style = "yellow" } } end, { ceiling = 1 }),
   ui.rows(function()
     if not rates then return { faint(unread()) } end
-    return { faint(("one chip per core  ·  load %.1f  ·  red busy, yellow system"):format(rates.load[1])) }
+    return { faint(dotted("one chip per core", ("load %.1f"):format(rates.load[1]), "red busy, yellow system")) }
   end, { height = 1 }),
 }, "cpu")
 
@@ -1004,7 +1011,7 @@ local cyc_card = card("Cycles", nil, ui.column{
   plot(function() return { { values = hist.cycles, style = "red", fill = true } } end),
   ui.rows(function()
     if not rates then return {} end
-    return { faint("page-ins " .. count_text(rates.pageins) .. "/s  ·  " .. span_text(#hist.cycles)) }
+    return { faint(dotted("page-ins " .. count_text(rates.pageins) .. "/s", span_text(#hist.cycles))) }
   end, { height = 1 }),
 }, "cycles")
 
@@ -1025,7 +1032,7 @@ end, nil, ui.column{
   plot(function() return { { values = hist.disk_read, style = "cyan", fill = true }, { values = hist.disk_write, style = "magenta" } } end),
   ui.rows(function()
     if not rates then return {} end
-    return { { { "read " .. size_text(rates.disk_read) .. "/s", "accent" }, { "  ·  write " .. size_text(rates.disk_write) .. "/s", "special" } } }
+    return { { { "read " .. size_text(rates.disk_read) .. "/s", "accent" }, { gap() .. "write " .. size_text(rates.disk_write) .. "/s", "special" } } }
   end, { height = 1 }),
 })
 local wide_cards = ui.row{ gap = 1, cpu_card_mac, mem_card, net_card, cyc_card }
@@ -1053,7 +1060,7 @@ local net_line = ui.rows(function()
 end, { height = 1 })
 local cpu_plot = plot(function() return { { values = hist.cpu, style = "red", fill = true } } end, { ceiling = 1 })
 local plot_caption = ui.rows(function()
-  return { { { "CPU history", "muted" }, { "  100% ceiling  ·  " .. span_text(#hist.cpu), "faint" } } }
+  return { { { "CPU history", "muted" }, { "  100% ceiling" .. gap() .. span_text(#hist.cpu), "faint" } } }
 end, { height = 1 })
 local narrow_cards = ui.column{ cpu_gauge, mem_gauge, swap_gauge, load_gauge, disk_gauge, net_line, plot_caption, cpu_plot }
 local short_cards = ui.row{ gap = 2, height = 1, cpu_gauge, mem_gauge, load_gauge, disk_gauge }
@@ -1117,8 +1124,8 @@ local procs_title = ui.section{
   detail = function()
     local col = procs.columns[procs.sorted or cpu_column]
     local current = procs:current()
-    local state = pinned and current and ("Pinned " .. current.pid .. " · Resume") or "Following top"
-    return state .. " · " .. #procs.rows .. "  ·  by " .. (sort_names[col.sort_key] or col.title:lower())
+    local state = pinned and current and (("Pinned " .. current.pid) + G.sep + "Resume") or "Following top"
+    return (state + G.sep + tostring(#procs.rows)) .. gap() .. "by " .. (sort_names[col.sort_key] or col.title:lower())
   end,
 }
 
@@ -1131,7 +1138,7 @@ local conns = ui.list{
   format = function(c)
     -- Another user's socket has no visible owner without root: a muted dash.
     return { label = c.process or "—", style = not c.process and "muted" or nil,
-      detail = c["local"] .. "  →  " .. c.remote .. "   " .. c.protocol, icon = ui.program_kind(c.process) and ui.identity_glyph(c.process, rex.args.icons) or tostring(G.running),
+      detail = c["local"] .. "  " .. G.arrow_right .. "  " .. c.remote .. "   " .. c.protocol, icon = ui.program_kind(c.process) and ui.identity_glyph(c.process, rex.args.icons) or tostring(G.running),
       icon_style = c.process and "success" or "muted" }
   end,
   id_of = function(c) return c.pid .. " " .. c["local"] .. " " .. c.remote end,
@@ -1143,8 +1150,8 @@ local conns_title = ui.section{
     if not rates then return end
     local hidden = 0
     for _, c in ipairs(conns.items or {}) do if not c.process then hidden = hidden + 1 end end
-    local text = ("%d established  ·  %d listening"):format(rates.established, rates.listening)
-    if hidden > 0 then text = text .. ("  ·  %d owners hidden (needs root)"):format(hidden) end
+    local text = dotted(("%d established"):format(rates.established), ("%d listening"):format(rates.listening))
+    if hidden > 0 then text = text .. gap() .. ("%d owners hidden (needs root)"):format(hidden) end
     return text
   end,
 }
@@ -1183,13 +1190,13 @@ local cpu_page = ui.column{
     return {
       { { "Busy " .. percent_text(rates.cpu), "title" }, { "   user " .. percent_text(rates.user), "danger" },
         { "   system " .. percent_text(rates.sys), "warning" } },
-      ("Load %.2f  %.2f  %.2f  ·  %d cores"):format(rates.load[1], rates.load[2], rates.load[3], rates.logical_cpus),
-      faint(("%d processes  ·  %d running  ·  %d threads"):format(rates.tasks, rates.running, rates.threads)),
+      dotted(("Load %.2f  %.2f  %.2f"):format(rates.load[1], rates.load[2], rates.load[3]), ("%d cores"):format(rates.logical_cpus)),
+      faint(dotted(("%d processes"):format(rates.tasks), ("%d running"):format(rates.running), ("%d threads"):format(rates.threads))),
     }
   end, 5),
   ui.chart_card("CPU activity", function()
     return { { values = hist.cpu, style = "red", fill = true }, { values = hist.sys, style = "yellow" } }
-  end, function(_, n) return "red busy · yellow system  ·  0–100%  ·  " .. span_text(n) end, { ceiling = 1 }),
+  end, function(_, n) return ("red busy" + G.sep + "yellow system") .. gap() .. "0–100%" .. gap() .. span_text(n) end, { ceiling = 1 }),
   ui.section{ title = "Busiest processes" }, rankings.cpu,
   ui.label{ text = "System-wide CPU. macOS reports per-core load only to native code.", style = "muted",
     hidden = function() return rates and rates.linux end },
@@ -1207,14 +1214,14 @@ local mem_page = ui.column{
     end
     return {
       strip,
-      { { "■ ", { fg = fills.coral } }, { "app " .. size_text(m.app, 1024) }, { "   ■ ", { fg = fills.maroon } },
-        { "wired " .. size_text(m.wired, 1024) }, { "   ■ ", { fg = fills.salmon } }, { "compressed " .. size_text(m.compressed, 1024) } },
-      { { "■ ", { fg = fills.cream } }, { "cached " .. size_text(m.cached, 1024) }, { "   ■ ", { fg = fills.dim } },
+      { { G.square:pad(), { fg = fills.coral } }, { "app " .. size_text(m.app, 1024) }, { "   " .. G.square:pad(), { fg = fills.maroon } },
+        { "wired " .. size_text(m.wired, 1024) }, { "   " .. G.square:pad(), { fg = fills.salmon } }, { "compressed " .. size_text(m.compressed, 1024) } },
+      { { G.square:pad(), { fg = fills.cream } }, { "cached " .. size_text(m.cached, 1024) }, { "   " .. G.square:pad(), { fg = fills.dim } },
         { "free " .. size_text(m.free, 1024) }, { "   swap " .. size_text(m.swap_used, 1024) .. " of " .. size_text(m.swap_total, 1024), "muted" } },
     }
   end, 5),
   ui.chart_card("Page-ins / second", function() return { { values = hist.pageins, style = "red", fill = true } } end,
-    function(peak, n) return span_text(n) .. "  ·  auto scale from 0  ·  peak " .. count_text(peak) end),
+    function(peak, n) return dotted(span_text(n), "auto scale from 0", "peak " .. count_text(peak)) end),
   ui.section{ title = "Largest processes" }, rankings.memory,
 }
 
@@ -1223,7 +1230,7 @@ local net_page = ui.column{
   ui.stats_card("Throughput", function()
     if not rates then return { faint(unread()) } end
     return {
-      { { "Download " .. size_text(rates.rx) .. "/s", "accent" }, { "  ·  ", "muted" }, { "upload " .. size_text(rates.tx) .. "/s", "danger" } },
+      { { "Download " .. size_text(rates.rx) .. "/s", "accent" }, { gap(), "muted" }, { "upload " .. size_text(rates.tx) .. "/s", "danger" } },
       sampler.network_problem and { { "Per-process network is not updating", "warning" } }
         or faint(not network and "Per-process network and connections disabled"
         or rates.nettop and "Per-process network from nettop" or "Per-process network unavailable"),
@@ -1231,9 +1238,9 @@ local net_page = ui.column{
   end, 4),
   ui.row{ gap = 1,
     ui.chart_card("Download / second", function() return { { values = hist.rx, style = "cyan", fill = true } } end,
-      function(peak, n) return span_text(n) .. "  ·  peak " .. size_text(peak) .. "/s" end),
+      function(peak, n) return dotted(span_text(n), "peak " .. size_text(peak) .. "/s") end),
     ui.chart_card("Upload / second", function() return { { values = hist.tx, style = "red", fill = true } } end,
-      function(peak, n) return span_text(n) .. "  ·  peak " .. size_text(peak) .. "/s" end),
+      function(peak, n) return dotted(span_text(n), "peak " .. size_text(peak) .. "/s") end),
   },
   ui.stats_card("Interfaces", function()
     local lines = {}
@@ -1250,29 +1257,29 @@ local cycles_page = ui.column{
   ui.stats_card("Current", function()
     if not rates then return { faint(unread()) } end
     return {
-      { { count_text(rates.cycles) .. " cycles/s", "danger" }, { ("  ·  IPC %.2f  ·  %s instructions/s"):format(rates.ipc, count_text(rates.instructions)) } },
-      { { "Disk read " .. size_text(rates.disk_read) .. "/s", "accent" }, { "  ·  write " .. size_text(rates.disk_write) .. "/s", "special" } },
+      { { count_text(rates.cycles) .. " cycles/s", "danger" }, { gap() .. dotted(("IPC %.2f"):format(rates.ipc), ("%s instructions/s"):format(count_text(rates.instructions))) } },
+      { { "Disk read " .. size_text(rates.disk_read) .. "/s", "accent" }, { gap() .. "write " .. size_text(rates.disk_write) .. "/s", "special" } },
       faint("Summed from readable process counters"),
     }
   end, 5),
   ui.chart_card("Cycles / second", function() return { { values = hist.cycles, style = "red", fill = true } } end,
-    function(peak, n) return span_text(n) .. "  ·  peak " .. count_text(peak) end),
+    function(peak, n) return dotted(span_text(n), "peak " .. count_text(peak)) end),
   ui.row{ gap = 1,
     ui.chart_card("Instructions per cycle", function() return { { values = hist.ipc, style = "cyan", fill = true } } end,
-      function(peak, n) return span_text(n) .. "  ·  peak " .. ("%.2f"):format(peak) end),
+      function(peak, n) return dotted(span_text(n), "peak " .. ("%.2f"):format(peak)) end),
     ui.chart_card("Disk / second", function()
       return { { values = hist.disk_read, style = "cyan", fill = true }, { values = hist.disk_write, style = "magenta" } }
-    end, function(_, n) return "cyan read · magenta write  ·  " .. span_text(n) end),
+    end, function(_, n) return ("cyan read" + G.sep + "magenta write") .. gap() .. span_text(n) end),
   },
 }
 
-local no_events = { text = "No threshold crossings yet  ·  CPU ≥80%  ·  network ≥10 MB/s  ·  swap growth >64 MB",
+local no_events = { text = dotted("No threshold crossings yet", "CPU " .. G.gte .. "80%", "network " .. G.gte .. "10 MB/s", "swap growth >64 MB"),
   short = "No events yet" }
 local event_list = ui.list{
   items = {}, center_empty = true, empty = { text = "Waiting for the first sample", short = "Measuring" },
   format = function(e)
     local ago = rates and math.max(0, rates.at - e.at) or 0
-    return { label = e.label or e.description, detail = ("%.0fs ago  ·  %s"):format(ago, e.clock), icon = tostring(G.lane_open),
+    return { label = e.label or e.description, detail = dotted(("%.0fs ago"):format(ago), e.clock), icon = tostring(G.lane_open),
       icon_style = e.pid > 0 and "danger" or "warning" }
   end,
   id_of = function(e) return e.at .. e.description end,
@@ -1280,9 +1287,9 @@ local event_list = ui.list{
 }
 local events_page = ui.column{
   tabs,
-  ui.status{ left = { { "Activity events", "title" }, { "  ·  Enter opens the process involved", "muted" } } },
+  ui.status{ left = { { "Activity events", "title" }, { gap() .. "Enter opens the process involved", "muted" } } },
   event_list,
-  ui.rows(function() return { faint("CPU ≥80%  ·  network ≥10 MB/s  ·  swap growth >64 MB") } end, { height = 1 }),
+  ui.rows(function() return { faint(dotted("CPU " .. G.gte .. "80%", "network " .. G.gte .. "10 MB/s", "swap growth >64 MB")) } end, { height = 1 }),
 }
 
 -- Wall --------------------------------------------------------------------
@@ -1317,7 +1324,8 @@ local function wall_labels()
   for _, text in ipairs({
     percent_text(rates.cpu), "usr " .. percent_text(rates.user), "sys " .. percent_text(rates.sys),
     G.arrow_down .. size_text(rates.rx), G.arrow_up .. size_text(rates.tx), count_text(rates.cycles) .. " cyc", ("IPC %.2f"):format(rates.ipc),
-    tostring(G.arrow_down), tostring(G.arrow_up), "→", "•", "∞", "±", "≥", "×", "÷", "%",
+    tostring(G.arrow_down), tostring(G.arrow_up), tostring(G.arrow_right), tostring(G.bullet), tostring(G.infinity), tostring(G.plusminus),
+    tostring(G.gte), tostring(G.cross), tostring(G.divide), "%",
   }) do out[#out + 1] = text end
   return out
 end
@@ -1353,7 +1361,7 @@ local wall = ui.chip_wall{
 local focus_names = { [0] = "all", "CPU", "memory", "network" }
 local wall_legend = ui.rows(function()
   return {
-    { { "focus: " .. focus_names[wall_state.focus], "accent" }, { "  ·  ", "muted" },
+    { { "focus: " .. focus_names[wall_state.focus], "accent" }, { gap(), "muted" },
       unpack(ui.legend({ { "CPU", fills.coral }, { "network", fills.cyan }, { "cache", fills.cream },
         { "wired", fills.maroon }, { "compressed", fills.salmon } }, "muted")) },
   }
@@ -1433,7 +1441,7 @@ local function process_metrics(pid)
     local lines = {}
     for _, c in ipairs(rates and rates.connections or {}) do
       if c.pid == pid and c.remote ~= "" then
-        lines[#lines + 1] = { { c["local"] .. " → " .. c.remote, "text" }, { "  " .. c.state:lower(), "muted" } }
+        lines[#lines + 1] = { { c["local"] + G.arrow_right + c.remote, "text" }, { "  " .. c.state:lower(), "muted" } }
       end
     end
     if #lines == 0 then lines[1] = faint(network and "No visible remote connections" or "Connections disabled") end
@@ -1444,7 +1452,7 @@ local function process_metrics(pid)
       if not current or current ~= current then
         return sampler.network_problem and "Not updating" or "Measuring…"
       end
-      return format(current) .. "  ·  peak " .. format(peak) .. "  ·  " .. span_text(n)
+      return dotted(format(current), "peak " .. format(peak), span_text(n))
     end
   end
   local traffic = ui.chart_card("Network/s", history("network"), scale(function(v) return size_text(v) .. "/s" end))
@@ -1593,7 +1601,7 @@ help = {
   { section = "Pane" },
   { "F5", "Pause or resume sampling", short = "Toggle sampling" },
   { "Ctrl+R", "Sample now" },
-  { "Ctrl+Space → A", "Toggle Activity" },
+  { "Ctrl+Space" + G.arrow_right + "A", "Toggle Activity" },
   { "Esc", "Clear the filter or close Activity", short = "Clear / close" },
   { section = "Reading" },
   { "Machine", "Overview, CPU, Memory, Network, Events and Wall measure the machine Activity runs on, named in the badge", short = "Monitored host" },
@@ -1639,10 +1647,10 @@ app = ui.app{
     local hints = { ui.views_hint }
     if active == "overview" or active == "events" or rankings[active] then
       if self:selection_value() then
-        hints[#hints + 1] = { "↵", "Inspect", action = "open" }
+        hints[#hints + 1] = { tostring(G.key_enter), "Inspect", action = "open" }
       end
       hints[#hints + 1] = ui.move_hint
-      if active == "overview" and self.focus == procs then hints[#hints + 1] = { "⌃T", "Sort", "accent", menu_only = true } end
+      if active == "overview" and self.focus == procs then hints[#hints + 1] = { G.key_ctrl + "T", "Sort", "accent", menu_only = true } end
     elseif active == "wall" then
       hints[#hints + 1] = { "F7", "Legend", "accent", checked = wall_state.legend, action = "wall_legend" }
       hints[#hints + 1] = { "F8", "Focus " .. focus_names[wall_state.focus], "accent", action = "wall_focus" }

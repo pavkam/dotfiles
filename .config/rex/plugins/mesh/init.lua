@@ -2,9 +2,10 @@
 local M = {}
 
 function M.setup(opts)
+  local G = opts.ui.glyphs
   local pane = opts.sidebar.new{
     ui = opts.ui, viewer = opts.viewer, status = { id = "mesh", app = "rex-mesh" },
-    label = "🕸 Mesh", full_height = true, ratio = 0.62,
+    label = G.spiderweb + "Mesh", full_height = true, ratio = 0.62,
   }
 
   rex.action{

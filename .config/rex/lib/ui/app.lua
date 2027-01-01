@@ -1,4 +1,5 @@
 local ui = ...
+local G = ui.glyphs
 
 local defaults = {
   ["\9"] = "tab",
@@ -588,17 +589,17 @@ function app:search_box()
   if view and not view.cell_editor then return ui.search_field(view), view end
 end
 
--- The action a footer hint runs: its own action, or what its F-key or ⌃letter is bound to.
+-- The action a footer hint runs: its own action, or what its F-key or Ctrl letter is bound to.
 local function hint_action(app, hint)
   if hint.action then return hint.action end
   local key = tostring(hint[1] or "")
   if key:match("^F%d+$") then return app.keys and app.keys[key] or defaults[key] end
-  local letter = ui.key_label(key):match("^⌃(%u)$")
+  local letter = ui.ctrl_letter(ui.key_label(key))
   if letter then
     local raw = string.char(letter:byte() - 64)
     return app.keys and app.keys[raw] or defaults[raw]
   end
-  if key == "↵" or key == "Enter" then return "open" end
+  if key == tostring(G.key_enter) or key == "Enter" then return "open" end
 end
 
 -- Avoid building the command list (and evaluating its callbacks) on every repaint.
@@ -634,9 +635,9 @@ end
 
 local function selection_hints(app)
   return {
-    { "Ctrl+C", app.copy_label or "Copy", short = "Copy", action = "copy", icon = "" },
+    { "Ctrl+C", app.copy_label or "Copy", short = "Copy", action = "copy", icon = tostring(G.copy) },
     { app.send_with_ctrl_p and "Ctrl+P" or "Ctrl+V", app.send_label or "Send to work pane",
-      short = "Send", action = "paste_work", icon = "" },
+      short = "Send", action = "paste_work", icon = tostring(G.paste) },
   }
 end
 
@@ -651,11 +652,11 @@ local function draw_page(self, frame, w, h)
   if self.filter_prompt and (self.filter_prompt ~= field or field.value ~= "") then self.filter_prompt = nil end
   if source then
     if self.counter ~= false and (source.display or source.due or source:reading()) then counter = source:counter() end
-    message = self.edit_notice or (source.message and (source.message .. " · ⌃R to retry"))
+    message = self.edit_notice or (source.message and (source.message + G.sep + (G.key_ctrl + "R to retry")))
     hints = { { "/", source.provider.title, "info", short = "Search" } }
     if source.ready and source.results:current() then
       hints[#hints + 1] = ui.move_hint
-      hints[#hints + 1] = { "↵", source:open_label(), "success", action = "open" }
+      hints[#hints + 1] = { tostring(G.key_enter), source:open_label(), "success", action = "open" }
     end
     hints[#hints + 1] = { "Esc", "Back to filter", "muted", action = "quit" }
     for _, hint in ipairs(source.provider.hints or {}) do hints[#hints + 1] = hint end
@@ -712,11 +713,11 @@ local function draw_page(self, frame, w, h)
         where and where.kind ~= "local" and ui.host and ui.host.label(where) or nil)
       local retry = ui.refreshable(self) and self:binding("\18") == "refresh"
         and (text:find("^Can't ") or (styled and message.style == "danger"))
-        and not text:find("⌃R", 1, true) and " · ⌃R Retry" or ""
+        and not text:find(G.key_ctrl + "R", 1, true) and " " .. (G.sep + (G.key_ctrl + "R Retry")) or ""
       -- Shorten the message itself so the retry key always stays in view.
       local room = math.max(8, w - 6 - ui.width(retry))
       if ui.width(text) > room then text = ui.fit_head(text, room) end
-      notice = { text = "⚠ " .. text .. retry, style = styled and message.style or "warning" }
+      notice = { text = G.alert + text .. retry, style = styled and message.style or "warning" }
       message = notice
     end
     if notice and message == notice then
@@ -1447,7 +1448,7 @@ function ui.palette_items(app)
   local items, seen = {}, {}
   local function add(item)
     if not item.label or item.label == "" then return end
-    if seen.cut and item.action ~= "cut" and ui.key_label(item.key):match("^⌃X") then return end
+    if seen.cut and item.action ~= "cut" and ui.key_label(item.key):find(ui.key_label("Ctrl+X"), 1, true) == 1 then return end
     local id = item.id or item.action or item.label
     if skip_command[item.action] then return end
     -- Explicit commands own their label and section. Their footer control
@@ -1478,7 +1479,7 @@ function ui.palette_items(app)
     hints = { ui.refresh_hint }
     for _, hint in ipairs(app.source.provider.hints or {}) do hints[#hints + 1] = hint end
     if app.source.ready and app.source.results:current() then
-      hints[#hints + 1] = { "↵", app.source:open_label() }
+      hints[#hints + 1] = { tostring(G.key_enter), app.source:open_label() }
     end
   else
     hints, actions = ui.resolve(app.hints, app), ui.resolve(app.actions, app)
@@ -1494,7 +1495,7 @@ function ui.palette_items(app)
       local action = hint_action(app, hint)
       if action then
         local label = (ui.caption(ui.text(hint[2])))
-        if hint.needs_space then label = label .. " · Needs more space" end
+        if hint.needs_space then label = label + G.sep + "Needs more space" end
         add { label = label, short = hint.short, key = hint[1], section = hint.section or "Current view",
           action = action, checked = hint.checked }
       end
@@ -1511,7 +1512,7 @@ function ui.palette_items(app)
   end
   if app.on_details then
     add { label = ui.details_hint[2], key = ui.details_hint[1], action = "details", section = "Current view",
-      icon = app.icons ~= false and "" or nil }
+      icon = app.icons ~= false and tostring(G.info) or nil }
   end
   if ui.refreshable(app) and not app.source then
     local key = app:binding("\18") == "refresh" and "Ctrl+R" or nil
@@ -1545,7 +1546,7 @@ function app:palette(opts)
     local enabled = item.enabled == nil or ui.resolve(item.enabled, owner)
     item.disabled = not enabled
     local keys = ui.key_label(item.key)
-    if item.alias then keys = keys .. " · " .. ui.key_label(item.alias) end
+    if item.alias then keys = keys + G.sep + ui.key_label(item.alias) end
     local entry = {
       label = item.label, icon = item.icon, item = item, keys = keys, order = #entries + 1,
       detail = item.disabled and item.reason or keys,
@@ -1600,7 +1601,7 @@ function app:palette(opts)
     return lines
   end }
   local group_hint = { "Tab", "Group", action = "tab", reminder = true, navigation = true }
-  local run_hint = { "↵", "Run", "key", action = "open" }
+  local run_hint = { tostring(G.key_enter), "Run", "key", action = "open" }
   local close_hint = { "Esc", "Close", "key", action = "quit" }
   dialog = ui.app {
     body = ui.column{ list, description, gap = 1 }, card_title = opts.title or self.palette_title or "Actions", footer_divider = false,
@@ -1682,7 +1683,7 @@ function app:prompt(opts)
   local feedback = ui.rows(function()
     local rows = {}
     for i, line in ipairs(lines) do
-      rows[i] = { { (i == 1 and "⚠ " or "  ") .. line, "warning" } }
+      rows[i] = { { (i == 1 and G.alert + "" or "  ") .. line, "warning" } }
     end
     return rows
   end, { hidden = true })
@@ -1820,7 +1821,7 @@ function app:confirm(question, accepted, opts)
     local border = h >= (#detail > 0 and 7 or 5) and cw - 4 >= cancel_button.width + verb_button.width + 1
     local inset = border and 2 or 0
     local iw = math.max(1, cw - inset * 2)
-    local icon = { "▲ ", opts.danger and "danger" or "warning" }
+    local icon = { G.triangle_up + "", opts.danger and "danger" or "warning" }
     local rows = {}
     -- Never truncate a confirmation question. When it wraps, continue the
     -- remaining lines in the scrollable body, including after a resize.

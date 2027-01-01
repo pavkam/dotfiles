@@ -2,6 +2,7 @@ local tasks = {}
 
 function tasks.setup(opts)
   local sidebar = opts.sidebar
+  local G = opts.ui.glyphs
   local panes = {}
   -- The store is the backend's tasks module (docs/tasks.md): here for local
   -- boards, and it forwards to boards on other computers, ssh panes and the master.
@@ -105,7 +106,7 @@ function tasks.setup(opts)
       pane = sidebar.new{
         ui = opts.ui, viewer = opts.root .. "/viewer.lua",
         status = { id = status_id, app = "rex-tasks" },
-        label = decisions and "Decisions" or "📋 Tasks",
+        label = decisions and "Decisions" or G.clipboard + "Tasks",
         full_height = true, ratio = 0.58,
       }
       panes[status_id] = pane
@@ -117,7 +118,7 @@ function tasks.setup(opts)
       return pane.toggle(ctx, source, existing)
     end
     local folder = repository or (ssh and ssh.cwd) or cwd
-    local detail = project and ("#" .. project .. (args.title and " · " .. args.title or ""))
+    local detail = project and (args.title and ("#" .. project) + G.sep + args.title or "#" .. project)
       or folder:match("([^/]+)/*$") or folder
     local place = board ~= "local" and board or (ssh and ssh.label) or ctx.server
     return pane.open(ctx, source, { board = board,
@@ -130,7 +131,7 @@ function tasks.setup(opts)
       source_label = source.label or "terminal", source_pane_name = opts.ui.pane_name(rex, source),
       source_program = opts.ui.pane_program(rex, source) },
       { focus = not keep_open and not (args and args.handoff), cwd = cwd,
-        detail = place and (place .. " · " .. detail) or detail })
+        detail = place and place + G.sep + detail or detail })
   end
 
   rex.action{

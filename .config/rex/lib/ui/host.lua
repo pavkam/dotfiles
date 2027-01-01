@@ -466,7 +466,7 @@ function host.apply_layer(place, layer)
   end
   place.via = place.via or {}
   place.via[#place.via + 1] = layer
-  place.chain = (place.chain or place.label or "?") .. " › " .. (layer.label or "?")
+  place.chain = (place.chain or place.label or "?") .. " " .. ui.glyphs.chevron_right:pad() .. (layer.label or "?")
   if layer.kind == "container" then place.kind = "container" end
   place.label = layer.label or place.label
   if layer.kind == "container" then place.cwd, place.cwd_source = layer.workdir, layer.workdir and "exec" or "home" end
@@ -593,7 +593,7 @@ function host.where(rex_host, block, previous, opts)
   place.layers, place.confidence, place.title_text = layers, confidence, text
   place.title_identity, place.discovered_at = identity, discovered_at
   if confidence == "outer" and title_host and title_host ~= host.remote_hostname(rex_host, place) then
-    place.chain = place.label .. " › ?"
+    place.chain = place.label .. " " .. ui.glyphs.chevron_right:pad() .. "?"
   end
   -- A remote "sudo -i" shell reports its own user in the title.
   if title_user and place.user and title_user ~= place.user and not place.privileged then
@@ -934,8 +934,6 @@ end
 
 -- One host badge for every plugin -------------------------------------------
 
--- Standalone loads (Files' location.lua in tests) have no theme.
-if ui.register_icon then ui.register_icon("rex_host", 0xF0E7, "ϟ", "!") end
 local badge_styles = { ["local"] = "success", ssh = "accent", container = "special", rex = "info", unreachable = "warning" }
 local badge_icons = { ["local"] = "local", ssh = "host", container = "remote", rex = "rex_host", unreachable = "warning" }
 
@@ -996,7 +994,11 @@ function host.label(where, width)
 end
 
 -- The arrow that says how the data is reached: "SSH → rigbox", "Rex → devbox".
-host.arrows = { ssh = "SSH → ", rex = "Rex → " }
+host.arrows = setmetatable({}, { __index = function(_, mode)
+  local G = ui.glyphs
+  if mode == "ssh" then return "SSH" + G.arrow_right + "" end
+  if mode == "rex" then return "Rex" + G.arrow_right + "" end
+end })
 local function arrow_text(where, mode, budget)
   local arrow = where.arrow or host.arrows[mode]
   local is_local = where.kind == "local" and not where.rex and not where.privileged and not where.chain
@@ -1051,7 +1053,7 @@ function host.route(where, width, opts)
   end
   if mode == "ssh" and opts.origin ~= false then
     local origin = ui.remote
-      and { text = "Rex → " .. shown_name(), icon = glyph("rex_host", icons), style = "info", mode = "rex" }
+      and { text = "Rex" + ui.glyphs.arrow_right + shown_name(), icon = glyph("rex_host", icons), style = "info", mode = "rex" }
       or { text = opts.name and opts.name ~= "" and opts.name or "Local", icon = glyph("local", icons), style = "success",
         mode = "local" }
     if used(segments) + used({ origin }) <= budget then table.insert(segments, 1, origin) end

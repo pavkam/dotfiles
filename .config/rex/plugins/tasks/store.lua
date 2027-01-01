@@ -1,5 +1,6 @@
 -- A local board can wait 12 seconds for the lock before it even starts
 -- reading the snapshot. Allow time for both, including after a long poll.
+local ui = ...
 local store = {}
 
 function store.options(input, remote, wait)
@@ -16,7 +17,7 @@ end
 function store.fetch(exec, argv, options, view)
   local result, err = exec(argv, options)
   if not busy(result, err) then return result, err end
-  local notice = view:notify("Task board busy · Retrying", "warning")
+  local notice = view:notify("Task board busy" + ui.glyphs.sep + "Retrying", "warning")
   result, err = exec(argv, options)
   if view.notice == notice then view:notify(nil) end
   return result, err

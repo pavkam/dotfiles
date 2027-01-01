@@ -2,6 +2,8 @@
 local ui = ...
 local M = {}
 local quote = ui.host.quote
+local G = ui.glyphs -- every symbol comes from the toolkit's table, never as a character in a string
+M.glyphs = G
 
 -- SSH-only machines need no entry in Rex's synced server list.
 function M.local_hosts(decode)
@@ -160,14 +162,14 @@ function M.attach(addr, id)
 end
 
 function M.title(label, session)
-  return ui.fit_head(ui.display(label), 48) .. " · " .. ui.fit_head(ui.display(session), 72)
+  return ui.fit_head(ui.display(label), 48) + G.sep + ui.fit_head(ui.display(session), 72)
 end
 
 function M.open_tab(addr, label, session, id)
   local title = M.title(label, session)
   return rex.session.new_window{
     window_label = title, focus = true,
-    layout = { block = { label = "🖥️ " .. title, flavor = "com.superlogical.terminal.shell",
+    layout = { block = { label = G.desktop_pc + title, flavor = "com.superlogical.terminal.shell",
       options = { command = M.attach(addr, id) } } },
   }
 end

@@ -39,11 +39,12 @@ function notes.setup(opts)
   -- opts.mac forces the pasteboard path on or off (tests); otherwise detected.
   mac_override = opts.mac
   local sidebar = opts.sidebar
+  local G = opts.ui and opts.ui.glyphs
   local pane = sidebar.new{
     ui = opts.ui,
     viewer = opts.viewer,
     status = { id = "notes-view", app = "rex-notes" },
-    label = "📝 Notes",
+    label = G and G.memo + "Notes" or "Notes",
     full_height = true, ratio = 0.68,
   }
   local opening = {}

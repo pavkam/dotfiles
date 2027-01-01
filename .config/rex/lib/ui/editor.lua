@@ -1,4 +1,5 @@
 local ui = ...
+local G = ui.glyphs
 local editor = { focusable = true, draggable = true }
 
 -- Positions are byte offsets between characters. Soft wraps are display-only.
@@ -249,7 +250,7 @@ function editor:row_node(i, w, caret)
     local selected = self.active_item == row.item
     if selected then background = self.item_focus and "selection" or "selection_inactive" end
     if row.gutter then
-      parts[1] = { selected and row.start == row.item.start and "❯ " or "  ", self.item_focus and "focus" or "muted" }
+      parts[1] = { selected and row.start == row.item.start and G.prompt_chevron + "" or "  ", self.item_focus and "focus" or "muted" }
     end
   end
   if row.indent then
@@ -274,8 +275,8 @@ function editor:row_node(i, w, caret)
   if rule and not row.soft then
     local room = w - ui.measure(parts) - 1
     if rule.on_open and room >= 2 then
-      local badge = rule.shortcut and rule.shortcut .. " ↗" or "↗"
-      if ui.width(badge) > room then badge = "↗" end
+      local badge = rule.shortcut and rule.shortcut + G.arrow_ne or tostring(G.arrow_ne)
+      if ui.width(badge) > room then badge = tostring(G.arrow_ne) end
       parts[#parts + 1] = { " " .. badge, "accent" }
       room = room - 1 - ui.width(badge)
     end
@@ -368,10 +369,10 @@ function ui.edit_shortcuts(shortcuts)
     { "Drag", "Select text" },
     { "Shift+arrows", "Adjust selection" },
     { "Shift+Home/End", "Select to line edge" },
-    { "Alt+Shift+←/→", "Select by word" },
+    { "Alt+Shift+" .. G.arrow_left .. "/" .. G.arrow_right, "Select by word" },
     { "Ctrl+A", "Select all text" },
     { "Ctrl+C / Ctrl+X", "Copy / cut" },
-    { "⌫ / Del", "Delete selected text, or type to replace it", short = "Delete selection" },
+    { G.key_backspace + "/ Del", "Delete selected text, or type to replace it", short = "Delete selection" },
     { "Ctrl+Z", "Undo the last edit and restore its selection", short = "Undo edit" },
   }
   for _, binding in ipairs(bindings) do shortcuts[#shortcuts + 1] = binding end
@@ -568,7 +569,7 @@ function ui.detail_document(spec)
   return rows
 end
 
-local arrow = " → "
+local function arrow() return " " .. G.arrow_right:pad() end
 
 function rich:prepare(w)
   if not editor.prepare(self, w) then return end
@@ -648,10 +649,10 @@ function rich:prepare(w)
     end
     -- Wrap the new value at its own column when both columns fit. The
     -- old value and arrow share its first row, with padding outside the buffer.
-    local after_indent = field.arrow_at and indent + field.old_column + ui.width(arrow)
+    local after_indent = field.arrow_at and indent + field.old_column + ui.width(arrow())
     if after_indent and self.room - after_indent >= 4 then
       local i = #rows + 1
-      wrap(field.arrow_at + #arrow, field.stop, after_indent)
+      wrap(field.arrow_at + #arrow(), field.stop, after_indent)
       local row = rows[i]
       row.start, row.indent = field.body, indent
       row.pad_at, row.pad = field.arrow_at, field.old_column - field.old_width
@@ -795,7 +796,7 @@ function rich:set_content(paragraphs, keep_position)
       for _, f in ipairs(entries) do
         label_width = math.max(label_width, ui.width(f.label or ""))
         if f.badge then badge_width = math.max(badge_width, ui.width(f.badge)) end
-        icon_width = math.max(icon_width, ui.width(f.icon or "•"))
+        icon_width = math.max(icon_width, ui.width(f.icon or tostring(G.bullet)))
         for i, cell in ipairs(f.cells or {}) do
           widths[i] = math.max(widths[i] or 0, ui.width(cell[1]))
         end
@@ -809,7 +810,7 @@ function rich:set_content(paragraphs, keep_position)
         if f.gap and lines > 0 then paragraph("") end
         local start = lines > 0 and pos + 1 or pos
         local spans = f.label and { { f.label, f.label_style or "muted", copy_skip = f.label_copy_skip }, "  " } or {}
-        local field = { group = group, start = start, body = start + (f.label and #f.label + 2 or 0), icon = f.icon or "•",
+        local field = { group = group, start = start, body = start + (f.label and #f.label + 2 or 0), icon = f.icon or tostring(G.bullet),
           labelled = f.label ~= nil, column_heading = f.column_heading, continuation = f.continuation,
           on_open = f.on_open, multiline = f.label and f.label:find("[\r\n\t]"),
           width = ui.width(f.label or ""), icon_style = f.icon_style, icon_width = icon_width, label_width = label_width,
@@ -830,7 +831,7 @@ function rich:set_content(paragraphs, keep_position)
         if f.transition then
           local old = tostring(f.transition.before)
           spans[#spans + 1] = old
-          spans[#spans + 1] = { arrow, "muted" }
+          spans[#spans + 1] = { arrow(), "muted" }
           spans[#spans + 1] = { tostring(f.transition.after), "accent" }
           if not old:find("[%c]") then
             field.arrow_at, field.old_width, field.old_column = field.body + #old, ui.width(old), old_column

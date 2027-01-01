@@ -1,12 +1,13 @@
 local ui = ...
+local G = ui.glyphs
 
 -- One short-lived notice per app, drawn in the footer's message slot. The
 -- run loop calls app:expire_notice(now) and the frame asks ui.notice_message.
 local kinds = {
-  success = { icon = "✓", style = "success", ttl = 4 },
-  info = { icon = "ℹ", style = "info", ttl = 4 },
-  warning = { icon = "⚠", style = "warning", ttl = 6 },
-  error = { icon = "✗", style = "danger" },
+  success = { icon = G.check, style = "success", ttl = 4 },
+  info = { icon = G.info_mark, style = "info", ttl = 4 },
+  warning = { icon = G.alert, style = "warning", ttl = 6 },
+  error = { icon = G.cross_mark, style = "danger" },
   progress = { style = "accent" },
 }
 local spinner = ui.spinner("braille", 0.1)
@@ -16,7 +17,7 @@ ui.notice_clock = function() return os.time() end
 
 -- Raw input for the common modifier names used in an action's key label.
 local function action_keys(label)
-  local letter = label:match("^Ctrl%+(%a)$") or label:match("^⌃(%a)$")
+  local letter = label:match("^Ctrl%+(%a)$") or ui.ctrl_letter(label, "%a")
   if letter then
     local byte = letter:lower():byte()
     return { [string.char(byte - 96)] = true, ["[" .. byte .. ";5u"] = true }
@@ -25,7 +26,8 @@ local function action_keys(label)
 end
 
 local function key_caption(label)
-  return (label:gsub("^Ctrl%+(%a)$", "⌃%1"))
+  local letter = label:match("^Ctrl%+(%a)$")
+  return letter and G.key_ctrl + letter or label
 end
 
 -- text nil clears the notice. options: kind, ttl (seconds, false to keep),
@@ -103,10 +105,10 @@ function ui.notice_message(app)
   local notice = app.notice
   if not notice then return end
   local kind = kinds[notice.kind]
-  local icon = kind.icon or notice.frame or spinner:frame(0)
+  local icon = tostring(kind.icon or notice.frame or spinner:frame(0))
   local text = icon .. " " .. (notice.kind == "error" and ui.readable_error(notice.text) or notice.text)
   if notice.action then
-    text = text .. " · " .. key_caption(notice.action.key) .. " " .. (notice.action.label or "Undo")
+    text = text + G.sep + (key_caption(notice.action.key) .. " " .. (notice.action.label or "Undo"))
   end
   return { text = text, style = kind.style }
 end

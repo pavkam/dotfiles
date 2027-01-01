@@ -1,11 +1,34 @@
 local ui = ...
 
 -- The key legend, notices and divider at the bottom of every screen.
-local hint_separator = " • "
-local roomy_separator = "  •  "
-local hint_separator_width = ui.width(hint_separator)
-local extra_gap = ui.width(roomy_separator) - hint_separator_width
+local G = ui.glyphs
 local single_row_hints = 8
+
+-- What depends on the icon set is built again when the set changes.
+local function per_icon_set(build)
+  local built, built_for
+  return function()
+    local set = ui.icon_set()
+    if built_for ~= set then built, built_for = build(), set end
+    return built
+  end
+end
+
+local separators = per_icon_set(function()
+  local hint, roomy = " " .. G.bullet .. " ", "  " .. G.bullet .. "  "
+  return { hint = hint, roomy = roomy, hint_width = ui.width(hint), extra_gap = ui.width(roomy) - ui.width(hint) }
+end)
+
+-- A literal piece of text as a Lua pattern.
+local function plain(text) return (text:gsub("%p", "%%%0")) end
+
+-- A glyph as the replacement text of gsub.
+local function as_replacement(glyph) return (tostring(glyph):gsub("%%", "%%%%")) end
+
+-- The letter of a Ctrl key as a label writes it ("⌃R"), or nil. class: a pattern class, "%u" by default.
+function ui.ctrl_letter(label, class)
+  return tostring(label):match("^" .. plain(tostring(G.key_ctrl)) .. "(" .. (class or "%u") .. ")$")
+end
 
 -- One key notation for footers, help and the palette: ⌃X, ↵, Esc, Tab, and ⌥X only on macOS.
 -- Set ui.mac to override the platform guess.
@@ -19,14 +42,17 @@ local key_labels = { [true] = {}, [false] = {} }
 function ui.key_label(key)
   key = tostring(key or "")
   if ui.mac == nil then ui.mac = detect_mac() end
+  local set = ui.icon_set()
   local cache = key_labels[not not ui.mac]
-  local label = cache[key]
+  if cache.set ~= set then cache.set, cache.labels = set, {} end
+  local label = cache.labels[key]
   if label then return label end
-  label = ui.display(key):gsub("Ctrl%+", "⌃"):gsub("Control%+", "⌃")
-  if ui.mac then label = label:gsub("Alt%+", "⌥"):gsub("Option%+", "⌥") end
-  label = label:gsub("%f[%w]Enter%f[%W]", "↵"):gsub("%f[%w]Return%f[%W]", "↵")
-    :gsub("⎋", "Esc"):gsub("%f[%w]Escape%f[%W]", "Esc")
-  cache[key] = label
+  local ctrl, alt, enter = as_replacement(G.key_ctrl), as_replacement(G.key_alt), as_replacement(G.key_enter)
+  label = ui.display(key):gsub("Ctrl%+", ctrl):gsub("Control%+", ctrl)
+  if ui.mac then label = label:gsub("Alt%+", alt):gsub("Option%+", alt) end
+  label = label:gsub("%f[%w]Enter%f[%W]", enter):gsub("%f[%w]Return%f[%W]", enter)
+    :gsub(plain(tostring(G.key_escape)), "Esc"):gsub("%f[%w]Escape%f[%W]", "Esc")
+  cache.labels[key] = label
   return label
 end
 
@@ -35,8 +61,8 @@ end
 function ui.hint_priority(hint)
   if hint.priority then return hint.priority end
   local key = ui.key_label(hint[1])
-  if key == "Esc" or key == "⌃R" then return 0 end
-  if key == "F3" or key == "↵" or hint.checked ~= nil then return 1 end
+  if key == "Esc" or key == ui.key_label("Ctrl+R") then return 0 end
+  if key == "F3" or key == ui.key_label("Enter") or hint.checked ~= nil then return 1 end
   if hint.reminder then return 3 end
   return 2
 end
@@ -47,7 +73,7 @@ function ui.with_core_hints(hints, close, refresh, details)
   for _, hint in ipairs(hints) do
     local key = ui.key_label(hint[1])
     if key:match("^Esc") then close = false end
-    if key == "⌃R" or hint.action == "refresh" then refresh = false end
+    if key == ui.key_label("Ctrl+R") or hint.action == "refresh" then refresh = false end
   end
   if not close and not refresh and not details then return hints end
   local result = {}
@@ -59,7 +85,7 @@ function ui.with_core_hints(hints, close, refresh, details)
 end
 
 function ui.toggle_mark(checked)
-  return checked and "●" or "○"
+  return tostring(checked and G.dot or G.idle)
 end
 
 -- A false state is still a toggle. Only nil uses the ordinary shortcut ink.
@@ -69,11 +95,16 @@ function ui.shortcut_style(checked, ink)
 end
 
 -- Actions leads, followed by navigation, then core commands (F keys in numerical order).
-local footer_order = { ["⌃P"] = 1, Tab = 2, ["/"] = 3, Type = 3, ["↵"] = 5, Esc = 6 }
-local arrows = { "↑", "↓", "←", "→" }
+local footer_order = per_icon_set(function()
+  return { [ui.key_label("Ctrl+P")] = 1, Tab = 2, ["/"] = 3, Type = 3, [ui.key_label("Enter")] = 5, Esc = 6 }
+end)
+local arrows = per_icon_set(function()
+  return { tostring(G.arrow_up), tostring(G.arrow_down), tostring(G.arrow_left), tostring(G.arrow_right) }
+end)
 local function footer_rank(key, number)
-  if footer_order[key] then return footer_order[key] end
-  for _, arrow in ipairs(arrows) do
+  local order = footer_order()
+  if order[key] then return order[key] end
+  for _, arrow in ipairs(arrows()) do
     if key:find(arrow, 1, true) then return 4 end
   end
   return number and 7 or 8
@@ -121,19 +152,20 @@ local function footer_columns(groups, across, columns, last_limit, dense)
     group.indent = prefixes[col] - group.prefix
     widths[col] = math.max(widths[col] or 0, group.indent + group.width)
   end
-  for col = 2, across do starts[col] = starts[col - 1] + widths[col - 1] + hint_separator_width end
+  local separator = separators()
+  for col = 2, across do starts[col] = starts[col - 1] + widths[col - 1] + separator.hint_width end
   local roomy = dense and across > 1
   for i, group in ipairs(groups) do
     local col = (i - 1) % across + 1
     local limit = i == #groups and last_limit or columns
     local spare = limit - (starts[col] + group.indent + group.width - 1)
     if spare < 0 then return end
-    if spare < extra_gap * (col - 1) then roomy = false end
+    if spare < separator.extra_gap * (col - 1) then roomy = false end
   end
   if roomy then
-    for col = 2, across do starts[col] = starts[col] + extra_gap * (col - 1) end
+    for col = 2, across do starts[col] = starts[col] + separator.extra_gap * (col - 1) end
   end
-  return starts, roomy and roomy_separator or hint_separator
+  return starts, roomy and separator.roomy or separator.hint
 end
 
 local function footer_grid(groups, columns, last_limit, max_rows, dense)
@@ -150,13 +182,15 @@ end
 
 -- Route clicks through the same binding as the key, including field-specific
 -- overrides. A hint with its own action always takes precedence.
-local footer_keys = { ["↵"] = "\r", Tab = "\t", ["↓"] = "[B", ["↑"] = "[A" }
+local footer_keys = per_icon_set(function()
+  return { [ui.key_label("Enter")] = "\r", Tab = "\t", [tostring(G.arrow_down)] = "[B", [tostring(G.arrow_up)] = "[A" }
+end)
 local function footer_hit(options, hint, row, first, last)
   if not options.hits then return end
   local label = ui.key_label(hint[1])
   local action = hint.action or (label == "Esc" and "quit" or nil)
-  local key = footer_keys[label] or label:match("^F%d+$")
-  local letter = label:match("^⌃(%u)$")
+  local key = footer_keys()[label] or label:match("^F%d+$")
+  local letter = ui.ctrl_letter(label)
   if letter then key = string.char(letter:byte() - 64) end
   if action or key then
     options.hits[#options.hits + 1] = { row = row, first = first, last = last,
@@ -235,7 +269,7 @@ local function footer_hints(hints, columns, options, count_width, max_rows, spar
     end
   end
   local lines, used = {}, 0
-  local separator = gap or hint_separator
+  local separator = gap or separators().hint
   local gap_width = ui.width(separator)
   for i, group in ipairs(groups) do
     local col = (i - 1) % across + 1

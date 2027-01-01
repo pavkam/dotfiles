@@ -423,6 +423,21 @@ for kind, glyphs in pairs({
   tree = { "🌳", "🌳", "Y" }, pencil_tip = { "✏️", "✏️", "e" }, puzzle = { "🧩", "🧩", "+" }, desktop_pc = { "🖥️", "🖥️", "D" },
   clock_four = { "🕓", "🕓", "t" }, chain = { "🔗", "🔗", "@" }, lock = { "🔒", "🔒", "!" }, shuffle = { "🔀", "🔀", "x" },
   camera = { "📸", "📸", "o" }, scroll = { "📜", "📜", "=" }, chart_up = { "📈", "📈", "^" }, cog = { "⚙️", "⚙️", "*" },
+  -- Files: the icon of each kind of file (lib/ui/files.lua) and the fold marks of its tree. The kinds that a
+  -- language icon above already draws (lang_python, lang_ruby, lang_java, lang_git, gear, file, folder) are reused.
+  ft_lua = { 0xE826, "▫", "-" }, ft_js = { 0xE781, "▫", "-" }, ft_ts = { 0xE8CA, "▫", "-" }, ft_swift = { 0xE755, "▫", "-" },
+  ft_rust = { 0xE7A8, "▫", "-" }, ft_go = { 0xE724, "▫", "-" }, ft_c = { 0xE771, "▫", "-" }, ft_cpp = { 0xE7A3, "▫", "-" },
+  ft_csharp = { 0xE7B2, "▫", "-" }, ft_php = { 0xE73D, "▫", "-" }, ft_zig = { 0xE8EF, "▫", "-" }, ft_elixir = { 0xE7CD, "▫", "-" },
+  ft_shell = { 0xEBCA, "▫", "-" }, ft_html = { 0xE736, "▫", "-" }, ft_css = { 0xE749, "▫", "-" }, ft_json = { 0xEB0F, "▫", "-" },
+  ft_lock = { 0xEA75, "▫", "-" }, ft_sql = { 0xEACE, "▫", "-" }, ft_markdown = { 0xE73E, "▫", "-" }, ft_pdf = { 0xF1C1, "▫", "-" },
+  ft_word = { 0xF1C2, "▫", "-" }, ft_sheet = { 0xF1C3, "▫", "-" }, ft_slides = { 0xF1C4, "▫", "-" }, ft_image = { 0xF1C5, "▫", "-" },
+  ft_audio = { 0xF1C7, "▫", "-" }, ft_video = { 0xF1C8, "▫", "-" }, ft_archive = { 0xF1C6, "▫", "-" }, ft_font = { 0xF031, "▫", "-" },
+  ft_docker = { 0xE7B0, "▫", "-" }, ft_make = { 0xEA85, "▫", "-" },
+  fold_open = { 0xF47C, "⌄", "v" }, fold_closed = { 0xF460, "›", ">" },
+  -- The toolkit itself (lib/ui): powerline segment ends, chevrons of pagers and breadcrumbs, notice marks, the Rex host mark.
+  powerline_right = { 0xE0B0, "›", ">", before = 0, after = 0 }, powerline_left = { 0xE0B2, "‹", "<", before = 0, after = 0 },
+  chevron_left = { "‹", "‹", "<" }, chevron_right = { "›", "›", ">" }, paste = { 0xF0EA, "⎘", "p" },
+  info_mark = { "ℹ", "ℹ", "i" }, cross_mark = { "✗", "✗", "x" }, triangle_up = { "▲", "▲", "!" }, rex_host = { 0xF0E7, "ϟ", "!" },
 }) do ui.register_icon(kind, glyphs[1], glyphs[2], glyphs[3], glyphs) end
 
 local icon_set

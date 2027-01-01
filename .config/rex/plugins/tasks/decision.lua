@@ -9,6 +9,7 @@
 return function(ui, options)
   -- Tasks draws its own geometric vocabulary, so it always takes the unicode icon set.
   local function glyph(kind) return ui.glyphs[kind]:text("unicode") end
+  local G = ui.glyphs
   local id, task, save = options.id
   -- Why the shown task can't be saved, a changed task that waits for the draft,
   -- and the recipient that the person has seen or confirmed for this draft.
@@ -130,7 +131,7 @@ return function(ui, options)
     current.prompt = { spec.prompt }
     current.compact = { spec.prompt, "", { "#" .. id .. "  " .. (task.title or ""), "title" } }
     if task.description and task.description:find("%S") and task.description ~= spec.prompt then
-      local context = { "Task · " .. task.description, "muted" }
+      local context = { "Task" + G.sep + task.description, "muted" }
       current.prompt[2], current.prompt[3], current.compact[4] = "", context, context
     end
     question.top, question.text = 1, current.prompt
@@ -190,7 +191,7 @@ return function(ui, options)
     unconfirmed = nil
     if not read.data.destination then
       problem = "Your save may have arrived. This task no longer needs a decision."
-    elseif read.data.version == version then hint("Not saved yet · ⌃S Save again", "Not saved yet")
+    elseif read.data.version == version then hint("Not saved yet" + G.sep + G.key_ctrl + "S Save again", "Not saved yet")
     else hint("The task changed. Check it before you save again", "The task changed") end
   end
 
@@ -241,7 +242,7 @@ return function(ui, options)
     local reason = unconfirmed and not save.pending and "Save not confirmed" or task and problem
     trouble.hidden = not reason
     if reason then
-      local retry = { { unconfirmed and "⌃R Check" or "⌃R Retry", "info" } }
+      local retry = { { unconfirmed and G.key_ctrl + "R Check" or G.key_ctrl + "R Retry", "info" } }
       trouble.left = { { glyph("alert") .. " " .. reason, "warning" } }
       trouble.right = width >= ui.measure(trouble.left) + ui.measure(retry) + 3 and retry or nil
       fixed = fixed + 1
@@ -292,7 +293,7 @@ return function(ui, options)
   local function unavailable(reason)
     header.left = { { glyph("alert") .. " Task #" .. id .. " unavailable", "warning" } }
     question.text = { reason and reason:find("%S") and reason or "Task board unavailable" }
-    destination.left = { { glyph("refresh") .. " ⌃R Retry", "info" } }
+    destination.left = { { glyph("refresh") .. " " .. (G.key_ctrl + "R Retry"), "info" } }
   end
 
   local function questions(item)
@@ -322,7 +323,7 @@ return function(ui, options)
     if not item.destination then return "This task no longer needs a decision" end
     local specs = questions(item)
     if not specs or not item.version or not item.recipient_version then
-      return "Incomplete decision details. Press ⌃R to retry."
+      return "Incomplete decision details. Press " .. (G.key_ctrl + "R to retry.")
     end
     return nil, specs
   end
@@ -378,7 +379,7 @@ return function(ui, options)
     on_success = function() form.closed = true end,
     on_error = function(reason)
       form:notify(nil)
-      if not unconfirmed then form.edit_notice = "Not saved · " .. reason end
+      if not unconfirmed then form.edit_notice = "Not saved" + G.sep + reason end
     end,
   }
   local function too_small() return hint("Enlarge the pane to save", "Too small") end
@@ -431,15 +432,15 @@ return function(ui, options)
       self.edit_notice = waiting[task and 2 or 1]
       return true
     end
-    if unconfirmed then self.edit_notice = "⌃R Check the last save first" return true end
-    if not task or problem then self.edit_notice = "⌃R Reload the question first" return true end
+    if unconfirmed then self.edit_notice = G.key_ctrl + "R Check the last save first" return true end
+    if not task or problem then self.edit_notice = G.key_ctrl + "R Reload the question first" return true end
     local answers = {}
     for i, page in ipairs(pages) do
       local value, missing, short = answer(page)
       if not value then
         if page.selected.other then page.writing = true end
         show(i)
-        local message = (#pages > 1 and "Question " .. i .. " · " or "") .. missing
+        local message = #pages > 1 and ("Question " .. i) + G.sep + missing or missing
         self.edit_notice = ui.width(message) + 5 <= (self.width or 80) and message or short
         return true
       end

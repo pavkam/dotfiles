@@ -1,7 +1,8 @@
 local ui = ...
+local G = ui.glyphs
 
 local function collapsed_tab(label, at, icon)
-  if icon then return icon end
+  if icon then return tostring(icon) end
   if at then return label:sub(at, at), 1 end
   return label:match(ui.utf8_char) or ""
 end
@@ -128,20 +129,19 @@ function ui.tabs(opts)
       total = 0
       for i, item in ipairs(self.items) do
         local meta = type(item) == "table" and item or {}
-        local icon = self.icons ~= false and meta.icon
+        -- An icon given as a Glyph brings the room it needs; a plain string keeps one space.
+        local glyph = ui.is_glyph(meta.icon) and meta.icon or nil
+        local icon = self.icons ~= false and (glyph and tostring(glyph) or meta.icon)
+        local gap = glyph and icon and glyph:pad():sub(#icon + 1) or " "
         -- The active tab keeps its full label beside the others' icons.
         local label, at = ui.caption(ui.item_label(item), mode > 2 and mode ~= 6 and meta.short)
         if mode == 6 and i ~= self.index then
           label, at = collapsed_tab(label, at, icon)
         elseif icon and mode == 6 then
-          -- A Nerd Font glyph overhangs its cell, so it needs a second space to clear the label.
-          local gap = ui.icon_set() == "nerd" and "  " or " "
           label, at = icon .. gap .. label, at and at + #icon + #gap
         elseif icon and (mode == 1 or mode == 3) then
           label, at = icon .. "  " .. label, at and at + #icon + 2
         elseif icon and mode == 4 then
-          -- A Nerd Font glyph overhangs its cell, so it needs a second space to clear the label.
-          local gap = ui.icon_set() == "nerd" and "  " or " "
           label, at = icon .. gap .. label, at and at + #icon + #gap
         end
         names[i], positions[i] = label, at
@@ -157,7 +157,7 @@ function ui.tabs(opts)
       local item = self.items[self.index]
       local meta = type(item) == "table" and item or {}
       local label, at = ui.caption(ui.item_label(item))
-      local icon = iconic and meta.icon
+      local icon = iconic and meta.icon and tostring(meta.icon)
       if icon and ui.width(icon .. " " .. label) + 6 <= w then label, at = icon .. " " .. label, at and at + #icon + 1 end
       local count = self.index .. "/" .. #self.items
       local room = w - 8
@@ -167,10 +167,10 @@ function ui.tabs(opts)
       local first, last = self.index > 1, self.index < #self.items
       -- An arrow selects the tab it points to.
       local size = ui.width(label) + 2
-      bar[2] = ui.label{ text = { first and " ‹ " or "   ", "accent" }, width = 3, tab = first and self.index - 1 }
+      bar[2] = ui.label{ text = { first and " " .. G.chevron_left:pad() or "   ", "accent" }, width = 3, tab = first and self.index - 1 }
       bar[3] = ui.label{ spans = ui.caption_spans(label, active and at, active and "tab_text" or "muted"), width = size,
         align = "center", background = active and "tab_background" or nil, tab = self.index }
-      bar[4] = ui.label{ text = { last and " › " or "   ", "accent" }, width = 3, tab = last and self.index + 1 }
+      bar[4] = ui.label{ text = { last and " " .. G.chevron_right:pad() or "   ", "accent" }, width = 3, tab = last and self.index + 1 }
       if ui.width(count) + 1 <= w - size - 6 then
         bar[5] = ui.label{ text = { " " .. count, "muted" }, width = ui.width(count) + 1 }
       end
@@ -240,7 +240,7 @@ function ui.tabs(opts)
 end
 
 function ui.load_more_row(label, err)
-  local rows = { { { "↓  " .. (label or "Load more"), "accent" } } }
+  local rows = { { { G.arrow_down .. "  " .. (label or "Load more"), "accent" } } }
   if err then rows[2] = { { err, "warning" } } end
   return rows
 end
@@ -290,7 +290,7 @@ function ui.records(opts)
           lines[#lines + 1] = ui.table_record(spans, w, active, focused)
         else
           local background = active and (focused and "selection" or "selection_inactive") or nil
-          local gutter = { active and n == 1 and "❯ " or "  ", focused and "focus" or "muted" }
+          local gutter = { active and n == 1 and G.prompt_chevron + "" or "  ", focused and "focus" or "muted" }
           if spans.draw or spans.axis then
             lines[#lines + 1] = ui.row{ height = 1,
               ui.label{ text = gutter, width = 2, background = background }, spans }
@@ -355,7 +355,7 @@ function ui.tree(opts)
       local guide = ui.fit_tail(node.guide, math.max(0, w - badge - gutter - 10))
       local mark_x = 3 + badge
       node.disclosure_x = mark_x + gutter + ui.width(guide)
-      local prefix = guide .. (node.children and (folded(node) and "▸ " or "▾ ") or "  ")
+      local prefix = guide .. (node.children and (folded(node) and G.collapsed + "" or G.expanded + "") or "  ")
       local marked
       if view.multiple then marked = view:is_marked(node.id) end
       return ui.list_row(w, label, selected, focus, marked, view.compact_marks, prefix), mark_x
@@ -368,7 +368,7 @@ function ui.tree(opts)
         local line = opts.render_branch and opts.render_branch(node, selected)
           or { { node.icon and node.icon .. " " or "", "warning" }, { node.label, "title" },
             { "  " .. #node.children, "muted" } }
-        table.insert(line, 1, { folded(node) and "▸ " or "▾ ", "accent" })
+        table.insert(line, 1, { folded(node) and G.collapsed + "" or G.expanded + "", "accent" })
         table.insert(line, 1, { guide, "muted" })
         node.disclosure_x = ui.width(guide) + 3
         return { line }

@@ -49,12 +49,15 @@ function Glyph:join(text, set) return self:pad(set) .. tostring(text) end
 
 -- The latest results of "text + glyph", by text, so that a second + can carry on from one. Evaluating the
 -- right side of that second + can make joins of its own, so it keeps a few.
-local pending, order, oldest = {}, {}, 1
+local pending, latest, order, oldest, serial = {}, {}, {}, 1, 0
 local function remember(text, after)
-  pending[text] = after
-  order[#order + 1] = text
-  if #order > 32 then
-    pending[order[oldest]] = nil
+  serial = serial + 1
+  pending[text], latest[text] = after, serial
+  order[#order + 1] = { text = text, serial = serial }
+  if #order - oldest >= 32 then
+    local gone = order[oldest]
+    -- The same text joined again later stays: only its latest join may be forgotten.
+    if latest[gone.text] == gone.serial then pending[gone.text], latest[gone.text] = nil, nil end
     order[oldest] = false
     oldest = oldest + 1
   end

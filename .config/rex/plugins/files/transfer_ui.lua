@@ -40,7 +40,7 @@ function M.new(ui, fs, icons)
   -- Says why the rows below are old, after a read that failed.
   local function stale_notice(failure)
     return ui.status{ hidden = true, left = function()
-      return { { "⚠ Not up to date · " .. ui.readable_error(failure() or ""), "warning" } }
+      return { { G.alert + "Not up to date" + G.sep + ui.readable_error(failure() or ""), "warning" } }
     end }
   end
   -- In place of rows that were never read.
@@ -52,7 +52,7 @@ function M.new(ui, fs, icons)
   -- Only shorten the exact native label produced by directory_panes.publish.
   local function pane_name(pane)
     local directory = ui.fit_head(ui.display(pane.loc.path:match("[^/]+$") or "/"), 32)
-    if pane.label == "📁 Files · " .. directory .. " · " .. pane.id:sub(-8) then return directory end
+    if pane.label == G.folder_closed + "Files" + G.sep + directory + G.sep + pane.id:sub(-8) then return directory end
     return pane.label or ""
   end
 
@@ -97,7 +97,7 @@ function M.new(ui, fs, icons)
         -- A custom pane name leads; the default one only repeats the folder.
         local name, directory = pane_name(pane), ui.display(pane.loc.path:match("[^/]+$") or "/")
         local place = where(pane, here)
-        if name ~= "" and name ~= directory then return name .. " · " .. place end
+        if name ~= "" and name ~= directory then return name + G.sep + place end
         return place
       end,
         style = function(pane) return select(2, where(pane, here)) == 1 and "success" or "muted" end },
@@ -145,7 +145,7 @@ function M.new(ui, fs, icons)
         stale.hidden = not (known and failure) or h < 3
         if not known then panes.empty = no_rows(page:observed("panes")) end
       end,
-      hints = { { "↵", "Choose", "success", action = "open" },
+      hints = { { tostring(G.key_enter), "Choose", "success", action = "open" },
         { "Esc", "Back", "muted", action = "quit" } },
     }
     app:push(picker)
@@ -306,7 +306,7 @@ function M.new(ui, fs, icons)
           local entry = directory and view:current()
           return fs.format(entry and { host = loc.host, path = entry.path } or loc)
         end,
-        hints = directory and { { "↵", "Inspect", action = "open" }, ui.close_hint } or { ui.close_hint },
+        hints = directory and { { tostring(G.key_enter), "Inspect", action = "open" }, ui.close_hint } or { ui.close_hint },
       }
       app:push(page)
       if directory then
@@ -366,9 +366,9 @@ function M.new(ui, fs, icons)
         parts[#parts + 1] = {name, selected and "selected" or "text"}
         if note ~= "" then parts[#parts + 1] = {note, style or "muted", width = room, align = "right"} end
         if split_name(item, w) then
-          return {parts, {{"→ ", "muted"}, {ui.fit_tail(item.renamed, w - 2), "accent"}}}
+          return {parts, {{G.arrow_right:pad(), "muted"}, {ui.fit_tail(item.renamed, w - 2), "accent"}}}
         elseif item.renamed then
-          parts[#parts + 1] = {" → ", "muted"}
+          parts[#parts + 1] = {" " .. G.arrow_right:pad(), "muted"}
           parts[#parts + 1] = {item.renamed, "accent"}
         end
         return {parts}
@@ -416,12 +416,12 @@ function M.new(ui, fs, icons)
     local manifest = ui.section{ title = "Items" }
     local warning = ui.label{ style = "warning", height = 1 }
     local function overwrite_notice(w)
-      local prefix = "Overwrite " .. #jobs .. " · "
+      local prefix = ("Overwrite " .. #jobs) + G.sep + ""
       local room = w - ui.width(prefix) - 3
       local source, destination = host_name(spec.source.loc), host_name(spec.destination.loc)
       if room < 4 then return "Overwrite " .. #jobs end
       local left = math.min(ui.width(source), math.max(math.floor(room / 2), room - ui.width(destination)))
-      return prefix .. ui.fit_head(source, left) .. " → " .. ui.fit_tail(destination, room - left)
+      return prefix .. (ui.fit_head(source, left) + G.arrow_right + ui.fit_tail(destination, room - left))
     end
     page = ui.app{
       host = app.host,
@@ -439,7 +439,7 @@ function M.new(ui, fs, icons)
         if checking then
           warning.text = ui.fit_head(checking[1], w)
         elseif removing then
-          local prefix = "Permanent · " .. #jobs .. " · "
+          local prefix = "Permanent" + G.sep + tostring(#jobs) + G.sep + ""
           warning.text = prefix .. ui.fit_tail(host_name(spec.source.loc), w - ui.width(prefix))
         elseif replace then
           warning.text = h >= 6 and w >= 35 and "Overwrites existing files or links." or overwrite_notice(w)
@@ -458,7 +458,7 @@ function M.new(ui, fs, icons)
           items.hidden = h < work.height + 2
         end
         local hint = page.focus == items and (removing and "Enter to inspect" or "Enter for paths") or G.arrow_up .. G.arrow_down .. " to review"
-        manifest.detail = #jobs > 1 and items:counter() .. " · " .. hint or hint
+        manifest.detail = #jobs > 1 and items:counter() + G.sep + hint or hint
         -- Let the column collapse heading gaps before clipping the list.
         local fixed = 1 + (heading.hidden and 0 or heading.compact_height) + (peers.hidden and 0 or peers.height)
           + (warning.hidden and 0 or 1) + (manifest.hidden and 0 or manifest.compact_height) + work.height

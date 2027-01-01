@@ -3,7 +3,7 @@
 -- Allowed in code: ASCII, the typography of prose (… — – “ ” ‘ ’), box drawing and block elements (U+2500-259F)
 -- and braille (U+2800-28FF), which are drawing primitives. Comments may say anything.
 -- Run with: busted (from .config/rex)
-local migrated = { "plugins/start_menu" }
+local migrated = { "plugins/start_menu", "plugins/tasks", "plugins/activity", "plugins/notes", "plugins/browser", "plugins/mesh", "plugins/tmux", "plugins/agent_usage", "plugins/files", "lib/ui", "lib", "lib/dot", "lib/dot/sys", "lib/dot/tools" }
 
 -- The registry is the one file that has the symbols, the demo shows them off, the cat is a drawing.
 local exempt = { ["lib/ui/theme.lua"] = true, ["lib/ui/demo.lua"] = true, ["plugins/start_menu/cat.lua"] = true }

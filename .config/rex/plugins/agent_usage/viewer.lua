@@ -1,5 +1,6 @@
 local ui = ui or dofile(rex.args.ui_path or os.getenv("HOME") .. "/.config/rex/lib/ui.lua")
 local panes = ui:viewer_panes(rex)
+local G = ui.glyphs -- every symbol comes from the toolkit's table, never as a character in a string
 local unpack = table.unpack or unpack
 
 local agents = {
@@ -28,7 +29,7 @@ local function allowance_style(remaining)
   return "success"
 end
 
-local scan = assert(loadfile(ui.plugin_dir() .. "scan.lua"))(rex, agents, ui.local_time)
+local scan = assert(loadfile(ui.plugin_dir() .. "scan.lua"))(rex, agents, ui.local_time, G)
 local function host_badge(available)
   return ui.host.badge(ui.host.here(), math.max(available + 4, ui.host.badge_min), nil, "This machine")
 end
@@ -252,10 +253,10 @@ local screen = ui.app{
   body = ui.column{ header, ui.column{ grid, spacer, details }, updated },
   focus = grid,
   footer_order = { "Ctrl+P", "Esc", "Ctrl+C", "Ctrl+R", "Enter" },
-  hints = { { "↵", "Open agent details", short = "Open", action = "open" } },
+  hints = { { tostring(G.key_enter), "Open agent details", short = "Open", action = "open" } },
   selection_value = function() return copy_usage(grid:current()) end,
   copy_label = "Copy agent usage",
-  message = function() return problem and problem .. " · ⌃R to retry" end,
+  message = function() return problem and problem + G.sep + (G.key_ctrl + "R to retry") end,
   on_layout = function(_, width, height)
     header.hidden = height < 6
     updated.hidden = height < 7
@@ -284,7 +285,7 @@ local screen = ui.app{
 }
 
 local function open_agent(_, selected)
-  local result, err = panes.open(ui.pane_title("📊 Usage", selected.label), { detail_agent = selected.id })
+  local result, err = panes.open(ui.pane_title(G.chart_bar + "Usage", selected.label), { detail_agent = selected.id })
   if not result then screen:notify(err or "Cannot open agent details", "error") end
 end
 

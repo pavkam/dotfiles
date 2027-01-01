@@ -2,12 +2,13 @@ local M = {}
 
 function M.setup(opts)
   local sidebar = opts.sidebar
+  local G = opts.ui.glyphs
   local forward = dofile((opts.viewer:gsub("viewer%.lua$", "forward.lua")))
   local pane = sidebar.new{
     ui = opts.ui,
     viewer = assert(opts.viewer, "Pass the absolute path to viewer.lua"),
     status = { id = "activity", app = "rex-activity" },
-    label = "📊 Activity",
+    label = G.chart_bar + "Activity",
     full_height = true, ratio = opts.ratio or 0.62,
   }
 

@@ -7,6 +7,7 @@ return function(ui, owner, opts)
   local dialog
   -- Tasks draws its own geometric vocabulary, so it always takes the unicode icon set.
   local function glyph(kind) return ui.glyphs[kind]:text("unicode") end
+  local G = ui.glyphs
   -- The same repository can have a board on several computers.
   local function key(board) return (board.board or "") .. ":" .. board.repository end
   local function open(board)
@@ -20,9 +21,14 @@ return function(ui, owner, opts)
     if board.projects == 0 then return "None" end
     return board.projects .. (board.projects == 1 and " project" or " projects")
   end
+  local function joined(notes)
+    local text = notes[1] or ""
+    for i = 2, #notes do text = text + G.sep + notes[i] end
+    return text
+  end
   local list = ui.table{
     wheel_select = true, center_empty = true, loading = true, empty = { title = "No boards found",
-      actions = { { "⌃O", "Choose a folder" } } },
+      actions = { { G.key_ctrl + "O", "Choose a folder" } } },
     id_of = key,
     search_text = function(board) return board.name .. " " .. board.path .. " " .. (board.board or "") end,
     columns = {
@@ -53,8 +59,8 @@ return function(ui, owner, opts)
     elseif board.here then notes[#notes + 1] = "this pane's folder" end
     if open(board) then notes[#notes + 1] = "open now" end
     -- A narrow card shows the path here only, so the notes give way first.
-    while #notes > 1 and ui.width(table.concat(notes, " · ")) > w do table.remove(notes) end
-    return { { { ui.fit_tail(table.concat(notes, " · "), w), "muted" } } }
+    while #notes > 1 and ui.width(joined(notes)) > w do table.remove(notes) end
+    return { { { ui.fit_tail(joined(notes), w), "muted" } } }
   end, { height = 1 })
   local rows = 6
   dialog = ui.app{
@@ -64,7 +70,7 @@ return function(ui, owner, opts)
     keys = { ["\15"] = "folder", ["[111;5u"] = "folder" },
     hints = function()
       local hints = {}
-      if list:current() then hints[1] = { "↵", "Open", "success", action = "open", priority = 0 } end
+      if list:current() then hints[1] = { tostring(G.key_enter), "Open", "success", action = "open", priority = 0 } end
       hints[#hints + 1] = { "Ctrl+O", "Choose folder", short = "Folder", action = "folder", priority = 1 }
       hints[#hints + 1] = list.query ~= "" and ui.clear_filter_hint or { "Esc", "Close", "key", action = "quit", priority = 0 }
       return hints
@@ -90,7 +96,7 @@ return function(ui, owner, opts)
   end }, function(found, state)
     list.loading = false
     if state.error then
-      list.empty = { title = state.error, actions = { { "⌃O", "Choose a folder" } } }
+      list.empty = { title = state.error, actions = { { G.key_ctrl + "O", "Choose a folder" } } }
       if #list.items > 0 then dialog:notify(state.error, "warning") end
       return
     end

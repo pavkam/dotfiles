@@ -104,7 +104,7 @@ function M.setup(opts)
     local command = directories.command(opts.ui.command(viewer, args, ctx.server))
     return assert(opts.ui.open_pane(rex, {
       anchor = source.block_id, position = "column", ratio = 0.5,
-      label = "📁 Files", cwd = directory.path, command = command,
+      label = opts.ui.glyphs.folder_closed + "Files", cwd = directory.path, command = command,
     }))
   end
   rex.action{

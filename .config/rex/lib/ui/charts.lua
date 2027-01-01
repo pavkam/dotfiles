@@ -1,4 +1,5 @@
 local ui = ...
+local G = ui.glyphs
 
 -- Chips are filled labels with half-block caps, so a row of them reads as
 -- separate rounded pills. Fills are palette names, indexes or #RRGGBB, since
@@ -31,7 +32,7 @@ function ui.legend(items, style)
   local spans = {}
   for i, item in ipairs(items) do
     if i > 1 then spans[#spans + 1] = "  " end
-    spans[#spans + 1] = { "■ ", { fg = item[2] } }
+    spans[#spans + 1] = { G.square + "", { fg = item[2] } }
     spans[#spans + 1] = { item[1], item.style or style or "text" }
   end
   return spans
@@ -424,7 +425,7 @@ function ui.spark_spans(samples, width, opts)
     local v = finite(samples[i]) and math.max(0, samples[i]) or 0
     local f = ceiling > 0 and math.min(1, v / ceiling) or 0
     local level = math.ceil(f * #levels)
-    if level == 0 then spans[#spans + 1] = { "·", "faint" }
+    if level == 0 then spans[#spans + 1] = { tostring(G.sep), "faint" }
     else spans[#spans + 1] = { levels[level], opts.ramp and ui.ramp_style(f) or opts.style or "accent" } end
   end
   return spans

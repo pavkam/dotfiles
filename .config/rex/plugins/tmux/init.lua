@@ -8,6 +8,7 @@ local function answer(value, why, detail)
 end
 
 local function choices(bridge, cache, refresh)
+  local G = bridge.glyphs
   local hosts, problem = bridge.inventory()
   if #hosts == 0 then error(problem or "Add an SSH host to Rex or tmux-hosts.json first", 0) end
   local items, targets, missing = {}, {}, {}
@@ -22,7 +23,7 @@ local function choices(bridge, cache, refresh)
         local key = tostring(#items + 1)
         local state = pane.clients == 0 and "Detached" or pane.clients .. " attached"
         item = { id = key, icon = "terminal", title = bridge.title(host.label, pane.session),
-          subtitle = host.id .. " · " .. state .. " · Attach in new tab", detail = pane.command }
+          subtitle = host.id + G.sep + state + G.sep + "Attach in new tab", detail = pane.command }
         seen[pane.session_id], count = item, count + 1
         items[#items + 1] = item
         targets[key] = { host = host, name = pane.session, id = pane.session_id }
@@ -32,7 +33,7 @@ local function choices(bridge, cache, refresh)
     host.status = listing and (count .. (count == 1 and " session" or " sessions")) or (refresh and "Unavailable" or "Checking…")
   end
   local status = problem
-  if #missing > 0 then status = (refresh and "Unavailable · " or "Checking · ") .. table.concat(missing, ", ") end
+  if #missing > 0 then status = (refresh and "Unavailable" or "Checking") + G.sep + table.concat(missing, ", ") end
   items[#items + 1] = { id = "new", title = "New session…", icon = "plus",
     subtitle = #items == 0 and "Start a session on an SSH host" or nil }
   items[#items + 1] = { id = "refresh", title = "Refresh sessions", subtitle = status, icon = "clock" }

@@ -65,7 +65,7 @@ local function agent_tabs()
         break
       end
     end
-    result[i] = { label = label, icon = tostring(agent_glyph(agent.name)) }
+    result[i] = { label = label, icon = agent_glyph(agent.name) }
   end
   return result
 end

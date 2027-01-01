@@ -1,4 +1,5 @@
 local ui = ...
+local G = ui.glyphs
 
 -- A one-row control. build(self, w, focus) returns its node.
 local function single(opts, build, handle)
@@ -50,7 +51,7 @@ function ui.metric_spans(metrics, w, icons)
     end
     return spans
   end
-  local spans = render(false, " · ")
+  local spans = render(false, " " .. G.sep:pad())
   if ui.measure(spans) <= w then return spans end
   spans = render(true, "  ")
   if ui.measure(spans) <= w then return spans end
@@ -74,7 +75,7 @@ end
 
 function ui.item_summary(icon, color, name, detail, columns)
   name = ui.display(name)
-  detail = detail and detail ~= "" and " · " .. ui.display(detail) or ""
+  detail = detail and detail ~= "" and " " .. (G.sep + ui.display(detail)) or ""
   local min_name = math.min(4, ui.width(name))
   if ui.width(detail) + min_name > columns then detail = "" end
   if ui.width(icon .. detail) + min_name > columns then icon = "" end
@@ -150,9 +151,9 @@ function ui.rule(opts)
     local tree = ui.row{ ui.label{ spans = left, width = used > 0 and math.min(room, used + 1) or 0 },
       ui.fill{ style = style } }
     if size > 0 then
-      tree[3] = ui.label{ text = "", style = ui.selection.edge, width = 1 }
+      tree[3] = ui.label{ text = tostring(G.powerline_left), style = ui.selection.edge, width = 1 }
       tree[4] = ui.label{ spans = badge, align = "center", background = "selection", width = size + 2 }
-      tree[5] = ui.label{ text = "", style = ui.selection.edge, width = 1 }
+      tree[5] = ui.label{ text = tostring(G.powerline_right), style = ui.selection.edge, width = 1 }
     end
     return tree
   end)
@@ -190,11 +191,12 @@ function ui.spark_glyphs(samples, height, ceiling)
     ceiling = 0
     for _, sample in ipairs(samples) do ceiling = math.max(ceiling, sample) end
   end
+  local dot = tostring(G.sep)
   for row = 1, height do
     local glyphs, base = {}, (height - row) * #bars
     for i, sample in ipairs(samples) do
       local level = ceiling > 0 and math.ceil(sample / ceiling * height * #bars) or 0
-      glyphs[i] = level > base and bars[math.min(level - base, #bars)] or row == height and "·" or " "
+      glyphs[i] = level > base and bars[math.min(level - base, #bars)] or row == height and dot or " "
     end
     rows[row] = glyphs
   end

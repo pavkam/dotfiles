@@ -1,4 +1,5 @@
 local ui = ...
+local G = ui.glyphs
 
 -- A chronological tail. Only newly arrived rows animate, never a resize
 -- or a switch to another data source. The heading stays pinned. heading(self, w)
@@ -88,7 +89,7 @@ function ui.operation(opts)
         ui.label{ text = { text, "title" } }, ui.label{ text = { count, style }, width = math.min(w, #count) } }
     end,
     render = function(e, w)
-      return { { e.failed and "× " or "✓ ", e.failed and "danger" or "success" },
+      return { { e.failed and G.cross + "" or G.check + "", e.failed and "danger" or "success" },
         { ui.fit_tail(e.text, w - 2), "text" } }
     end,
   }
@@ -132,7 +133,7 @@ function ui.operation(opts)
   function work:cancel()
     if not self.thread then return end
     self.cancelled = true
-    self.cancel_button.label = "■ Stopping"
+    self.cancel_button.label = G.square + "Stopping"
     self.cancel_button.disabled = true
   end
   function work:start(owner, page, cancel, verb, input, run)
@@ -144,7 +145,7 @@ function ui.operation(opts)
     page:notify(nil)
     self.owner, self.verb, self.input = owner, verb, input
     self.original = { press = cancel.on_press, label = cancel.label, width = cancel.width, focus = page.focus }
-    cancel.label, cancel.width = "■ &Cancel", 12
+    cancel.label, cancel.width = G.square + "&Cancel", 12
     cancel.on_press = function() self:cancel() end
     verb.disabled = true
     if input then input.disabled = true end
@@ -323,8 +324,8 @@ function ui.item_prompt(owner, opts)
       local active = not work.hidden and not work.summary and work.total and item.id == work.done + 1
       local mark, style = item.icon or "", item.icon_style or "muted"
       if result then
-        mark, style = result.failed and "×" or "✓", result.failed and "danger" or "success"
-      elseif active then mark, style = "›", "accent" end
+        mark, style = tostring(result.failed and G.cross or G.check), result.failed and "danger" or "success"
+      elseif active then mark, style = tostring(G.chevron_right), "accent" end
       local prefix = mark ~= "" and mark .. " " or ""
       local note, note_style
       if item.note then note, note_style = item.note() end
@@ -342,8 +343,8 @@ function ui.item_prompt(owner, opts)
     local above = items.top - 1
     local below = count - above - items.visible
     if above == 0 then return "… " .. below .. " more" end
-    if below == 0 then return "↑ " .. above .. " above" end
-    return "↑ " .. above .. "   … " .. below .. " more"
+    if below == 0 then return G.arrow_up + (above .. " above") end
+    return G.arrow_up + (above .. "   … " .. below .. " more")
   end }
   local left = ui.column{ from, source, space, items, overflow }
   function left:arrange(_, h)

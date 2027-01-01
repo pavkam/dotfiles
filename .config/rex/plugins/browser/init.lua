@@ -2,14 +2,15 @@ local browser = {}
 
 function browser.setup(opts)
   local sidebar = opts.sidebar
+  local G = opts.ui.glyphs
   local picker = sidebar.new{
     ui = opts.ui, viewer = opts.root .. "/viewer.lua",
     status = { id = "browser-picker", app = "rex-browser" },
-    label = "🌐 Open URL", ratio = 0.5,
+    label = G.globe + "Open URL", ratio = 0.5,
   }
 
   -- Keep hidden pages attached to their Rex tab so closing the tab also closes them.
-  local label = "🌐 Browser"
+  local label = G.globe + "Browser"
   local function find_browser(window_id)
     local state = assert(rex.session.view{})
     for _, window in ipairs(state.windows) do
@@ -17,7 +18,7 @@ function browser.setup(opts)
         for _, layer in ipairs(window.layers) do
           for _, block in ipairs(layer.blocks or {}) do
             local title = block.label or ""
-            if (title == "media-browser-rex" or title == label or title:find(label .. " · ", 1, true) == 1)
+            if (title == "media-browser-rex" or title == label or title:find(label + G.sep + "", 1, true) == 1)
               and sidebar.is_terminal(block) then return block.block_id, layer end
           end
         end

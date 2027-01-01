@@ -9,7 +9,8 @@ local function style(state) return styles[state] or "muted" end
 
 -- Only the explicit reference to this workflow moves into the breadcrumb.
 -- Bare issue numbers, release versions and other workflows remain in the title.
-local function workflow_title(text, id)
+-- dot: the separator that provider titles carry, as text.
+local function workflow_title(text, id, dot)
   if not id then return text end
   local first, last = text:lower():find("%f[%w_]workflow%s+#" .. id .. "%f[^%w_]")
   if not first or text:sub(last + 1):match("^%.%d") then return text end
@@ -17,8 +18,8 @@ local function workflow_title(text, id)
   local pair = before:sub(-1) .. after:sub(1, 1)
   if pair == "()" or pair == "[]" then before, after = before:sub(1, -2), after:sub(2) end
   before, after = before:gsub("%s+$", ""), after:gsub("^%s+", "")
-  if before == "" then return (after:gsub("^[:|,%-]%s*", ""):gsub("^·%s*", ""):gsub("^—%s*", "")) end
-  if after == "" then return (before:gsub("%s*[:|,%-]$", ""):gsub("%s*·$", ""):gsub("%s*—$", "")) end
+  if before == "" then return (after:gsub("^[:|,%-]%s*", ""):gsub("^" .. dot .. "%s*", ""):gsub("^—%s*", "")) end
+  if after == "" then return (before:gsub("%s*[:|,%-]$", ""):gsub("%s*" .. dot .. "$", ""):gsub("%s*—$", "")) end
   return before .. (after:match("^[:.,]") and "" or " ") .. after
 end
 
@@ -53,7 +54,7 @@ function M.new(ui, rex, target, place, owner_of)
       local ok, data = pcall(rex.json.decode, result.stdout)
       if ok and type(data) == "table" then return data end
     end
-    return { error = "Provider request failed. Press ⌃R to retry." }
+    return { error = "Provider request failed. Press " .. (G.key_ctrl + "R to retry.") }
   end
 
   function host:detect(root, branch, exec)
@@ -248,7 +249,7 @@ function M.new(ui, rex, target, place, owner_of)
           for _, row in ipairs(group.items) do result[#result + 1] = row end
         end
       end
-      apply({ items = result, error = #errors > 0 and table.concat(errors, " · ") or nil })
+      apply({ items = result, error = #errors > 0 and table.concat(errors, " " .. G.sep:pad()) or nil })
     end, sha, refs or "")
   end
 
@@ -289,7 +290,7 @@ function M.new(ui, rex, target, place, owner_of)
       end
     end
     for state, badge in pairs(counts) do
-      badge[1] = "CI " .. state_name(state) .. (badge.count > 1 and " ×" .. badge.count or "") .. "  "
+      badge[1] = "CI " .. state_name(state) .. (badge.count > 1 and " " .. G.cross .. badge.count or "") .. "  "
     end
     -- Name the host once at the head of the row, as the hosted tab does.
     if #spans > 0 and self.project and not (rex.args and rex.args.icons == false) then
@@ -310,7 +311,7 @@ function M.new(ui, rex, target, place, owner_of)
   local function activity_meta(item)
     local info = item.stage or ref_name(item.branch)
     if item.kind == "run" and info == item.title then info = "" end
-    if item.target then info = info .. " → " .. item.target end
+    if item.target then info = info .. " " .. G.arrow_right + item.target end
     if item.kind == "run" then info = (info ~= "" and info .. "  " or "") .. item.sha:sub(1, 8) end
     local meta = { host:status(item.state) }
     if info ~= "" then meta[#meta + 1] = { "  " .. info, "muted" } end
@@ -319,9 +320,9 @@ function M.new(ui, rex, target, place, owner_of)
         meta[#meta + 1] = { "  CI " .. state_name(run.state), style(run.state) }
       end
     end
-    if item.allowed then meta[#meta + 1] = { "  ·  allowed to fail", "muted" } end
-    if item.duration then meta[#meta + 1] = { "  ·  " .. item.duration, "muted" } end
-    if item.updated and item.updated ~= "" then meta[#meta + 1] = { "  ·  " .. ui.timestamp(item.updated), "muted" } end
+    if item.allowed then meta[#meta + 1] = { "  " .. G.sep .. "  allowed to fail", "muted" } end
+    if item.duration then meta[#meta + 1] = { "  " .. G.sep .. "  " .. item.duration, "muted" } end
+    if item.updated and item.updated ~= "" then meta[#meta + 1] = { "  " .. G.sep .. "  " .. ui.timestamp(item.updated), "muted" } end
     return meta
   end
   local function render(item)
@@ -341,7 +342,7 @@ function M.new(ui, rex, target, place, owner_of)
     local names = { reviews = gh and "Pull requests" or "Merge requests", issues = "Issues",
       runs = gh and "Workflow runs" or "Pipelines", activity = "All activity" }
     return {
-      title = host.project.provider .. " · " .. names[section],
+      title = host.project.provider + G.sep + names[section],
       more_label = "More matches",
       open_label = function(row) return row.kind == "run" and "Open run" or "Details " .. G.arrow_down end,
       placeholder = "Search",
@@ -388,7 +389,7 @@ function M.new(ui, rex, target, place, owner_of)
       return visible
     end
     local function summary(row)
-      local spans = row.cached and { { "Cached · ", "muted" } } or {}
+      local spans = row.cached and { { "Cached" + G.sep + "", "muted" } } or {}
       if row.kind ~= "job" then
         local tag = row.kind == "run" and "#" .. row.sequence or host:tag(row)
         spans[#spans + 1] = { tag .. "  ", "accent" }
@@ -405,9 +406,9 @@ function M.new(ui, rex, target, place, owner_of)
         spans[#spans + 1] = { "CI " .. state_name(run.state) .. "  ", style(run.state) }
       end
       spans[#spans + 1] = { row.title, "title" }
-      if row.allowed then spans[#spans + 1] = { "  ·  allowed to fail", "warning" } end
+      if row.allowed then spans[#spans + 1] = { "  " .. G.sep .. "  allowed to fail", "warning" } end
       local ref = row.stage or ref_name(row.branch)
-      if row.target then ref = ref .. " → " .. row.target end
+      if row.target then ref = ref .. " " .. G.arrow_right + row.target end
       if ref ~= "" and ref ~= row.title then spans[#spans + 1] = { "  " .. ref, "muted" } end
       if row.kind == "run" then spans[#spans + 1] = { "  " .. row.sha:sub(1, 8), "muted" } end
       if row.duration then spans[#spans + 1] = { "  " .. row.duration, "muted" } end
@@ -463,7 +464,7 @@ function M.new(ui, rex, target, place, owner_of)
       end,
       render_branch = function(node)
         return { { node.icon .. " ", node.color }, { node.label, "title" },
-          { "  " .. (node.error and (node.known and node.count .. " · Not up to date" or "Unavailable") or node.count),
+          { "  " .. (node.error and (node.known and node.count + G.sep + "Not up to date" or "Unavailable") or node.count),
             node.error and "warning" or "muted" } }
       end,
       render = function(node)
@@ -520,7 +521,7 @@ function M.new(ui, rex, target, place, owner_of)
             collapsed = spec[1] ~= "reviews" or #rows > 5, children = {}, count = #rows, error = section.error,
             url = "https://" .. host.project.host .. "/" .. host.project.path .. spec[5] }
           if #rows < #section.items then group.count = #rows .. " of " .. #section.items end
-          if known and group.error then group.children[1] = notice_node(group.id, "⚠ " .. group.error, group.error) end
+          if known and group.error then group.children[1] = notice_node(group.id, G.alert + group.error, group.error) end
           for _, row in ipairs(rows) do
             group.children[#group.children + 1] = row
           end
@@ -553,7 +554,7 @@ function M.new(ui, rex, target, place, owner_of)
     local notice = ui.status{ hidden = true }
     local function show(data, result)
       if result.error then
-        local text = data and "⚠ Not up to date · " .. result.error or ""
+        local text = data and G.alert + "Not up to date" + G.sep + result.error or ""
         notice.hidden, notice.left = not data, { { text, "warning" } }
         if not data then reader:set_content(ui.lines(result.error, "\n", true)) end
         return
@@ -561,7 +562,7 @@ function M.new(ui, rex, target, place, owner_of)
       local notes = {}
       if data.approximate then notes[#notes + 1] = "Approximate step times" end
       if data.truncated then notes[#notes + 1] = "Earlier output omitted" end
-      notice.hidden, notice.left = #notes == 0, { { table.concat(notes, " · "), "warning" } }
+      notice.hidden, notice.left = #notes == 0, { { table.concat(notes, " " .. G.sep:pad()), "warning" } }
       reader:set_content(ui.lines(data.text or "No output", "\n", true))
     end
     local page = app:push(ui.app{
@@ -630,8 +631,8 @@ function M.new(ui, rex, target, place, owner_of)
       continuation.hidden = not wrap
       continuation.left = { { G.prompt + "", "muted" }, { number, "title" } }
 
-      local name = workflow_title(run.title, id)
-      local detail = workflow_title(run.display_title or "", id)
+      local name = workflow_title(run.title, id, G.sep:text("unicode"))
+      local detail = workflow_title(run.display_title or "", id, G.sep:text("unicode"))
       if name == "" then name, detail = detail, "" end
       title.left = ui.path_spans(name, "title")
       table.insert(title.left, 1, "  ")
@@ -661,7 +662,7 @@ function M.new(ui, rex, target, place, owner_of)
       local group = data[key]
       if not group then return end
       local total = data[key .. "_total"]
-      if total then title = title .. " · " .. total end
+      if total then title = title + G.sep + tostring(total) end
       local rows, notes = {}, {}
       for _, row in ipairs(group.items) do rows[#rows + 1] = entry(row) end
       if group.next_cursor then
@@ -734,11 +735,11 @@ function M.new(ui, rex, target, place, owner_of)
       next_date = nil
       local fields = {}
       if data.state or item.state then
-        fields[1] = { icon = "◐", label = "Status", value = { self:status(data.state or item.state) } }
+        fields[1] = { icon = tostring(G.doing), label = "Status", value = { self:status(data.state or item.state) } }
       end
       if data.additions and data.deletions then
-        fields[#fields + 1] = { icon = "±", label = "Changes", value = {
-          { "+" .. data.additions, "success" }, { "  −" .. data.deletions, "danger" } } }
+        fields[#fields + 1] = { icon = tostring(G.plusminus), label = "Changes", value = {
+          { "+" .. data.additions, "success" }, { "  " .. G.minus .. data.deletions, "danger" } } }
       end
       if data.author and data.author ~= "" then
         fields[#fields + 1] = { icon = "@", label = "Author", value = data.author }
@@ -746,7 +747,7 @@ function M.new(ui, rex, target, place, owner_of)
       local branch, target = data.branch or item.branch, data.target or item.target
       if branch and target then
         fields[#fields + 1] = { icon = branch_glyph, label = "Branches",
-          value = { branch, { " → ", "muted" }, target } }
+          value = { branch, { " " .. G.arrow_right:pad(), "muted" }, target } }
       end
       if item.stage and item.stage ~= "" then
         fields[#fields + 1] = { icon = tostring(G.stack), label = "Stage", value = item.stage }
@@ -780,7 +781,7 @@ function M.new(ui, rex, target, place, owner_of)
         { title = "Checks", fields = checks }, { title = "Steps", fields = steps } }
       if data.files then review_sections(sections, data, item, app, open, git, display) end
       view:set_content(ui.detail_document{
-        title = data.title or item.title, byline = ref .. "  ·  " .. self.project.provider .. "  ·  " .. self.project.path,
+        title = data.title or item.title, byline = ref .. "  " .. G.sep .. "  " .. self.project.provider .. "  " .. G.sep .. "  " .. self.project.path,
         fields = fields, sections = sections,
       }, true)
     end
@@ -844,7 +845,7 @@ function M.new(ui, rex, target, place, owner_of)
     end
     if item.section == "related" then
       view.source_search = {
-        title = "Related activity · " .. (item.branch or item.sha:sub(1, 8)), placeholder = "Search", open = open,
+        title = "Related activity" + G.sep + (item.branch or item.sha:sub(1, 8)), placeholder = "Search", open = open,
         open_label = function(row) return row.kind == "run" and "Open run" or "Details " .. G.arrow_down end, copy = function(row) return row.url end,
         scope = project_scope,
         fetch = function(exec, query)
@@ -859,7 +860,7 @@ function M.new(ui, rex, target, place, owner_of)
             for _, row in ipairs(part and part.items or {}) do rows[#rows + 1] = row end
           end
           return { items = ui.match_items(rows, query, search),
-            problem = #errors > 0 and table.concat(errors, " · ") or nil }
+            problem = #errors > 0 and table.concat(errors, " " .. G.sep:pad()) or nil }
         end,
       }
     end
@@ -883,7 +884,7 @@ function M.new(ui, rex, target, place, owner_of)
         ui.section{ title = "Checks" }, view }
     end
     if item.section == "related" then
-      body = ui.column{ header, ui.label{ text = "Loaded matches · / Search provider · ⌃R Refresh", style = "muted" }, view }
+      body = ui.column{ header, ui.label{ text = "Loaded matches" + G.sep + "/ Search provider" + G.sep + (G.key_ctrl + "R Refresh"), style = "muted" }, view }
     end
     local function selected()
       local active = not list and view:current_item()
@@ -906,7 +907,7 @@ function M.new(ui, rex, target, place, owner_of)
       actions = function()
         local row = current()
         if not row or not row.url or row.url == "" then return {} end
-        return { { label = "Web " .. G.arrow_ne .. " · " .. self:tag(row), key = "Ctrl+O", action = "web", section = "Link" },
+        return { { label = ("Web " .. G.arrow_ne) + G.sep + self:tag(row), key = "Ctrl+O", action = "web", section = "Link" },
           { label = "Copy URL", section = "Link", run = function(owner)
             owner:copy_value(row.url, { label = "URL" })
           end } }
@@ -916,14 +917,14 @@ function M.new(ui, rex, target, place, owner_of)
         local row = current()
         local hints = {}
         local entry = selected()
-        if entry then hints[#hints + 1] = { "↵", entry.action, "success", action = "open" } end
+        if entry then hints[#hints + 1] = { tostring(G.key_enter), entry.action, "success", action = "open" } end
         if list and view:current() then
           local node = view:current()
           local action = node.kind == "run" and "Open run" or "Details " .. G.arrow_down
           if is_run then action = node.children and (view:is_expanded(node) and "Collapse" or "Expand") or "Log" end
-          hints[#hints + 1] = { "↵", action, "success", action = "open" }
+          hints[#hints + 1] = { tostring(G.key_enter), action, "success", action = "open" }
         end
-        if row and row.url and row.url ~= "" then hints[#hints + 1] = { "⌃O", "Web " .. G.arrow_ne, "accent", action = "web" } end
+        if row and row.url and row.url ~= "" then hints[#hints + 1] = { G.key_ctrl + "O", "Web " .. G.arrow_ne, "accent", action = "web" } end
         return hints
       end,
       message = function() return message end,

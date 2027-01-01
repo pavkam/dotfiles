@@ -50,6 +50,7 @@ local function client(layout)
     end,
   }
   local ui = {
+    glyphs = dofile(root .. "/lib/ui.lua").glyphs,
     command = function(viewer, args, remote) return { viewer = viewer, args = args, remote = remote } end,
     pane_name = function() return "agent" end,
   }

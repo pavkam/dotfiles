@@ -1,9 +1,10 @@
 local ui = ...
+local G = ui.glyphs
 
 -- Label, single-line editor, optional matches, then secondary context. The field
 -- keeps focus while navigating matches. Accepting a suggestion is an undoable edit.
 function ui.form_field(opts)
-  local input = ui.field{ value = opts.value, placeholder = opts.placeholder, prefix = "› ",
+  local input = ui.field{ value = opts.value, placeholder = opts.placeholder, prefix = G.prompt + "",
     background = "input", on_submit = opts.on_submit, accept = opts.accept }
   local label = ui.status{ left = { { opts.label or "", "accent" } } }
   local help = type(opts.help) == "table" and opts.help or (opts.help and { opts.help }) or {}
@@ -16,7 +17,7 @@ function ui.form_field(opts)
         if not note then
           spans = { { "│", "divider" } }
         elseif type(note) == "table" then
-          spans = { { (i == h or type(help[i]) ~= "table") and "╰─ " or "├─ ", "divider" }, { (note.icon or "•") .. " ", "accent" } }
+          spans = { { (i == h or type(help[i]) ~= "table") and "╰─ " or "├─ ", "divider" }, { (note.icon or tostring(G.bullet)) .. " ", "accent" } }
           local key = note.label .. "  "
           spans[#spans + 1] = { key, "muted" }
           spans[#spans + 1] = { ui.fit_tail(ui.text(note.value), math.max(0, w - ui.measure(spans))), "muted" }
@@ -35,7 +36,7 @@ function ui.form_field(opts)
         local n = self.top + i - 1
         local row, selected = self.items[n], self.index == n
         lines[i] = ui.label{ background = selected and "selection" or nil, spans = {
-          { selected and "› " or "  ", "accent" }, { row.label or row.value, selected and "selected" or "text" } } }
+          { selected and G.chevron_right + "" or "  ", "accent" }, { row.label or row.value, selected and "selected" or "text" } } }
       end
       return lines
     end,
@@ -159,8 +160,8 @@ function ui.form_field(opts)
       local status, _, failed = self:lookup()
       local hint = status and { { status, "muted" } } or { { "Tab", "key" }, { " complete", "muted" } }
       if status and failed then
-        hint = { { status .. " · ", "warning" }, { "Tab", "key" }, { " retry", "muted" } }
-      elseif failed then table.insert(hint, 1, { "Not up to date · ", "warning" }) end
+        hint = { { status + G.sep + "", "warning" }, { "Tab", "key" }, { " retry", "muted" } }
+      elseif failed then table.insert(hint, 1, { "Not up to date" + G.sep + "", "warning" }) end
       if ui.width(opts.label or "") + ui.measure(hint) + 2 <= w then label.right = hint end
     end
     local extra = h - (label.hidden and 1 or 2)

@@ -124,7 +124,7 @@ local function replace(root, page, width, height)
   for _, name in ipairs(ui.sys.modules) do package.loaded[name] = saved[name] end
   rex.args = args
   local message = tostring(err):match("^[^\n]*"):gsub("^.-([^/]+%.lua[:%d])", "%1")
-  page:notify("Reload failed · " .. message, "error")
+  page:notify("Reload failed" + ui.glyphs.sep + message, "error")
   page.needs_frame = true
 end
 

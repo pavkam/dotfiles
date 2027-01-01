@@ -3,6 +3,7 @@
 return function(ui)
   -- Tasks draws its own geometric vocabulary, so it always takes the unicode icon set.
   local function glyph(kind) return ui.glyphs[kind]:text("unicode") end
+  local G = ui.glyphs
   local limits = { default = 60, maximum = 525600, fields = {
     { key = "progress_minutes", label = "In progress" },
     { key = "review_minutes", label = "In review" },
@@ -63,7 +64,7 @@ return function(ui)
       for i, form in ipairs(forms) do
         local minutes, message = limits.parse(form.input.value)
         if not minutes then
-          shown, invalid, dialog.focus = i, form.field.label .. " · " .. message, form.input
+          shown, invalid, dialog.focus = i, form.field.label + G.sep + message, form.input
           return
         end
         if minutes ~= (record[form.field.key] or 0) then request[form.field.key], changed = minutes, true end
@@ -123,7 +124,7 @@ return function(ui)
     end }
     local cancel = ui.button{ label = "&Cancel", width = 10, on_press = function() owner:pop() end }
     local save = ui.button{ label = "&Save", width = 8, on_press = submit }
-    local name = "Time limits · " .. (lane and "Lane" or "Project") .. " #" .. target.id .. " " .. target.title
+    local name = "Time limits" + G.sep + (lane and "Lane" or "Project") .. " #" .. target.id .. " " .. target.title
     local title = ui.label{ text = name, style = "title", bold = true }
     local note = ui.rows(function() return note_lines end)
     local feedback = ui.rows(function() return feedback_lines end)
@@ -216,7 +217,7 @@ return function(ui)
         owner:pop()
         opts.saved()
       end,
-      on_error = function(message) refused = message .. " · ⌃R Reload" end,
+      on_error = function(message) refused = message + G.sep + G.key_ctrl + "R Reload" end,
     }
     -- Nothing is kept: a version from an earlier card may be old.
     dialog:observe("limits", { key = opts.key, stale = math.huge, keep = 0, fetch = read }, apply)
@@ -227,7 +228,7 @@ return function(ui)
       local width = math.max(1, cw - (border and 4 or 0))
       feedback_lines, note_lines = {}, {}
       local failed = page:observed("limits").error
-      local problem = failed and failed .. " · ⌃R Retry" or invalid or refused
+      local problem = failed and failed + G.sep + G.key_ctrl + "R Retry" or invalid or refused
       for i, line in ipairs(problem and ui.wrap_words(ui.text(problem), math.max(1, width - 2)) or {}) do
         feedback_lines[i] = { { (i == 1 and glyph("alert") .. " " or "  ") .. line, "warning" } }
       end
