@@ -47,7 +47,7 @@ start-menu() {
 
 typeset -gi _start_menu_soon=0
 if [[ -o interactive && -z $START_MENU_DONE ]] &&
-   [[ -f $_start_menu_config ]] && (( ${#${(M)${(f)"$(<$_start_menu_config)"}:#menu:*}} )) &&
+   [[ -f $_start_menu_config && $'\n'"$(<$_start_menu_config)" == *$'\nmenu:'* ]] &&
    (( $+commands[python3] )); then
   export START_MENU_DONE=1   # nested shells skip it
   _start_menu_soon=1
