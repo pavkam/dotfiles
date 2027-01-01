@@ -18,7 +18,8 @@ menu:
     depth: 3
     exclude: [node_modules]
 
-  # Coding agents offered in the toggle above the list (Tab/Shift-Tab or tap). The last choice
+  # Coding agents offered in the toggle above the list (Tab/Shift-Tab or tap; the icon is the harness's, chosen by
+  # the program in `run`). The last choice
   # is remembered for each repository. Only installed ones show, after "shell" (just cd).
   # Leave this out to detect claude, codex, opencode, cursor-agent and pi.
   # agents:
@@ -26,7 +27,6 @@ menu:
   #     run: claude
   #   - name: codex
   #     run: codex --full-auto
-  #     icon: "\ue7a8"     # optional Nerd Font glyph on the toggle
 
   # Recent Claude Code and Codex sessions; pick one to resume it in its folder.
   sessions:

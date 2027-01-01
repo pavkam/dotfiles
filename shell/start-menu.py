@@ -26,7 +26,7 @@ from contextlib import contextmanager
 # Settings, scanning and remembering choices are shared with the Rex viewer.
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), os.pardir, ".config", "rex", "backend"))
 from rexbackend import settings
-from rexbackend.start_menu import (AUTO_BASE, AUTO_MAX, CONFIG, ConfigError, HOME, ICON_NAMES, KIND, menu_section, SESS_BASE, SESS_MAX, agent_for,
+from rexbackend.start_menu import (AUTO_BASE, AUTO_MAX, CONFIG, ConfigError, HOME, ICON_NAMES, KIND, menu_section, program_of, SESS_BASE, SESS_MAX, agent_for,
                                    blend, folder_agents, folder_info, folders_problem, gather, load_cache, load_config,
                                    load_state, mark_live, pick, save_cache, short)
 
@@ -194,7 +194,12 @@ class Line:
         return out, spans
 
 AGENT_COLORS = {"shell": 114, "claude": 209, "codex": 117, "cursor": 75, "opencode": 183, "pi": 221}
-AGENT_ICONS = {"claude": "✻", "codex": "\uf121", "cursor": "\uf245", "opencode": "\uf44f", "pi": "π", "shell": "\uf489"}
+
+def agent_glyph(cfg, name):
+    """The harness icon of an agent: the same glyphs as the Rex views, chosen by the program it runs."""
+    program = next((a.get("program") for a in cfg["agents"] if a["name"] == name), None) or program_of("", name)
+    return ICON_NAMES.get(program, ICON_NAMES["agent"])[0]
+
 
 class Cat:
     """A 14×4 tabby living in the header. It loops through a little routine forever: blinks,
@@ -401,8 +406,7 @@ class UI:
 
     def agent_icon(self, name):
         """An agent's glyph and colour; Nerd Font glyphs draw past their cell, so they get an extra space."""
-        icon = next((a.get("icon") for a in self.cfg["agents"] if a["name"] == name and a.get("icon")), None)
-        icon = icon or AGENT_ICONS.get(name, ICON["agent"][0])
+        icon = agent_glyph(self.cfg, name)
         if not self.cfg["icons"]:
             return name[:1], AGENT_COLORS.get(name, 146), ""
         wide = any(0xE000 <= ord(ch) <= 0xF8FF or ord(ch) >= 0xF0000 for ch in icon)
@@ -520,7 +524,7 @@ class UI:
         icons = self.cfg["icons"]
         chips = []
         for i, a in enumerate(self.cfg["agents"]):
-            icon = a.get("icon") or AGENT_ICONS.get(a["name"], ICON["agent"][0])
+            icon = agent_glyph(self.cfg, a["name"])
             col = AGENT_COLORS.get(a["name"], 146)
             # Nerd Font glyphs (private use area) draw past their cell, so they get an extra space.
             gap = "  " if any(0xE000 <= ord(ch) <= 0xF8FF or ord(ch) >= 0xF0000 for ch in icon) else " "
