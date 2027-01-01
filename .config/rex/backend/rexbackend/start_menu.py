@@ -101,7 +101,7 @@ def parse_groups(cfg):
     """Groups of the menu's own entries: menu.groups, and menu.items as the group "Shortcuts".
     Home and the dotfiles are always listed, so an entry that only opens them is dropped."""
     groups = []
-    loose = as_list(cfg.get("items", cfg.get("commands")))        # "commands" is the older name
+    loose = as_list(cfg.get("items"))
     for i, g in enumerate(([{"title": SHORTCUTS, "items": loose}] if loose else []) + as_list(cfg.get("groups"))):
         where = f"groups[{i}]" if i >= (1 if loose else 0) else "items"
         if not isinstance(g, dict):
@@ -143,9 +143,6 @@ def load_config():
         if installed(str(a["run"])):
             agents.append({"name": str(a.get("name") or a["run"]), "run": str(a["run"]),
                            "program": program_of(a.get("program") or a["run"]), "resume": str(a.get("resume") or "")})
-    legacy = repos.get("command")         # older configs: repositories.command
-    if legacy and not any(a["run"] == legacy for a in agents):
-        agents.insert(0, {"name": str(legacy).split()[0], "run": str(legacy), "program": program_of(legacy)})
     agents.insert(0, {"name": "shell", "run": "", "program": "shell"})
     sessions, hide = cfg.get("sessions", "auto"), []
     if isinstance(sessions, dict):
@@ -676,7 +673,7 @@ def remember_agent(state, folder, agent):
 def agent_for(cfg, state, folder=None):
     """The agent that opens folder: its own, else the one used last, else the first real one."""
     names = [a["name"] for a in cfg["agents"]]
-    last = {"none": "shell"}.get(state.get("agent"), state.get("agent"))   # "none" was the old name
+    last = state.get("agent")
     return next((a for a in (folder_agents(state).get(folder), last) if a in names), names[1 if len(names) > 1 else 0])
 
 def folders_problem(cfg, repos):

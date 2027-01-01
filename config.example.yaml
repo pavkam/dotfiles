@@ -1,5 +1,5 @@
-# Settings for this computer. Copy to ~/.dotfiles/config.yaml (git ignores it), or let
-# `dot config migrate` build it from the older places. Check it with `dot config check`.
+# Settings for this computer. Copy to ~/.dotfiles/config.yaml (git ignores it).
+# Check it with `dot config check`.
 # Every section is optional. The paths and names in it belong to this computer.
 
 # ── Start menu ───────────────────────────────────────────────────────────────

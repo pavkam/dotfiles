@@ -23,7 +23,7 @@ dot() {
 dot install [SECTION ...]    Apply the local checkout
 dot upgrade [SECTION ...]    Fast-forward, then apply the selected sections
 dot sections                 List installer sections
-dot config [show|check|edit|get KEY|migrate|path]
+dot config [show|check|edit|get KEY|path]
                              Settings of this computer (config.yaml)
 
 Install and upgrade apply all sections by default. Add --skip-packages

@@ -65,31 +65,6 @@ class AgentHooks(unittest.TestCase):
                 self.assertGreater(hook["timeout"], 30)
             self.assertEqual(len([s for s in self.commands("SessionEnd") if 'waiting" settled' in s]), 1)
 
-    def test_upgrade_removes_blocking_question_hook_but_preserves_neighbor(self):
-        def legacy(action):
-            return {"type": "command", "command": f"/bin/sh -c '\"$HOME/.agents/hooks/notify\" {action} claude || true'"}
-
-        mine = {"type": "command", "command": "my-permission-hook", "timeout": 12}
-        custom = legacy("ask")
-        custom["command"] += " && my-script"
-        settings = {"hooks": {
-            "PermissionRequest": [
-                {"hooks": [legacy("blocked")]},
-                {"matcher": "AskUserQuestion", "hooks": [legacy("ask"), mine]},
-            ],
-            "PostToolUse": [{"hooks": [legacy("resumed"), custom]}],
-        }}
-        self.write(settings)
-        self.update()
-        self.assertEqual(json.loads(self.backup.read_text()), settings)
-        permission, question = self.read()["hooks"]["PermissionRequest"]
-        self.assertTrue(permission["hooks"][0]["async"])
-        self.assertEqual(question, {"matcher": "AskUserQuestion", "hooks": [mine]})
-        resumed, unmodified = self.commands("PostToolUse")
-        self.assertIn('waiting" settled claude', resumed)
-        self.assertEqual(unmodified, custom["command"])
-        self.assertEqual(self.update(), "")
-
     def test_an_older_form_changes_where_it_stands(self):
         other = {"matcher": "startup", "hooks": [{"type": "command", "command": "other"}]}
         self.write({"theme": "dark", "hooks": {"SessionStart": [
@@ -121,8 +96,8 @@ class AgentHooks(unittest.TestCase):
     def test_hooks_that_are_no_longer_wanted_go(self):
         self.update()
         good, settings = self.read(), self.read()
-        gone = "/bin/sh -c '\"$HOME/.agents/hooks/notify\" blocked claude || true'"
-        mine = {"type": "command", "command": "echo .agents/hooks/notify"}
+        gone = "/bin/sh -c '\"$HOME/.agents/hooks/waiting\" asked claude || true'"
+        mine = {"type": "command", "command": "echo .agents/hooks/waiting"}
         settings["hooks"]["PreToolUse"] = [{"hooks": [{"type": "command", "command": gone}]}]
         settings["hooks"]["Stop"].insert(0, {"hooks": [mine, {"type": "command", "command": gone}]})
         settings["hooks"]["Mine"] = []

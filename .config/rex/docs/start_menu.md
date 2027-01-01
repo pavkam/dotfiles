@@ -11,7 +11,7 @@ Opens a repository, a command or a recent agent session from a new shell. The RE
 | `items.lua` | Pure Lua | The groups and their order, which rows to list and what a search finds, in ranked order |
 | `cat.lua` | Rex | The animated cat in tall panes |
 | `backend/rexbackend/start_menu.py` | Python [backend](backend.md) | The menu section of config.yaml, repository and session scans, the scan cache, remembered choices |
-| `backend/rexbackend/settings.py` | Python backend | Reads and migrates `~/.dotfiles/config.yaml`, shared by every tool |
+| `backend/rexbackend/settings.py` | Python backend | Reads `~/.dotfiles/config.yaml`, shared by every tool |
 | `shell/start-menu.py` | Python | The terminal menu for shells outside Rex, on the same backend module |
 
 Home and the dotfiles checkout come from the backend, not from the settings. They stay on top of the folders and don't count towards `repositories.count`.

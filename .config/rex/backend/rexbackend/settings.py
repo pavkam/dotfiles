@@ -4,8 +4,6 @@
   settings show                 every setting as JSON
   settings get KEY.PATH         one setting (JSON), exit 1 when it is not set
   settings check                parse the file and report what is wrong
-  settings migrate [--dry-run]  build config.yaml from the older places (menu.yaml, ~/.zshenv.local,
-                                mesh/openclaw.json, rex/task-boards.json) and move them to a backup
   settings refresh              rewrite the files that zsh and Lua read (see DERIVED)
 
 Sections: menu, mesh, tasks, shell. See config.example.yaml in the dotfiles. Code reads
@@ -15,9 +13,7 @@ Only the standard library is used, so any python3 can run this.
 import json
 import os
 import re
-import shutil
 import sys
-import time
 
 HOME = os.path.expanduser("~")
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -365,229 +361,6 @@ def refresh(force=False):
     return True
 
 
-# ── migration ────────────────────────────────────────────────────────────────
-ENV_SETTINGS = {
-    "MESH_HOST": ("mesh.host", str),
-    "MESH_HOSTS": ("mesh.hosts", lambda v: re.findall(r"[^\s,]+", v)),
-    "MESH_MACHINE": ("mesh.machine", json.loads),
-    "REX_TASKS_MASTER": ("tasks.master", str),
-    "DOTFILES_UPDATE_CHECK": ("shell.update_check", lambda v: v != "0"),
-    "DOTFILES_UPDATE_INTERVAL": ("shell.update_interval", int),
-    "DOTFILES_UPDATE_SNOOZE": ("shell.update_snooze", int),
-    "DOTFILES_CAT": ("shell.cat", lambda v: v != "0"),
-}
-
-
-def _put(tree, key, value):
-    *parents, last = key.split(".")
-    for part in parents:
-        tree = tree.setdefault(part, {})
-    tree[last] = value
-
-
-def legacy_paths():
-    config = os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config")
-    return {
-        "menu": os.environ.get("START_MENU_CONFIG") or os.path.join(config, "start-menu", "menu.yaml"),
-        "env": os.path.join(os.environ.get("ZDOTDIR") or HOME, ".zshenv.local"),
-        "openclaw": os.path.join(config, "mesh", "openclaw.json"),
-        "tasks": os.path.join(config, "rex", "task-boards.json"),
-    }
-
-
-def _read(file):
-    try:
-        with open(file, encoding="utf-8") as handle:
-            return handle.read()
-    except OSError:
-        return None
-
-
-def collect_legacy():
-    """(settings, notes, rewrites, used): what the older places say, what happened to it, the new text of
-    ~/.zshenv.local without the exports that moved and the files that were read whole."""
-    import shlex
-    found, notes, rewrites, places, used = {}, [], {}, legacy_paths(), []
-    text = _read(places["menu"])
-    if text is not None:
-        try:
-            menu = parse_yaml(text)
-        except ValueError as e:
-            notes.append(f"{shown(places['menu'])}: {e}; left where it is")
-        else:
-            if isinstance(menu, dict):
-                if "commands" in menu and "items" not in menu:
-                    menu["items"] = menu.pop("commands")
-                items = menu.get("items")
-                if isinstance(items, list):        # Home and the dotfiles are always listed
-                    menu["items"] = [i for i in items if not (
-                        isinstance(i, dict) and not i.get("run") and os.path.realpath(os.path.expanduser(str(i.get("cwd", "")))) in (
-                            os.path.realpath(HOME), DOTFILES))] or None
-                    if menu["items"] is None:
-                        del menu["items"]
-                found["menu"] = menu
-                used.append(places["menu"])
-    text = _read(places["env"])
-    if text is not None:
-        kept = []
-        for line in text.splitlines():
-            m = re.match(r"^\s*(?:export\s+)?([A-Z_]+)=(.*)$", line)
-            if m and m.group(1) in ("NOTIFY_SERVER", "NOTIFY_HOST", "MESH_COCKPIT"):
-                # The backup retains obsolete remote addresses. Only the local listener hosts a mailbox.
-                literal = re.fullmatch(r"""(?:([a-zA-Z0-9._:-]+)|'([^']*)'|"([^"$`\\]*)")(?:\s+#.*)?\s*""", m.group(2))
-                if not literal:
-                    kept.append(line)
-                elif m.group(1) == "MESH_COCKPIT":
-                    mailbox = next(group for group in literal.groups() if group is not None)
-                    if re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}", mailbox):
-                        found.setdefault("mesh", {})["cockpit"] = "human" if mailbox.lower() == "me" else mailbox
-                    else:
-                        kept.append(line)
-                elif m.group(1) == "NOTIFY_SERVER" and "local" in literal.groups():
-                    found.setdefault("mesh", {}).setdefault("cockpit", "human")
-                continue
-            if not m or m.group(1) not in ENV_SETTINGS:
-                kept.append(line)
-                continue
-            key, convert = ENV_SETTINGS[m.group(1)]
-            try:
-                words = shlex.split(m.group(2), comments=True)
-                _put(found, key, convert(words[0] if words else ""))
-            except (ValueError, IndexError):
-                notes.append(f"{m.group(1)} in {shown(places['env'])} is not plain text; left where it is")
-                kept.append(line)
-        if kept != text.splitlines():
-            rewrites[places["env"]] = "\n".join(kept) + "\n"
-    for name, target, fields in (("openclaw", "mesh.openclaw", None),
-                                 ("tasks", "tasks", ("origin", "master", "ssh_config"))):
-        text = _read(places[name])
-        if text is None:
-            continue
-        try:
-            data = json.loads(text)
-            if not isinstance(data, dict):
-                raise ValueError("expected an object")
-        except ValueError as e:
-            notes.append(f"{shown(places[name])}: {e}; left where it is")
-            continue
-        unknown = sorted(set(data) - set(fields or data))
-        if unknown:
-            notes.append(f"{shown(places[name])}: ignored {', '.join(unknown)}")
-        _put(found, target, {k: v for k, v in data.items() if not fields or k in fields})
-        used.append(places[name])
-    return found, notes, rewrites, used
-
-
-SECTION_NOTES = {
-    "menu": "The start menu: see config.example.yaml for every option.",
-    "mesh": "Mesh: this computer's name, which Rex hosts to link, what it may start, the OpenClaw agents.",
-    "tasks": "Agent Tasks: this host's name in block IDs, the host that holds the boards, the ssh config.",
-    "shell": "Shell behavior: the update check (seconds) and the cat in the menus and the installer.",
-}
-ORDER = ("menu", "mesh", "tasks", "shell")
-
-
-def render(data):
-    out = ["# Local settings for this computer, read by the start menu, Mesh, Tasks and the shell.",
-           "# Not committed (see .gitignore). Reference: config.example.yaml. Check it with: dot config check", ""]
-    for section in [k for k in ORDER if k in data] + [k for k in data if k not in ORDER]:
-        out.append(f"# {SECTION_NOTES.get(section, section)}")
-        out.append(f"{section}:")
-        out.extend(dump_yaml(data[section], 2) if data[section] else ["  {}"])
-        out.append("")
-    return "\n".join(out)
-
-
-def _merge(base, extra, path=""):
-    """Add what base lacks from extra. Returns (added paths, paths where base says something else)."""
-    added, differs = [], []
-    for key, value in extra.items():
-        here = f"{path}.{key}" if path else key
-        if key not in base or base[key] is None:
-            base[key] = value
-            added.append(here)
-        elif isinstance(base[key], dict) and isinstance(value, dict):
-            more, other = _merge(base[key], value, here)
-            added += more
-            differs += other
-        elif base[key] != value:
-            differs.append(here)
-    return added, differs
-
-
-def _backup_dir():
-    directory = os.path.join(HOME, ".dotfiles.backup", "config-" + time.strftime("%Y%m%d-%H%M%S"))
-    os.makedirs(directory, exist_ok=True)
-    return directory
-
-
-def migrate(dry_run=False, out=sys.stdout):
-    """Fill config.yaml from the older places: all of it when there is no file, else what it lacks.
-    What moved is taken out of its old place (kept in ~/.dotfiles.backup)."""
-    target = path()
-    found, notes, rewrites, used = collect_legacy()
-    for note in notes:
-        out.write(note + "\n")
-    exists = os.path.exists(target)
-    try:
-        current = dict(load(target)) if exists else {}
-    except ConfigError as e:
-        out.write(f"{e}\nFix it first.\n")
-        return 1
-    legacy = current.get("notify")
-    retire = isinstance(legacy, dict) and not set(legacy) - {"server", "host"}
-    if retire:
-        current.pop("notify")
-        if legacy.get("server") == "local":
-            found.setdefault("mesh", {}).setdefault("cockpit", "human")
-    if isinstance(current.get("mesh"), dict) and current["mesh"].get("cockpit") == "me":
-        current["mesh"]["cockpit"] = "human"
-        retire = True
-    if not (found or rewrites or retire):
-        out.write("No older settings found.\n" if not os.path.exists(target) else
-                  f"{shown(target)} has everything; no older settings are left.\n")
-        return 0
-    merged = json.loads(json.dumps(current))
-    added, differs = _merge(merged, found)
-    for key in differs:
-        out.write(f"{key}: config.yaml keeps its value over the older one\n")
-    sections_only = not retire and all(a.split(".")[0] not in current for a in added)
-    if exists and not added and not retire:
-        text = None
-    elif exists and sections_only:
-        text = "\n" + render({k: merged[k] for k in merged if k not in current})
-    else:
-        text = render(merged)
-    if text is not None:
-        parse_yaml(text if not exists or not sections_only else open(target, encoding="utf-8").read() + text)
-    if dry_run:
-        out.write(text if text is not None else "Nothing to add to config.yaml.\n")
-        return 0
-    backup = _backup_dir()
-    moved = []
-    for file in used:
-        shutil.move(file, os.path.join(backup, os.path.basename(os.path.dirname(file)) + "-" + os.path.basename(file)))
-        moved.append(file)
-    for file, body in rewrites.items():
-        shutil.copy2(file, os.path.join(backup, os.path.basename(file)))
-        with open(file, "w", encoding="utf-8") as handle:
-            handle.write(body)
-        moved.append(file)
-    if text is not None:
-        if exists:
-            shutil.copy2(target, os.path.join(backup, "config.yaml"))
-        body = open(target, encoding="utf-8").read() + text if exists and sections_only else text
-        tmp = target + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as handle:
-            handle.write(body)
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, target)
-    refresh(force=True)
-    out.write(f"Updated {shown(target)} from {len(moved)} older place{'s' if len(moved) != 1 else ''}; "
-              f"the originals are in {shown(backup)}.\n")
-    return 0
-
-
 # ── checking ─────────────────────────────────────────────────────────────────
 def problems(data):
     found = []
@@ -613,8 +386,6 @@ def main(args):
     if op == "path":
         print(path())
         return 0
-    if op == "migrate":
-        return migrate("--dry-run" in args[1:])
     if op == "refresh":
         refresh(force=True)
         return 0
@@ -644,5 +415,5 @@ def main(args):
                 sys.stderr.write(f"{shown(path())}: {issue}\n")
             print("ok" if not issues else f"{len(issues)} problem{'s' if len(issues) != 1 else ''}")
             return 1 if issues else 0
-    sys.stderr.write("Usage: settings <path|show|get KEY|check|migrate [--dry-run]|refresh>\n")
+    sys.stderr.write("Usage: settings <path|show|get KEY|check|refresh>\n")
     return 2

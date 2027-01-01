@@ -30,10 +30,8 @@ def command(script, *words, quiet=False):
     return f"/bin/sh -c '{call}{' 2>/dev/null' if quiet else ''} || true'"
 
 
-# Only replace the actual prompt hooks shipped here. A user's command can also mention the old script.
-PROMPTS = {command(script, action, agent)
-           for script, actions in ((WAITING, ("asked", "settled")), (".agents/hooks/notify", ("blocked", "resumed", "ask")))
-           for action in actions for agent in RESUMED}
+# Only replace the actual prompt hooks shipped here. A user's command can also mention the script.
+PROMPTS = {command(WAITING, action, agent) for action in ("asked", "settled") for agent in RESUMED}
 
 
 def wanted(agent):

@@ -1,4 +1,4 @@
-"""config.yaml: the small YAML reader and writer, lookups, the derived files, migration and check."""
+"""config.yaml: the small YAML reader, lookups, the derived files and check."""
 import io
 import json
 import os
@@ -23,6 +23,15 @@ SAMPLE = {
     "shell": {"update_check": False, "update_interval": 3600, "cat": True},
 }
 
+SAMPLE_TEXT = ("menu:\n  title: start\n  icons: true\n  repositories:\n    paths: [~/Development]\n    depth: 3\n"
+        "mesh:\n  cockpit: human\n  host: station\n  hosts: [Hub, 'Lab box']\n  none: []\n"
+        "  machine: {details: 'Mac mini: always on', spawn: false, allow_projects: [app]}\n"
+        "  openclaw:\n    cli: ~/bin/openclaw\n    agents:\n"
+        "      - {id: main, name: aelita, role: assistant, description: 'Plans # not a comment'}\n"
+        "      - {id: ops, name: ops, role: ops, description: 'true'}\n"
+        "tasks:\n  origin: station\n  master: user@hub\n"
+        "shell:\n  update_check: false\n  update_interval: 3600\n  cat: true\n")
+
 
 def later(file):
     return Path(file).stat().st_mtime + 10
@@ -45,7 +54,7 @@ class Isolated(unittest.TestCase):
                                              "XDG_CONFIG_HOME": str(self.home / ".config"), "ZDOTDIR": str(self.home)})
         patch.start()
         self.addCleanup(patch.stop)
-        for name in ("START_MENU_CONFIG", "MESH_HOST", "NOTIFY_SERVER"):
+        for name in ("MESH_HOST",):
             os.environ.pop(name, None)
 
     def write(self, file, text):
@@ -56,9 +65,8 @@ class Isolated(unittest.TestCase):
 
 
 class Yaml(unittest.TestCase):
-    def test_dump_and_parse_round_trip(self):
-        text = "\n".join(settings.dump_yaml(SAMPLE))
-        self.assertEqual(settings.parse_yaml(text), SAMPLE)
+    def test_a_whole_settings_file_parses(self):
+        self.assertEqual(settings.parse_yaml(SAMPLE_TEXT), SAMPLE)
 
     def test_scalars_lists_and_comments(self):
         data = settings.parse_yaml("""
@@ -113,7 +121,7 @@ class Lookups(Isolated):
 class Derived(Isolated):
     def test_refresh_writes_both_files_only_when_needed(self):
         self.assertFalse(settings.refresh())                  # no config.yaml: nothing to mirror
-        self.write(self.config, "\n".join(settings.dump_yaml(SAMPLE)) + "\n")
+        self.write(self.config, SAMPLE_TEXT)
         self.assertTrue(settings.refresh())
         cache = self.home / ".cache/dotfiles"
         self.assertEqual(json.loads((cache / "config.json").read_text()), SAMPLE)
@@ -135,108 +143,6 @@ class Derived(Isolated):
         os.utime(self.config, (later(mirror),) * 2)
         self.assertFalse(settings.refresh())
         self.assertEqual(json.loads(mirror.read_text()), {"shell": {"cat": False}})
-
-
-class Migrate(Isolated):
-    def legacy(self):
-        self.write(self.home / ".config/start-menu/menu.yaml",
-                   "title: work\nrepositories:\n  paths: [~/Work]\ncommands:\n  - name: Notes\n    cwd: ~/Notes\n"
-                   "  - name: Home\n    cwd: ~\n")
-        self.write(self.home / ".zshenv.local",
-                   "export PATH=$HOME/bin:$PATH\nexport MESH_HOST=station\nexport MESH_HOSTS='Hub Lab-box'\n"
-                   "MESH_MACHINE='{\"spawn\":false}'\nexport NOTIFY_SERVER=server.example # cockpit\n"
-                   "export DOTFILES_UPDATE_CHECK=0\nexport DOTFILES_CAT=0\nexport KEEP=me\n")
-        self.write(self.home / ".config/mesh/openclaw.json", json.dumps({"cli": "/bin/true", "agents": [
-            {"id": "main", "name": "aelita", "role": "assistant", "description": "Plans"}]}))
-        self.write(self.home / ".config/rex/task-boards.json", json.dumps({
-            "origin": "station", "master": "user@hub", "boards": {"x": "y"}}))
-
-    def run_migrate(self, *args):
-        out = io.StringIO()
-        code = settings.migrate("--dry-run" in args, out=out)
-        return code, out.getvalue()
-
-    def test_legacy_mailbox_migration_respects_shell_expressions(self):
-        env = self.home / ".zshenv.local"
-        preserve = "NOTIFY_SERVER=$TARGET\nNOTIFY_HOST=laptop; export EXTRA=1\n"
-        self.write(env, "export NOTIFY_SERVER='local' # this host\n" + preserve)
-        self.assertEqual(self.run_migrate()[0], 0)
-        self.assertEqual(settings.get("mesh.cockpit"), "human")
-        self.assertEqual(env.read_text(), preserve)
-
-    def test_mailbox_migration_keeps_expressions_and_compound_commands(self):
-        env = self.home / ".zshenv.local"
-        preserve = "MESH_COCKPIT=me; export KEEP=works\nMESH_COCKPIT=$LOCAL_BOX\nMESH_COCKPIT='bad name'\n"
-        self.write(env, "export MESH_COCKPIT='phone' # mailbox\n" + preserve)
-        self.assertEqual(self.run_migrate()[0], 0)
-        self.assertEqual(settings.get("mesh.cockpit"), "phone")
-        self.assertEqual(env.read_text(), preserve)
-
-    def test_migrate_old_cockpit_address(self):
-        self.write(self.config, "mesh:\n  cockpit: me\n  host: desk\n")
-        self.assertEqual(self.run_migrate()[0], 0)
-        self.assertEqual(settings.load()["mesh"], {"cockpit": "human", "host": "desk"})
-
-    def test_only_the_local_cockpit_hosts_a_subscriber(self):
-        for server in ("local", "remote.example"):
-            self.write(self.config, f"notify:\n  server: {server}\nmesh:\n  host: desk\n")
-            self.assertEqual(self.run_migrate()[0], 0)
-            data = settings.load()
-            self.assertNotIn("notify", data)
-            self.assertEqual(data["mesh"].get("cockpit"), "human" if server == "local" else None)
-            self.assertEqual(data["mesh"]["host"], "desk")
-            self.assertEqual(self.run_migrate()[0], 0)
-            self.assertEqual(settings.load(), data)
-
-    def test_migrate_builds_config_yaml_from_the_older_places(self):
-        self.legacy()
-        code, said = self.run_migrate()
-        self.assertEqual(code, 0, said)
-        data = settings.load()
-        self.assertEqual(data["mesh"]["host"], "station")
-        self.assertEqual(data["mesh"]["hosts"], ["Hub", "Lab-box"])
-        self.assertEqual(data["mesh"]["machine"], {"spawn": False})
-        self.assertEqual(data["mesh"]["openclaw"]["agents"][0]["name"], "aelita")
-        self.assertEqual(data["tasks"], {"origin": "station", "master": "user@hub"})
-        self.assertNotIn("notify", data)
-        self.assertNotIn("cockpit", data["mesh"])
-        self.assertEqual(data["shell"], {"update_check": False, "cat": False})
-        self.assertEqual(data["menu"]["title"], "work")
-        self.assertEqual([item["name"] for item in data["menu"]["items"]], ["Notes"])   # Home is built in
-        self.assertIn("ignored boards", said)
-        self.assertEqual(mode(self.config), 0o600)
-        # What moved is gone from its old place, and the rest stays.
-        self.assertFalse((self.home / ".config/mesh/openclaw.json").exists())
-        self.assertFalse((self.home / ".config/rex/task-boards.json").exists())
-        self.assertFalse((self.home / ".config/start-menu/menu.yaml").exists())
-        self.assertEqual((self.home / ".zshenv.local").read_text(), "export PATH=$HOME/bin:$PATH\nexport KEEP=me\n")
-        backups = list((self.home / ".dotfiles.backup").glob("config-*"))
-        self.assertEqual(len(backups), 1)
-        self.assertIn("MESH_HOST=station", (backups[0] / ".zshenv.local").read_text())
-        self.assertTrue((self.home / ".cache/dotfiles/config.json").exists())
-        # A second run finds nothing to do.
-        code, said = self.run_migrate()
-        self.assertEqual((code, "no older settings" in said), (0, True))
-
-    def test_dry_run_changes_nothing_and_an_existing_file_wins(self):
-        self.legacy()
-        self.write(self.config, "mesh:\n  host: keeper\n")
-        before = (self.home / ".zshenv.local").read_text()
-        code, said = self.run_migrate("--dry-run")
-        self.assertEqual(code, 0)
-        self.assertIn("mesh.host: config.yaml keeps its value", said)
-        self.assertEqual(self.config.read_text(), "mesh:\n  host: keeper\n")
-        self.assertEqual((self.home / ".zshenv.local").read_text(), before)
-        self.assertTrue((self.home / ".config/mesh/openclaw.json").exists())
-        self.run_migrate()
-        data = settings.load()
-        self.assertEqual(data["mesh"]["host"], "keeper")
-        self.assertEqual(data["tasks"]["master"], "user@hub")
-
-    def test_nothing_to_migrate(self):
-        code, said = self.run_migrate()
-        self.assertEqual((code, said), (0, "No older settings found.\n"))
-        self.assertFalse(self.config.exists())
 
 
 class Check(Isolated):

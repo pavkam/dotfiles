@@ -16,7 +16,7 @@
 
 `install.sh` links the shared files, but some tools need local configuration that only an agent on that machine can fill in. After running the installer:
 
-- Set up the start menu. Find the folders that hold this machine's git repositories (for example `~/Work` or `~/Development`, and checkouts under hidden folders such as `~/.dotfiles`, which the search skips unless listed directly). Write them under `menu.repositories.paths` in `~/.dotfiles/config.yaml`, starting from [the example](config.example.yaml) (or let `dot config migrate` move the older settings in), and exclude bulky build folders. Keep this file local, git ignores it: its paths belong to the machine. Check that `python3 .config/rex/backend start_menu scan` lists the expected repositories.
+- Set up the start menu. Find the folders that hold this machine's git repositories (for example `~/Work` or `~/Development`, and checkouts under hidden folders such as `~/.dotfiles`, which the search skips unless listed directly). Write them under `menu.repositories.paths` in `~/.dotfiles/config.yaml`, starting from [the example](config.example.yaml), and exclude bulky build folders. Keep this file local, git ignores it: its paths belong to the machine. Check that `python3 .config/rex/backend start_menu scan` lists the expected repositories.
 - Check that every coding agent installed on the machine sees the shared skills. When an installed agent reads skills from a folder that `configure_agent_skills` in `install.sh` does not link, add that folder to the installer and the README rather than linking it by hand.
 - Open a new interactive shell and confirm the start menu appears.
 
@@ -24,7 +24,7 @@
 
 Share reusable settings such as keybindings, formatting rules, themes, and tool defaults. Keep credentials, private keys, account details, personal identifiers, internal hostnames and URLs, device IDs, and absolute paths into a user's home directory in local configuration. Keep generated files, caches, histories, logs, plugin downloads, and session state local too.
 
-- Use `~/.dotfiles/config.yaml` for every per-machine setting the tools read (start menu, Mesh, Tasks, notify, update check), `~/.zshenv.local` for other local environment variables and paths, and `~/.zshrc.local` for local aliases and functions. Add new settings there, with a line in `config.example.yaml`, rather than new environment variables or JSON files.
+- Use `~/.dotfiles/config.yaml` for every per-machine setting the tools read (start menu, Mesh, Tasks, update check), `~/.zshenv.local` for other local environment variables and paths, and `~/.zshrc.local` for local aliases and functions. Add new settings there, with a line in `config.example.yaml`, rather than new environment variables or JSON files.
 - Keep private SSH hosts and identity settings in the account's own SSH config. The repository's SSH fragment is for shared defaults.
 - Keep the Rex entrypoint, hosts, and machine-specific plugins local. Share portable keybindings through `.config/rex/dotfiles.lua`.
 - For an app with a mixed settings file, extract only the reviewed portable settings. Use its local override or include mechanism when available. Keep the original local file and its contents out of Git.

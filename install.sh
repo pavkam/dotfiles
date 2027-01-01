@@ -518,7 +518,7 @@ function configure_agent_skills() {
 
   # Retire only renamed skills' old links created by this checkout, after their replacements exist.
   local renamed old new
-  local renamed_skills=(low-disk-space:computer-hygiene rex-tasks:projects notify:mesh)
+  local renamed_skills=(low-disk-space:computer-hygiene rex-tasks:projects)
   for renamed in "${renamed_skills[@]}"; do
     old=${renamed%%:*} new=${renamed#*:}
     for dir in "${skill_dirs[@]}"; do
@@ -1118,20 +1118,14 @@ function install_shell_section() {
 }
 
 function configure_settings() {
-  # One local file, config.yaml, holds every setting of this computer. Older places (menu.yaml, exports in
-  # ~/.zshenv.local, mesh/openclaw.json, rex/task-boards.json) are moved into it, and kept in the backup.
+  # One local file, config.yaml, holds every setting of this computer. Without it, tell how to start one.
   if ! command -v python3 &>/dev/null; then
     warn "Skipping settings: python3 is missing."
     return 0
   fi
-  local migrated
-  migrated="$(python3 "$DOTFILES_DIR/.config/rex/backend" settings migrate 2>&1)" ||
-    { warn "Could not move the older settings into config.yaml: $migrated"; return 0; }
-  case $migrated in
-    Updated*) roll "$migrated" ;;
-  esac
   if [ ! -f "$DOTFILES_DIR/config.yaml" ]; then
     roll "No config.yaml yet: copy config.example.yaml to $DOTFILES_DIR/config.yaml to set up the start menu and the rest."
+    return 0
   fi
   python3 "$DOTFILES_DIR/.config/rex/backend" settings refresh || true
 }
@@ -1268,9 +1262,6 @@ function install_skills_section() {
   configure_fleet || err "Failed to set up the fleet command."
   # Last, because the hooks run what the steps above link.
   configure_agent_hooks || err "Failed to set up the agent hooks."
-  retire_link shell/notify.py .local/bin/notify
-  retire_link .agents/hooks/notify
-  retire_link .config/opencode/plugins/notify.ts
 }
 
 function update_checkout() {
