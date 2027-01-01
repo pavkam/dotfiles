@@ -1,0 +1,13 @@
+#!/bin/sh
+# Runs asynchronously beside a prompt. Never answer the prompt or emit hook output.
+[ -n "$REX_BLOCK" ] || exit 0
+if [ "$1" != asked ]; then
+  # Called after every tool use. Avoid starting Python when nothing waits.
+  state=${XDG_STATE_HOME:-$HOME/.local/state}/agent-waiting
+  for marker in "$state"/*.open; do
+    [ -f "$marker" ] || exit 0
+    break
+  done
+fi
+python3 "$0.py" "$@" >/dev/null 2>&1
+exit 0

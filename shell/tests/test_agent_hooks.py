@@ -34,7 +34,7 @@ class AgentHooks(unittest.TestCase):
         return [hook["command"] for group in self.read()["hooks"].get(event, []) for hook in group.get("hooks", [group])]
 
     def test_a_new_file_gets_every_hook_once(self):
-        for agent, count in (("claude", 16), ("codex", 9), ("cursor", 1)):
+        for agent, count in (("claude", 15), ("codex", 9), ("cursor", 1)):
             self.path.unlink(missing_ok=True)
             self.assertEqual(self.update(agent), f"{count} added")
             before = self.path.stat()
@@ -51,11 +51,50 @@ class AgentHooks(unittest.TestCase):
             for event, when in (("SessionStart", "start"), ("SessionEnd", "end")):
                 self.assertEqual(sum(f'mesh" hook {when} {agent}' in command for command in self.commands(event)), 1)
 
+    def test_prompts_only_have_async_reminders(self):
+        for agent in ("claude", "codex"):
+            self.path.unlink(missing_ok=True)
+            self.update(agent)
+            hooks = self.read()["hooks"]
+            for event in ("PermissionRequest", "Notification") if agent == "claude" else ("PermissionRequest",):
+                group, = hooks[event]
+                self.assertEqual(group.get("matcher"), "permission_prompt" if event == "Notification" else None)
+                hook, = group["hooks"]
+                self.assertIn(f'waiting" asked {agent}', hook["command"])
+                self.assertTrue(hook["async"])
+                self.assertGreater(hook["timeout"], 30)
+            self.assertEqual(len([s for s in self.commands("SessionEnd") if 'waiting" settled' in s]), 1)
+
+    def test_upgrade_removes_blocking_question_hook_but_preserves_neighbor(self):
+        def legacy(action):
+            return {"type": "command", "command": f"/bin/sh -c '\"$HOME/.agents/hooks/notify\" {action} claude || true'"}
+
+        mine = {"type": "command", "command": "my-permission-hook", "timeout": 12}
+        custom = legacy("ask")
+        custom["command"] += " && my-script"
+        settings = {"hooks": {
+            "PermissionRequest": [
+                {"hooks": [legacy("blocked")]},
+                {"matcher": "AskUserQuestion", "hooks": [legacy("ask"), mine]},
+            ],
+            "PostToolUse": [{"hooks": [legacy("resumed"), custom]}],
+        }}
+        self.write(settings)
+        self.update()
+        self.assertEqual(json.loads(self.backup.read_text()), settings)
+        permission, question = self.read()["hooks"]["PermissionRequest"]
+        self.assertTrue(permission["hooks"][0]["async"])
+        self.assertEqual(question, {"matcher": "AskUserQuestion", "hooks": [mine]})
+        resumed, unmodified = self.commands("PostToolUse")
+        self.assertIn('waiting" settled claude', resumed)
+        self.assertEqual(unmodified, custom["command"])
+        self.assertEqual(self.update(), "")
+
     def test_an_older_form_changes_where_it_stands(self):
         other = {"matcher": "startup", "hooks": [{"type": "command", "command": "other"}]}
         self.write({"theme": "dark", "hooks": {"SessionStart": [
             {"hooks": [{"type": "command", "command": OLD, "timeout": 5}]}, other], "Stop": [other]}})
-        self.assertEqual(self.update(), "15 added, 1 changed")
+        self.assertEqual(self.update(), "14 added, 1 changed")
         commands = self.commands()
         self.assertIn('load" rules', commands[0])
         self.assertEqual(commands[1], "other")
@@ -68,7 +107,7 @@ class AgentHooks(unittest.TestCase):
         self.update()
         good = self.read()
         settings = self.read()
-        ask = next(group for group in settings["hooks"]["PermissionRequest"] if group.get("matcher"))
+        ask = settings["hooks"]["Notification"][0]
         ask["matcher"] = "Bash"
         settings["hooks"]["SessionStart"][0]["hooks"][0]["timeout"] = 99
         settings["hooks"]["SessionEnd"][0]["hooks"][0]["async"] = True
@@ -82,7 +121,7 @@ class AgentHooks(unittest.TestCase):
     def test_hooks_that_are_no_longer_wanted_go(self):
         self.update()
         good, settings = self.read(), self.read()
-        gone = "/bin/sh -c '\"$HOME/.agents/hooks/notify\" old claude || true'"
+        gone = "/bin/sh -c '\"$HOME/.agents/hooks/notify\" blocked claude || true'"
         mine = {"type": "command", "command": "echo .agents/hooks/notify"}
         settings["hooks"]["PreToolUse"] = [{"hooks": [{"type": "command", "command": gone}]}]
         settings["hooks"]["Stop"].insert(0, {"hooks": [mine, {"type": "command", "command": gone}]})

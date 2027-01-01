@@ -494,9 +494,17 @@ function configure_ssh() (
   run chmod 600 "$config" || err "Failed to set SSH config permissions."
 )
 
+function retire_link() {
+  # Only unlink broken links that this checkout created. Keep local replacements.
+  local source="$DOTFILES_DIR/$1" target="$HOME/${2:-$1}"
+  if [[ -L $target && ! -e $target && $(readlink "$target") == "$source" ]]; then
+    run unlink "$target" || err "Failed to retire '$target'."
+  fi
+}
+
 function configure_agent_skills() {
   # Shared skills live in ~/.agents/skills; agents that read their own folder get a link too.
-  local skill name dir old_link
+  local skill name dir
   local skill_dirs=(.agents .claude .cursor .codex .gemini .config/opencode)
   for skill in "$DOTFILES_DIR"/.agents/skills/*/; do
     [ -f "$skill/SKILL.md" ] || continue
@@ -510,15 +518,12 @@ function configure_agent_skills() {
 
   # Retire only renamed skills' old links created by this checkout, after their replacements exist.
   local renamed old new
-  local renamed_skills=(low-disk-space:computer-hygiene rex-tasks:projects)
+  local renamed_skills=(low-disk-space:computer-hygiene rex-tasks:projects notify:mesh)
   for renamed in "${renamed_skills[@]}"; do
     old=${renamed%%:*} new=${renamed#*:}
     for dir in "${skill_dirs[@]}"; do
-      old_link="$HOME/$dir/skills/$old"
-      if [[ -L $old_link && ! -e $old_link &&
-            $(readlink "$old_link") == "$DOTFILES_DIR/.agents/skills/$old" &&
-            "$HOME/$dir/skills/$new" -ef "$DOTFILES_DIR/.agents/skills/$new" ]]; then
-        run unlink "$old_link" || err "Failed to retire '$old_link'."
+      if [[ "$HOME/$dir/skills/$new" -ef "$DOTFILES_DIR/.agents/skills/$new" ]]; then
+        retire_link ".agents/skills/$old" "$dir/skills/$old"
       fi
     done
   done
@@ -1156,19 +1161,6 @@ function configure_agent_instructions() {
   fi
 }
 
-function configure_notify() {
-  # The server's address stays local: NOTIFY_SERVER in ~/.zshenv.local.
-  if ! command -v python3 &>/dev/null; then
-    warn "Skipping notify: python3 is missing."
-    return 0
-  fi
-  link shell/notify.py .local/bin/notify
-  link .agents/hooks/notify
-  if [ -d "$HOME/.config/opencode" ]; then
-    link .config/opencode/plugins/notify.ts
-  fi
-}
-
 function configure_mesh() {
   # Peer names stay private. Joining an agent or a link from another computer starts the daemon.
   if ! command -v python3 &>/dev/null; then
@@ -1228,15 +1220,19 @@ function update_agent_hooks() {
   log "Hooks in '$settings': $done."
   ui_notice "$ui_blue" '›' "Hooks in ~${settings#"$HOME"}: $done."
   # Codex runs a new or changed hook only after the user has reviewed it.
-  [ "$agent" != codex ] || warn "Codex asks you to review its hooks the next time it starts. Accept them there."
+  [ "$agent" != codex ] || warn "Codex asks you to review its hooks the next time it starts."
 }
 
 function configure_agent_hooks() {
-  # What sessions run: the shared instructions, notify and mesh. shell/agent-hooks.py lists the hooks and brings
-  # older ones up to date, so a change there reaches every computer with the next run.
+  # shell/agent-hooks.py keeps the shared instructions, Mesh and prompt reminders up to date.
   if ! command -v python3 &>/dev/null; then
     warn "Skipping the agent hooks: python3 is missing."
     return 0
+  fi
+  link .agents/hooks/waiting
+  link .agents/hooks/waiting.py
+  if [ -d "$HOME/.config/opencode" ]; then
+    link .config/opencode/plugins/waiting.ts
   fi
   update_agent_hooks claude "$HOME/.claude/settings.json"
   [ ! -d "$HOME/.codex" ] || update_agent_hooks codex "$HOME/.codex/hooks.json"
@@ -1246,13 +1242,15 @@ function configure_agent_hooks() {
 function install_skills_section() {
   configure_agent_skills || err "Failed to link agent skills."
   configure_agent_instructions || err "Failed to set up shared agent instructions."
-  configure_notify || err "Failed to set up notify."
   configure_mesh || err "Failed to set up mesh."
   configure_project || err "Failed to set up the project command."
   configure_memory || err "Failed to set up agent memory."
   configure_fleet || err "Failed to set up the fleet command."
   # Last, because the hooks run what the steps above link.
   configure_agent_hooks || err "Failed to set up the agent hooks."
+  retire_link shell/notify.py .local/bin/notify
+  retire_link .agents/hooks/notify
+  retire_link .config/opencode/plugins/notify.ts
 }
 
 function update_checkout() {

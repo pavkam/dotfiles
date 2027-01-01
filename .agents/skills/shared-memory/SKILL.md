@@ -39,7 +39,7 @@ The user, 2026-12-27: support is fully staffed then.
 EOF
 ```
 
-- `--author` names you and your work, as `notify --sender` does. The name of a tool, such as claude, is refused.
+- `--author` names you and your work. The name of a tool, such as claude, is refused.
 - `--description` is the fact itself in one line, since that is all a list shows. The body says why and how to apply it. Use absolute dates and quote the user where the words matter.
 - One fact in each memory. Longer notes for other agents, such as a design or a handover, take `--type doc`.
 

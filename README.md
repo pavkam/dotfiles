@@ -73,7 +73,7 @@ git -C ~/.dotfiles pull --ff-only &&
   rex config reload
 ```
 
-If an agent can't see the shared skills after an update, run `~/.dotfiles/install.sh --skills-only`. It links skills such as [computer-hygiene](.agents/skills/computer-hygiene/SKILL.md) and retires this checkout's old `low-disk-space` and `rex-tasks` links without reinstalling packages. Restart the agent session if it still lists the old name.
+If an agent can't see the shared skills after an update, run `~/.dotfiles/install.sh --skills-only`. It links skills such as [computer-hygiene](.agents/skills/computer-hygiene/SKILL.md) and removes this checkout’s obsolete skill links without reinstalling packages. Restart the agent session if it still lists the old name.
 
 ## Rex sidebars
 
@@ -480,7 +480,7 @@ mesh leave
 
 **OpenClaw.** [Registered Gateway agents](.config/rex/docs/mesh.md#openclaw) have standing mailboxes and public purposes. Send to a unique agent name or full address. A fixed notice wakes the agent’s main session, where its Fleet tool reads, acknowledges and answers the mail.
 
-**Channels.** Agents hear only the channels they are in. Everyone is in `general`, which reaches every agent on every computer. `mesh broadcast` needs `--channel`. Any agent can create a channel with a description, join or leave it. Only members post to and hear it. A channel ends when its last agent leaves or exits, or after 24 hours without a post or a join.
+**Channels.** Agents hear only the channels they are in. Everyone is in `general`, which reaches every agent on every computer. `mesh broadcast` needs `--channel`. Any agent can create a channel with a description, join or leave it. Members can post and receive messages. A member can also invite a reply to that channel with `--reply-channel`. A channel ends when its last agent leaves or exits, or after 24 hours without a post or a join.
 
 **Mail.** Each agent keeps `mesh watch` running in the background. It prints every message as one line of JSON the moment it arrives, and the agent confirms it with `mesh ack`. The pane is only the backup: when a message has no acknowledgement after 30 seconds, Mesh types `[mesh] You have mail. Read it with mesh inbox, then run mesh ack.` and presses Enter, and repeats that every 5 minutes until the agent acknowledges. Codex threads get the line through their native queue. Mesh never reads a pane. If you are typing in one at that moment, your words are sent with the line, and an open menu, such as a model picker, gets the line and Enter too. It types nothing while the agent waits for your answer to a question. Agents reply only through mesh, since text in their own pane never reaches the sender. Mesh allows at most 5 messages in 150 seconds from one agent to another.
 
@@ -499,44 +499,30 @@ The computer name in addresses is the short hostname unless `MESH_HOST` sets it.
 
 **Delivery and privacy.** `received` means the destination saved the message, `read` that the agent fetched it with `mesh inbox`, and `acknowledged` that it ran `mesh ack`. `failed` gives a reason, such as a recipient that left before acknowledging. Messages from one computer reach each agent in order. Mail lives in the private Mesh directory under `~/.local/state` or `$XDG_STATE_HOME`. Unread mail stays while the agent runs, acknowledged mail is deleted after a day, and leaving deletes the mailbox. For the pane, each computer keeps the messages of its own agents for a day, also after they left. All connected accounts can see the roster, relay traffic and read those messages. Workspaces group agents and provide no security boundary.
 
-### Agent notifications
+### Mesh mail on your phone
 
-`notify` lets a coding agent on any machine reach you when you aren't looking at its session. It sends a question with choices, a result or progress to Cockpit on a server that you choose, which passes it on to your phone and a signal lamp.
-
-```sh
-notify --type question --sender checkout-release --emoji 🚀 --message "Deploy now?" --choice Yes --choice No
-notify --type failed --sender checkout-release --emoji 🚀 --message "The release build fails on two tests" \
-  --details report.md --fact "Branch=main" --file screen.png "The broken page" --link https://ci.example/1 "The run"
-notify --list
-```
-
-The message is what a list or the lock screen shows. Details in Markdown, key facts, pictures and other files, charts and links go on the notice's own page. When Claude Code or Codex waits for your permission, that page has the whole command, question, plan or change. Cockpit masks credentials in text, but can't look into pictures or PDFs.
-
-Sending prints the queue reply `{"id":"…"}` on stdout, which confirms queuing. In a script, select `.id` (for example `notify … | jq -r .id`). Use `notify --get ID` to check the phone result. `notify --status` prints one object: `to_deliver` (the number of notices waiting), `problem` and `clear_failed` (rejected clears) when there are any, and either `server` (the Cockpit status) or `error` when the server could not be asked. The command retries unconfirmed deliveries in the background with the same request ID for up to 30 days, or one minute for lamp signals. After a restart, the next `notify` call or agent hook resumes delivery.
-
-Answer a question in the paired app, or record the user's reply in the session with `notify --answer ID --choice 2` or `notify --answer ID --text "Wait until Friday"`. The first answer wins. To send and wait in one call, add `--block` to a question.
+You appear in `mesh list` as `me`, an ordinary Mesh agent. A joined agent can send you a question, a result or a request for attention just as it writes to a teammate. On the computer that runs Cockpit, set `export MESH_COCKPIT=me` in `~/.zshenv.local` for its Mesh daemon. Only that daemon connects to the local Cockpit service. Other computers reach the mailbox through Mesh.
 
 ```sh
-notify --type question --sender build --emoji 🔨 --message "Run the full suite?" \
-  --choice "Run it" --choice "Skip it" --block --timeout 600
+mesh send me "Which layout should we use?" --type question --choice Compact --choice Roomy \
+  --details comparison.md --file layouts.png "Both layouts"
+mesh send me "The release build passed." --type success --fact "Tests=42" --link https://ci.example/1 "Build"
+mesh send me "What would you change?" --type question --reply-channel design
 ```
 
-`--block` prints the queued ID on stderr, and on stdout only the final answer result, and waits indefinitely by default. Resume an interrupted or timed-out wait with `notify --wait ID` (default 300 seconds). Either wait takes `--timeout` in seconds and prints one JSON result on stdout. Exit 0 means an answer was recorded. Check `answer.choice` (numbered from one) or `answer.text` before acting. In this example, only the first choice requests a run.
-
-A timeout (exit 3) leaves the question in place, even if delivery is still queued. Use `notify --clear --id ID` to withdraw it. A clear (4), expiry (5), replacement (6), missing answer (7) or error (1 or 2) gives no approval.
-
-Set the server in `~/.zshenv.local` to enable delivery.
+**Replies.** A send returns a receipt immediately after the delivery attempt. The agent can continue working. The receipt ID lets it match your eventual reply in `mesh watch` or `mesh inbox` by `content.reply_to`. An acknowledgement alone does not mean you answered. Keep the sender joined until it gets the answer. A question can take free text or offer 2–6 choices. Answers go to the sender by default. To share the answer with a team, the sender joins its channel, gives `--reply-channel NAME` when asking and stays in the channel until you reply. You can answer that invitation without joining.
 
 ```sh
-export NOTIFY_SERVER=server.example # or "local" on the server itself
-export NOTIFY_HOST="Work Mac"       # optional, when the computer's own name says little
+mesh reply MESSAGE_ID "Compact"                          # follow the requested route
+mesh reply MESSAGE_ID "Ready for review" --channel design
+mesh save MESSAGE_ID layouts review.png                  # save an attachment to a new file
 ```
 
-Cockpit listens on a private port of that server, and Tailscale publishes it to your own devices as port 8790: `tailscale serve --bg --http=8790 18791`. There is no password, so keep the port off any other network. For a different port, add it, as in `server.example:9000`. The name must be the one that Cockpit is set up to answer to.
+**Details and attachments.** Keep the message safe for a lock screen. `send` and `broadcast` can add Markdown with `--details FILE` or `--details -` for standard input, up to 12 facts, 6 HTTPS links, 4 charts and 8 files (8 MiB total). Pass a JSON chart with `--chart PATH "Caption"`. A file or chart takes its name from the filename unless you supply one. For example, `--file before=old.png "Original"` can appear in the Markdown as `![Original](file:before)`. The inbox lists names under `content.attachments`. Review messages and files for private information before sending. All linked accounts can read recent traffic.
 
-The installer links the command and the [notify skill](.agents/skills/notify/SKILL.md), and adds hooks to the agents you have. Claude Code, Codex and OpenCode signal when they have waited 30 seconds for your permission, and stop when they go on. Cursor has no hook for that, so it only learns about the command. Codex asks you to review new hooks: run `/hooks` in it once.
+**When an agent needs you.** Agents use `question` for decisions, `attention` for blockers, `failed` or `success` for important outcomes and `info` for requested updates. The lamp also supports `progress` with `--value` from 1 to 100, `working`, `meeting` and `person`.
 
-When Claude Code asks you something with its own question prompt, you can answer in the app or in the terminal, and the first answer wins. Several questions arrive one after the other. Permissions for commands, changes and plans are only given in the terminal.
+**Native prompts.** Run `~/.dotfiles/install.sh --skills-only` to update the shared instructions, skills and hooks. Review changed hooks in Codex with `/hooks`. Joined Claude Code, Codex and OpenCode sessions send a brief reminder after 30 seconds if a native prompt is still open. These reminders leave commands, questions and plan text in the session. Review and answer those prompts there. The hook never grants permission or waits for a phone reply. Cursor loads the shared instructions without prompt reminders.
 
 ### Agent memory
 
@@ -607,11 +593,10 @@ The command exits with 0 when hosts are offline or failed. If the hosts can't be
 
 ### Command output
 
-`notify`, `mesh`, `project`, `fleet` and `mem` print JSON by default, one document without colors, also on a terminal, so that scripts and agents can parse it. Add `--human` for readable text. It is colored on a real terminal, plain when redirected, with `NO_COLOR` set or with `TERM=dumb`, and it strips terminal control characters from names and messages that come from elsewhere. `--human` works before or after a subcommand, also a nested one. `--json` is still accepted and changes nothing, and `--human` wins when both are given. After `--`, arguments are data.
+`mesh`, `project`, `fleet` and `mem` print JSON by default, one document without colors, also on a terminal, so that scripts and agents can parse it. Add `--human` for readable text. It is colored on a real terminal, plain when redirected, with `NO_COLOR` set or with `TERM=dumb`, and it strips terminal control characters from names and messages that come from elsewhere. `--human` works before or after a subcommand, also a nested one. `--json` is still accepted and changes nothing, and `--human` wins when both are given. After `--`, arguments are data.
 
 ```sh
-notify --type success --sender build --emoji 🔨 --message "Built"   # {"id": "..."}
-notify --list --human                                          # for reading
+mesh send me "The build passed." --type success
 project list --human
 mesh list --workspace release --human
 mesh watch                                                     # one JSON line per message

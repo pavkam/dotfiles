@@ -15,7 +15,8 @@ import tempfile
 
 # Only these dotfiles write commands that start like this.
 OURS = tuple(f"/bin/sh -c '\"$HOME/{script}" for script in (
-    ".agents/instructions/load\"", ".agents/hooks/notify\"", ".local/bin/mesh\" hook"))
+    ".agents/instructions/load\"", ".local/bin/mesh\" hook"))
+WAITING = ".agents/hooks/waiting"
 RESUMED = {
     # Only Interrupt and PostToolBatch tell that a prompt was denied.
     "claude": ["PostToolUse", "PostToolUseFailure", "PostToolBatch", "UserPromptSubmit", "Stop", "StopFailure",
@@ -27,6 +28,12 @@ RESUMED = {
 def command(script, *words, quiet=False):
     call = " ".join([f'"$HOME/{script}"', *words])
     return f"/bin/sh -c '{call}{' 2>/dev/null' if quiet else ''} || true'"
+
+
+# Only replace the actual prompt hooks shipped here. A user's command can also mention the old script.
+PROMPTS = {command(script, action, agent)
+           for script, actions in ((WAITING, ("asked", "settled")), (".agents/hooks/notify", ("blocked", "resumed", "ask")))
+           for action in actions for agent in RESUMED}
 
 
 def wanted(agent):
@@ -45,7 +52,7 @@ def wanted(agent):
             timeout = 3
         found.append((event, matcher, {"type": "command", "command": run, "timeout": timeout, **extra}))
 
-    load, notify, mesh = ".agents/instructions/load", ".agents/hooks/notify", ".local/bin/mesh"
+    load, mesh = ".agents/instructions/load", ".local/bin/mesh"
     if agent == "claude":
         # It cuts off long hooks, so the rules and the memory each have their own.
         for part in ("rules", "memory"):
@@ -54,22 +61,24 @@ def wanted(agent):
     else:
         add("SessionStart", command(load, quiet=True), 5, statusMessage="Loading shared agent instructions")
         add("SessionStart", command(mesh, "hook", "start", agent, quiet=True), 10, statusMessage="Joining mesh")
-    add("PermissionRequest", command(notify, "blocked", agent), 15, **{"async": True})
+    # Give the background hook time for the 30-second delay and one send. No hook waits for a reply.
+    add("PermissionRequest", command(WAITING, "asked", agent), 60, **{"async": True})
     for event in RESUMED[agent]:
         # Nothing outlives the session's end, so that one is waited for.
-        add(event, command(notify, "resumed", agent), 15, **({} if event == "SessionEnd" else {"async": True}))
+        add(event, command(WAITING, "settled", agent), 15, **({} if event == "SessionEnd" else {"async": True}))
     add("SessionEnd", command(mesh, "hook", "end", agent, quiet=True), 10)
     if agent == "claude":
         # Claude says so when a prompt has been open for some seconds.
-        add("Notification", command(notify, "blocked", agent), 15, "permission_prompt", **{"async": True})
-        # Its own questions can be answered elsewhere. That hook waits as long as the prompt may stay open.
-        add("PermissionRequest", command(notify, "ask", agent), 7 * 24 * 3600, "AskUserQuestion")
+        add("Notification", command(WAITING, "asked", agent), 60, "permission_prompt", **{"async": True})
     return found
 
 
 def script(hook):
     """Which of our scripts a hook runs, if any."""
-    return next((start for start in OURS if str(hook.get("command", "")).startswith(start)), None)
+    run = str(hook.get("command", ""))
+    if run in PROMPTS:
+        return WAITING
+    return next((start for start in OURS if run.startswith(start)), None)
 
 
 def places(groups):

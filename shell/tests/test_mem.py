@@ -311,10 +311,9 @@ class Mem(unittest.TestCase):
         self.assertIn("did not load in time", text)
 
     def test_the_guide_for_agents(self):
-        for command, skill in ((MEM, "shared-memory"), (MEM.with_name("notify.py"), "notify")):
-            out = subprocess.run([sys.executable, str(command), "--skill"], capture_output=True, text=True, check=True).stdout
-            self.assertIn(f"name: {skill}", out)
-            self.assertLessEqual(len(out.splitlines()), 100)
+        out = subprocess.run([sys.executable, str(MEM), "--skill"], capture_output=True, text=True, check=True).stdout
+        self.assertIn("name: shared-memory", out)
+        self.assertLessEqual(len(out.splitlines()), 100)
 
     def test_git_variables_of_a_hook_are_ignored(self):
         c = self.computer()
@@ -353,7 +352,7 @@ class Mem(unittest.TestCase):
         env = {**{k: v for k, v in c.env.items() if k != "REX_BLOCK"}, "PATH": f"{c.home}/.local/bin:/usr/bin:/bin"}
         run = subprocess.run(["/bin/sh", str(LOAD)], capture_output=True, text=True, cwd=str(c.home), env=env)
         self.assertIn("- kiln-lamp: The blue lamp", run.stdout)
-        self.assertIn("# Reaching the user", run.stdout)
+        self.assertIn("mesh send me", run.stdout)
         env["MEM_ROOT"] = str(c.home / "nothing")
         run = subprocess.run(["/bin/sh", str(LOAD)], capture_output=True, text=True, cwd=str(c.home), env=env)
         self.assertIn("mem setup --shared ADDRESS", run.stdout)
