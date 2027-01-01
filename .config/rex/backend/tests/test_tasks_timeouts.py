@@ -6,9 +6,11 @@ import json
 import os
 from pathlib import Path
 import re
+import socketserver
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -705,18 +707,28 @@ class ProcessTests(unittest.TestCase):
     """Real detached clocks with real time. Statuses are dated back instead of waiting."""
 
     def setUp(self):
-        directory = TemporaryDirectory()
+        # Keep the socket path short even when the system's temporary directory is deeply nested.
+        directory = TemporaryDirectory(dir="/tmp")
         self.addCleanup(directory.cleanup)
         self.root = Path(os.path.realpath(directory.name))
         self.path = str(self.root / ".tasks")
-        self.log = self.root / "sent"
-        # Every message goes through this rex. No mesh runs in this home.
-        fake = self.root / "rex"
-        fake.write_text("#!/bin/sh\ncat >> '%s.text'\necho \"$3\" >> '%s'\necho '{\"queued\": true}'\n" % (self.log, self.log))
-        fake.chmod(0o700)
-        self.env = dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ["PATH"], HOME=str(self.root),
+        self.env = dict(os.environ, HOME=str(self.root), MESH_HOME=str(self.root), MESH_HOST="here",
                         XDG_STATE_HOME=str(self.root / "state"), XDG_RUNTIME_DIR=str(self.root / "run"),
                         PYTHONDONTWRITEBYTECODE="1")
+        # Use the real clock's local Mesh protocol. Record every attempt, including duplicate IDs.
+        self.notices = []
+
+        class Mailbox(socketserver.StreamRequestHandler):
+            def handle(handler):
+                self.notices.append(json.loads(handler.rfile.readline()))
+                handler.wfile.write(b'{"result":{"status":"received"}}\n')
+
+        server = socketserver.UnixStreamServer(str(self.root / "mesh.sock"), Mailbox)
+        self.addCleanup(server.server_close)
+        worker = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        worker.start()
+        self.addCleanup(worker.join)
+        self.addCleanup(server.shutdown)
 
         def build(db):
             lead, owner = (engine.new(db, who, NAMES[who], NAMES[who]) for who in (LEAD, OWNER))
@@ -755,7 +767,10 @@ class ProcessTests(unittest.TestCase):
                               capture_output=True, text=True)
 
     def sent(self):
-        return self.log.read_text().split() if self.log.exists() else []
+        notices = self.notices.copy()
+        for notice in notices:
+            self.assertEqual((notice["op"], notice["host"]), ("notice", "here"))
+        return [notice["block"] for notice in notices]
 
     def stage(self):
         return next((r.get("stage") for r in json.loads(Path(self.path, ".board.json").read_text())["timeouts"]), None)
@@ -769,7 +784,7 @@ class ProcessTests(unittest.TestCase):
             self.assertTrue(self.until(self.sent), "The new clock runs beside it")
             self.assertEqual((self.sent(), self.stage()), ([OWNER], "owner"))
             self.assertFalse(self.free(self.path + reminders.LOCK))
-        self.assertIn("Task #%d" % self.task, Path(str(self.log) + ".text").read_text())
+        self.assertIn("Task #%d" % self.task, self.notices[0]["message"])
 
     def test_two_clocks_send_each_message_once_and_a_restart_goes_on(self):
         ticks = [subprocess.Popen([sys.executable, str(BACKEND), "tasks", "--tick", self.path], env=self.env,
