@@ -67,6 +67,20 @@ class Assignment(unittest.IsolatedAsyncioTestCase):
         sender = sender or self.me
         return inquiries.answer(sender["host"], {"id": mail["id"], "by": sender["id"], "message": text})
 
+    def test_lock_timeout_retains_answer_until_recovery(self):
+        from rexbackend import tasks
+        self.pending()
+        reminders.tick(self.path)
+        envelope = {"id": self.mail[0]["id"], "by": self.me["id"], "message": "SVG"}
+        with patch.object(tasks, "read_object", return_value=envelope):
+            with patch.object(inquiries.system, "lock", side_effect=RuntimeError("busy /private/path")):
+                deferred = tasks.mesh_answer("phone")
+                self.assertTrue(deferred["retry"])
+                self.assertNotIn("/private", deferred["error"])
+            self.assertIn("result", tasks.mesh_answer("phone"))
+            self.assertTrue(tasks.mesh_answer("phone")["result"]["repeated"])
+            self.assertEqual(tasks.mesh_answer("other"), {"error": inquiries.GONE})
+
     def test_user_decides_before_receipt_with_the_exact_original_registration(self):
         self.run_op("team", project=self.project, wip=1)
         task = self.pending(description="Please keep the original.")
@@ -92,7 +106,7 @@ class Assignment(unittest.IsolatedAsyncioTestCase):
         metadata = note["mesh_reply"]
         self.assertEqual((metadata["message_id"], metadata["host"], metadata["assignee_id"], metadata["version"]),
                          (self.mail[0]["id"], "phone", self.me["id"], task["version"]))
-        self.assertTrue(any("User decision" in m["message"] and m.get("block") == LEAD for m in self.mail))
+        self.assertTrue(any("Decision from me@phone" in m["message"] and m.get("block") == LEAD for m in self.mail))
         repeat = self.respond(self.mail[0], "SVG")
         self.assertEqual(repeat, {"task": task["id"], "comment": note["id"], "repeated": True})
         with self.assertRaises(Failure):

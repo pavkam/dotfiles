@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from mesh_rig import BACKEND, REX, Cluster  # noqa: E402
 from test_tasks_cli import ACTION, PROJECT  # noqa: E402
 
-from rexbackend.mesh import UNKNOWN, MeshError, Unreachable, boards, new_id  # noqa: E402
+from rexbackend.mesh import MAX_FRAME, UNKNOWN, MeshError, Unreachable, boards, new_id  # noqa: E402
 from rexbackend.tasks import boards as tasks_boards  # noqa: E402
 from rexbackend.tasks import cli, remote, repository  # noqa: E402
 from rexbackend.tasks.values import Failure  # noqa: E402
@@ -395,7 +395,7 @@ class Holder(unittest.TestCase):
                 self.assertRaisesRegex(remote.Lost, "Check the board before you repeat"):
             remote.exchange("b", {})
         with mock.patch.object(remote.service, "connect") as connect, self.assertRaisesRegex(MeshError, "too large"):
-            remote.exchange("b", {"text": "x" * 1100000})
+            remote.exchange("b", {"text": "x" * MAX_FRAME})
         connect.assert_not_called()
 
     def test_a_notice_keeps_its_id_when_it_is_sent_again(self):

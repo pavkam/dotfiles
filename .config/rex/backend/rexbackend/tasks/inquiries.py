@@ -10,12 +10,16 @@ import time
 
 from ..mesh import content, hostname, message_text, new_id, token
 from . import assignment, coordination, jsonx, questions, system
-from .values import collapse, events, fail, prefix
+from .values import Failure, collapse, events, prefix
 
 PENDING = "needs decision"
 RETRY, SLOWEST, RETRIES = 30, 600, 150
 RECEIPTS = 256
 GONE = "This task no longer awaits that reply. Nothing was changed."
+
+
+class Refused(Failure):
+    """Only an explicit stale or unauthorized reply may be discarded."""
 
 
 def entered(db, item):
@@ -206,7 +210,7 @@ def answer(origin, envelope):
     text = message_text(envelope.get("message"))
     path = holder(ident)
     if not path:
-        fail(GONE)
+        raise Refused(GONE)
 
     def write(db):
         # A receipt can get lost after the handoff closed the question. Return the prior
@@ -219,23 +223,23 @@ def answer(origin, envelope):
             if (saved.get("message_id"), saved.get("assignee_id"), saved.get("host"), saved.get("text")) == (
                     ident, by, origin, text):
                 return {"task": note["parent"], "comment": note["id"], "repeated": True}
-            fail(GONE)
+            raise Refused(GONE)
         row = lookup(db, ident)
         item = db.items.get(row["task"]) if row else None
         if not item or item.get("deleted") or item["status"] in engine.CLOSED:
-            fail(GONE)
+            raise Refused(GONE)
         event = entered(db, item)
         if not event or event["id"] != row["event"] or row["decision"] != (item["status"] == PENDING):
-            fail(GONE)
+            raise Refused(GONE)
         if row["decision"] and row["version"] != item["version"]:
-            fail(GONE)
+            raise Refused(GONE)
         target = row.get("target")
         if not target or (target["assignee_id"], target["assignee_host"]) != (by, origin):
-            fail("This question went to another mailbox. Nothing was changed.")
+            raise Refused("This question went to another mailbox. Nothing was changed.")
         if item.get("assignee_id") and any(target[field] != item.get(field) for field in assignment.FIELDS):
-            fail(GONE)
+            raise Refused(GONE)
         if row["status"] in ("old", "answered") or (row["status"] == "pending" and not row.get("attempts")):
-            fail(GONE)
+            raise Refused(GONE)
         address, endpoint = target["assignee"], target["assignee_endpoint"]
         name = assignment.name(address)
         t = engine.new(db, assignment.block(target) or endpoint + "@" + origin, name, name)
@@ -243,6 +247,8 @@ def answer(origin, envelope):
                  "version": row["version"], "text": text}
         item = t.item(item["id"], {"task"})
         if row["decision"]:
+            if row["recipient_version"] != decisions.recipient_version(db, item):
+                raise Refused(GONE)
             note = decisions.resolve(t, item, team.policy(t, item["project"]),
                                      {"recipient_version": row["recipient_version"]}, mesh_reply=reply)
             t.refresh([item["id"]])

@@ -145,7 +145,7 @@ def resolve(t, item, group, args, *, mesh_reply=None):
     question = item.get("decision_question")
     if question:
         group["questions"] = [q for q in group["questions"] if q["id"] != question]
-    title = "User decision" if not mesh_reply or mesh_reply["endpoint"] == "cockpit:me" else "Decision from " + t.pane_name
+    title = "User decision" if not mesh_reply else "Decision from " + t.pane_name
     if question:
         title += " on #%d" % question
     note = team.comment(t, item, title + (":\n" if answers or mesh_reply else ": ") + text,

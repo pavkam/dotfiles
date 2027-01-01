@@ -153,7 +153,7 @@ def mesh_answer(origin):
     from . import inquiries
     try:
         return {"result": inquiries.answer(origin, read_object())}
-    except Failure as error:
+    except inquiries.Refused as error:
         return {"error": str(error)}
     except Exception:
         return {"error": "The board could not receive the answer yet.", "retry": True}
