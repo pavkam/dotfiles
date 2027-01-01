@@ -731,6 +731,10 @@ class Directory:
             row = self.store.incoming(sender["id"], token(args["id"]))
             if row["kind"] != "message":
                 raise MeshError("Only messages can be answered.")
+            if row["sender"].startswith("project@"):
+                if args.get("channel"):
+                    raise MeshError("Reply to a board directly, without --channel.")
+                return await self.boards.respond(sender, row, message_text(args["message"]))
             offered = json.loads(row["content"] or "{}").get("reply_channel")
             channel = args.get("channel") or offered
             if channel:
@@ -739,8 +743,6 @@ class Directory:
                 return await self.post(sender, {"message": args["message"], "channel": channel,
                                                 "reply_to": row["id"], "content": args.get("content")},
                                        invited=channel == offered)
-            if row["sender"].startswith("project@"):
-                return await self.boards.respond(sender, row, message_text(args["message"]))
             target = self.registered(row["source"])
             if not target or fleet.is_system(target):
                 raise MeshError("The original sender is no longer available.")
@@ -829,7 +831,7 @@ class Directory:
         await asyncio.gather(*(self.flushed(target) for target in self.store.pending_targets()))
         acks = self.store.acknowledgements()
         by_id = {m["id"]: m for m in self.local()}
-        await asyncio.gather(*(self.acknowledge(by_id[row["agent"]], row) for row in acks))
+        await asyncio.gather(*(self.acknowledge(by_id[row["agent"]], row) for row in acks if row["agent"] in by_id))
 
     async def retry(self):
         while True:

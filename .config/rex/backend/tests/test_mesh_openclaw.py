@@ -43,6 +43,16 @@ class Gateway(Case):
         return await self.bridge.tool(self.directory, pid, {"agentId": actor,
             "sessionKey": session or f"agent:{actor}:main", "request": {"op": op, **args}})
 
+    async def test_only_the_receiving_agent_can_fetch_a_file(self):
+        item = {"kind": "file", "filename": "page.txt", "name": "page", "data": "aGVsbG8="}
+        sent = await self.run_as("lead", "send", to="assistant", message="Read this",
+                                 content={"attachments": [item]})
+        args = {"id": sent["id"], "name": "page"}
+        with self.assertRaises(MeshError):
+            await self.tool("ops", "attachment", **args)
+        self.assertEqual(await self.tool("main", "attachment", **args), {"data": item["data"]})
+        self.assertNotIn(item["data"], self.store.sent(self.source["id"], sent["id"])["document"])
+
     async def test_bound_address_and_reply(self):
         self.assertEqual(self.directory.resolve("assistant")["from"], "openclaw:main")
         with self.assertRaises(MeshError):

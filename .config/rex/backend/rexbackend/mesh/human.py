@@ -151,6 +151,8 @@ def status(data):
         return output.paint("Mesh is not running.", "warn")
     rows = [tag("host", data.get("host", "")), tag("agents", f"{data.get('agents', 0)} ({data.get('local', 0)} here)"),
             tag("pending", data.get("pending", 0), "warn" if data.get("pending") else "value")]
+    for key, value in sorted((data.get("cockpit") or {}).items()):
+        rows.append(tag("cockpit " + key, value))
     for name, value in sorted((data.get("links") or {}).items()):
         rows.append(f"{output.paint('link', 'label')} {tint(name)} {output.paint(value, 'muted')}")
     for name, path in sorted((data.get("routes") or {}).items()):

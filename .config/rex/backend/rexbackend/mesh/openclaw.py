@@ -17,7 +17,7 @@ BELL = ("Mesh has unread agent mail. Use the fleet skill to read and acknowledge
         "within your existing authority. Avoid acknowledgement loops and external delivery. "
         "Finish this turn with NO_REPLY.")
 READ = {"list", "machines", "channels", "routes"}
-MEMBER = {"whoami", "channel", "send", "reply", "broadcast", "inbox", "ack", "receipt", "inspect", "spawn"}
+MEMBER = {"whoami", "channel", "send", "reply", "attachment", "broadcast", "inbox", "ack", "receipt", "inspect", "spawn"}
 
 
 def standing(member):

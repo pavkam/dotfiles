@@ -16,6 +16,10 @@ from .content import SIGNALS
 ROOT = "/internal/notifications"
 
 
+class Conflict(MeshError):
+    """The file may already belong to a submitted notice."""
+
+
 def request(method, path, body=None):
     # No proxy, redirects, hostname from a message or configurable remote destination.
     binary = isinstance(body, bytes)
@@ -25,6 +29,8 @@ def request(method, path, body=None):
         key = (Path.home() / ".local/state/mesh/cockpit.key").read_text().strip()
         client.request(method, ROOT + path, payload, {"Content-Type": media, "Authorization": "Bearer " + key})
         response = client.getresponse()
+        if response.status == 409:
+            raise Conflict("Cockpit HTTP 409")
         if not 200 <= response.status < 300:
             raise MeshError(f"Cockpit HTTP {response.status}")
         return json.load(response)["data"]
@@ -95,7 +101,11 @@ class Cockpit:
             if item["kind"] == "file":
                 data = self.store.attachment(self.ident, row["id"], item["name"])
                 digest = item["sha256"]
-                receipt = await self.api("PUT", f"/files/{key}/{digest}", base64.b64decode(data, validate=True))
+                try:
+                    receipt = await self.api("PUT", f"/files/{key}/{digest}", base64.b64decode(data, validate=True))
+                except Conflict:
+                    # An earlier POST may have succeeded before we lost its receipt.
+                    break
                 if receipt["sha256"] != digest:
                     raise MeshError("Cockpit did not confirm the upload.")
         result = await self.api("POST", "", {"requestId": key, "source": source, **fields})

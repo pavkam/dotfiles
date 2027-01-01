@@ -119,3 +119,24 @@ On a pane of another Rex host, the pane shows the mesh from that computer, which
 ## Tests
 
 `tests/mesh_spec.lua` covers the pane. `backend/tests/test_mesh*.py` cover the commands, the protocol, earlier releases and the installer. `MESH_TEST_REX=1` adds real Rex servers.
+
+## Questions, files and replies
+
+Every address accepts the same message format. A message without options keeps the original wire format. A recipient on an older release refuses rich mail instead of silently dropping the extra fields. Upgrade the relays too before sending large files.
+
+```sh
+mesh send reviewer "Which layout?" --choice Compact --choice Roomy --file preview.png "Two layouts"
+mesh send me "Can we release?" --type question --details checklist.md --reply-channel release
+mesh save MESSAGE_ID preview ./review.png
+mesh reply MESSAGE_ID "Compact"
+```
+
+The optional `content` object in inbox and watch output includes choices, details, facts, links, charts and file metadata. File bytes travel with the message and are scoped to the recipient. Files can total 8 MiB. Saving creates a private file and refuses to replace an existing one. The traffic view shows the message text. Keep secrets out of all fields.
+
+A reply carries `content.reply_to`. It goes to the original registration, or to the reply channel shown on the message. An explicit `--channel` selects a channel you have joined. The original sender must still belong to an offered channel. Board answers go directly to the board. Acknowledgement and answering are independent.
+
+## Cockpit mailbox
+
+Configure the mailbox on just the computer that runs Cockpit. Set `MESH_COCKPIT=me` there and leave it unset on peers. Provision a private `~/.local/state/mesh/cockpit.key` for the two services with 32 random bytes encoded in lowercase hex. Restart Cockpit and Mesh after provisioning. Verify the registration with `mesh list` and inspect `mesh status` for delivery errors. The local adapter connects only to 127.0.0.1 on port 18791. Do not expose this port through a proxy.
+
+The mailbox is a standing participant. Mesh commits an incoming app answer before acknowledging it to Cockpit. The original delivery record determines the destination. A sender that leaves cannot be impersonated by reusing its name. Unroutable answers remain pending and do not hold up later replies. No sender waits for a decision. A Mesh receipt confirms mailbox delivery, while the adapter reports the most recent push outcome separately.

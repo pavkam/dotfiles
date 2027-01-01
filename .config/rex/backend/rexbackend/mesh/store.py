@@ -114,7 +114,8 @@ class Store:
                                AND json_extract(value,'$.brief') IS NOT NULL""", (now - KEEP_FOR,))
             self.db.execute("""DELETE FROM outbox WHERE created<? AND json_extract(document,'$.event') IS NOT NULL""",
                             (now - FLEET_FOR,))
-            self.db.execute("UPDATE outbox SET status='failed',error=? WHERE status='pending' AND created<?",
+            self.db.execute("UPDATE outbox SET status='failed',error=?,"
+                            "document=json_remove(document,'$.content') WHERE status='pending' AND created<?",
                             (LATE, now - RETRY_FOR))
             for (ident,) in self.db.execute("SELECT id FROM messages WHERE status='pending' AND created<?",
                                             (now - RETRY_FOR,)).fetchall():
@@ -327,7 +328,8 @@ class Store:
 
     def result(self, ident, status, error=""):
         with self.db:
-            self.db.execute("UPDATE outbox SET status=?,error=? WHERE id=? AND status='pending'",
+            self.db.execute("UPDATE outbox SET status=?,error=?,"
+                            "document=json_remove(document,'$.content') WHERE id=? AND status='pending'",
                             (status, error, ident))
             self.tracked(ident, status, error)
 
@@ -357,7 +359,8 @@ class Store:
         if json.loads(row["document"])["target"] != source:
             raise MeshError("Receipt for a different agent.")
         with self.db:
-            self.db.execute("UPDATE outbox SET status='acknowledged',error='' WHERE id=?", (ident,))
+            self.db.execute("UPDATE outbox SET status='acknowledged',error='',"
+                            "document=json_remove(document,'$.content') WHERE id=?", (ident,))
             self.tracked(ident, "acknowledged")
 
     def pending_count(self):

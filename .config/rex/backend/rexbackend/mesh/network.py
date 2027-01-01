@@ -32,6 +32,7 @@ class Link:
         self.writer = writer
         self.dial = dial
         self.peer = ""
+        self.frame_limit = 1024 * 1024  # Peers predating rich mail.
         self.node = ""
         self.table = {}
         self.pending = {}
@@ -64,7 +65,10 @@ class Link:
         if self.writer.is_closing() or self.writer.transport.get_write_buffer_size() > MAX_FRAME * 2:
             self.close()
             raise Unreachable(f"Lost connection to {self.peer or self.dial}.")
-        self.writer.write(encode(data))
+        raw = encode(data)
+        if len(raw) > self.frame_limit:
+            raise MeshError("This link cannot carry the attachment. Upgrade Mesh on both ends.")
+        self.writer.write(raw)
 
     def close(self):
         self.writer.close()
@@ -152,10 +156,12 @@ class Link:
         net = self.network
         nonce = new_id() if self.dial else ""
         try:
-            self.send({"mesh": 1, "host": net.host, "nonce": nonce, "node": net.directory.store.node()})
+            self.send({"mesh": 1, "max_frame": MAX_FRAME, "host": net.host, "nonce": nonce, "node": net.directory.store.node()})
             hello = await asyncio.wait_for(read_frame(self.reader), 10)
             if hello.get("mesh") != 1 or bool(hello["nonce"]) == bool(nonce):
                 raise MeshError("Incompatible mesh handshake.")
+            if type(hello.get("max_frame")) is int and hello["max_frame"] >= self.frame_limit:
+                self.frame_limit = min(MAX_FRAME, hello["max_frame"])
             self.peer = name(hello["host"], "peer")
             if self.peer == net.host:
                 raise MeshError("Both endpoints have the same MESH_HOST.")
