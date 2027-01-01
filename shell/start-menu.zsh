@@ -8,7 +8,7 @@
 
 typeset -g _start_menu_py="${${(%):-%x}:A:h}/start-menu.py"
 typeset -g _start_menu_rex="${${(%):-%x}:A:h:h}/.config/rex"
-typeset -g _start_menu_config="${DOTFILES_CONFIG:-${${(%):-%x}:A:h:h}/config.yaml}"
+typeset -g _start_menu_config="${DOTFILES_CONFIG:-$HOME/.dotfiles/config.yaml}"
 
 # Run the Rex viewer in this pane and leave the choice in $out. Fails when it couldn't run.
 _start_menu_in_rex() {

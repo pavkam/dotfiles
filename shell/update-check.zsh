@@ -33,7 +33,7 @@ to apply configuration without installing packages, Zsh plugins, or editor exten
     config)
       shift
       case ${1:-show} in
-        edit) ${EDITOR:-vi} "$_dotfiles_update_repo/config.yaml" ;;
+        edit) ${EDITOR:-vi} "${DOTFILES_CONFIG:-$HOME/.dotfiles/config.yaml}" ;;
         *) python3 "$_dotfiles_update_repo/.config/rex/backend" settings "${@:-show}" ;;
       esac
       ;;

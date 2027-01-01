@@ -104,6 +104,12 @@ local function glyph_of(name, default)
   return icons and ui.fit_head(name, 2) or default
 end
 
+-- What kind of project a repository is draws its icon: proj_python, proj_rust … and proj_git for the rest.
+local function project_glyph(kind)
+  local name = "proj_" .. tostring(kind)
+  return G[ui.icons[name] and name or "proj_git"]
+end
+
 local function sync(repo)
   return (repo.ahead > 0 and " " .. G.ahead .. repo.ahead or "") .. (repo.behind > 0 and " " .. G.behind .. repo.behind or "")
 end
@@ -152,7 +158,7 @@ end
 local function format(row)
   local line = { label = row.name, badge = { row.key or " ", "key" } }
   if row.kind == "repo" then
-    line.icon, line.icon_style = row.repo.icon, ui.style{ fg = row.repo.color }
+    line.icon, line.icon_style = tostring(project_glyph(row.repo.kind)), ui.style{ fg = row.repo.color }
     line.detail = repo_detail(row.repo)
   elseif row.kind == "worktree" then
     line.label = (row.last ~= nil and (row.last and G.tree_last or G.tree_mid) + "" or row.parent.name .. " " .. (G.prompt + "")) .. row.name

@@ -259,7 +259,7 @@ describe("start menu pane", function()
     local result = data()
     for _, part in ipairs({ result.repos, result.repos[1].worktrees }) do
       for _, row in ipairs(part) do
-        row.icon, row.color, row.time, row.dirty, row.ahead, row.behind = "", "#ffffff", os.time(), 0, 0, 0
+        row.kind, row.color, row.time, row.dirty, row.ahead, row.behind = "python", "#ffffff", os.time(), 0, 0, 0
         row.commits, row.files = {}, {}
       end
     end
@@ -374,6 +374,28 @@ describe("start menu pane", function()
     has(text, utf8.char(0xF069) .. "  Fix the login page")
     assert.equal(ui.glyph("claude"), ui.identity_glyph("claude"))
     assert.equal(ui.glyph("cursor"), ui.identity_glyph("cursor-agent"))
+  end)
+
+  it("draws a repository with the toolkit's icon for its kind of project, and plain git for any other", function()
+    local app = launch()
+    pass(app)
+    local menu = view({ icons = true })
+    menu.repos[1].kind, menu.repos[2].kind = "rust", "nonsense"
+    local text = reply(app, "list", menu)
+    has(text, utf8.char(0xE7A8) .. " api")
+    has(text, utf8.char(0xE702) .. " website")
+    assert.equal(utf8.char(0xE7A8), ui.glyph("proj_rust", "nerd"))
+    assert.equal("rs", ui.glyph("proj_rust", "unicode"))
+  end)
+
+  it("draws the plain marker of a kind of project when icons are off", function()
+    local app = launch()
+    pass(app)
+    local menu = view({ icons = false })
+    menu.repos[1].kind, menu.repos[2].kind = "rust", "nonsense"
+    local text = reply(app, "list", menu)
+    has(text, "rs api")
+    has(text, "git website")
   end)
 
   -- As on a Mac, where no file tells the name.

@@ -32,7 +32,7 @@ DOTFILES = _checkout()
 
 def path():
     """DOTFILES_CONFIG names another file, for tests and one-off runs."""
-    return os.environ.get("DOTFILES_CONFIG") or os.path.join(DOTFILES, "config.yaml")
+    return os.environ.get("DOTFILES_CONFIG") or os.path.join(HOME, ".dotfiles", "config.yaml")
 
 
 # Derived files, rewritten when config.yaml changes: zsh sources the first and Lua reads the second.

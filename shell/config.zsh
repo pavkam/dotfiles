@@ -3,7 +3,7 @@
 # config.yaml is newer, so a shell start normally costs one file test. A variable that is
 # already set wins over the file.
 
-typeset -g _dotfiles_config="${DOTFILES_CONFIG:-${${(%):-%x}:A:h:h}/config.yaml}"
+typeset -g _dotfiles_config="${DOTFILES_CONFIG:-$HOME/.dotfiles/config.yaml}"
 typeset -g _dotfiles_config_env="${XDG_CACHE_HOME:-$HOME/.cache}/dotfiles/config.zsh"
 
 if [[ -f $_dotfiles_config ]]; then

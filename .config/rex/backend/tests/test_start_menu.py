@@ -209,17 +209,25 @@ groups:
         self.assertEqual([program_of("claude --model x"), program_of("/opt/bin/codex --full-auto"), program_of("cursor-agent"),
                           program_of("", "shell")], ["claude", "codex", "cursor", "shell"])
 
-    def test_icon_glyphs_are_the_toolkits(self):
-        """One icon per kind everywhere: the terminal menu and this backend copy the registry in lib/ui/theme.lua."""
-        import re
-        from rexbackend.start_menu import ICON_NAMES
-        registry = (BACKEND.parent / "lib/ui/theme.lua").read_text()
-        toolkit = {}
-        for name, code in re.findall(r"\[?\"?(\w+)\"?\]? = \{ (0x[0-9A-Fa-f]+|\"[^\"]+\"),", registry):
-            toolkit[name] = chr(int(code, 16)) if code.startswith("0x") else code.strip('"')
-        for name, (glyph, _) in ICON_NAMES.items():
-            with self.subTest(icon=name):
-                self.assertEqual(glyph, toolkit.get(name), f"{name} differs from lib/ui/theme.lua")
+    def test_an_agent_and_a_project_are_drawn_by_registry_kinds(self):
+        from rexbackend import glyphs
+        from rexbackend.start_menu import KIND, program_kind, project_kind
+        self.assertEqual([program_kind(p) for p in ("claude", "codex", "pi", "shell", "sh", "weird")],
+                         ["claude", "codex", "pi", "shell", "agent", "agent"])
+        self.assertEqual((project_kind("rust"), project_kind("nonsense")), ("proj_rust", "proj_git"))
+        for kind in KIND:
+            self.assertIn(project_kind(kind), glyphs.KINDS)
+        for program in ("claude", "codex", "opencode", "cursor", "pi", "shell", "agent"):
+            self.assertIn(program_kind(program), glyphs.KINDS)
+
+    def test_the_viewer_gets_kinds_and_colours_never_glyphs(self):
+        repo = self.view("scan")["repos"][1]
+        self.assertEqual((repo["kind"], repo["color"]), ("git", 202))
+        self.assertNotIn("icon", repo)
+        (self.repo / "Cargo.toml").write_text("")
+        repo = self.view("scan")["repos"][1]
+        self.assertEqual((repo["kind"], repo["color"]), ("rust", 173))
+        self.assertNotIn("icon", repo)
 
     def test_groups_are_checked(self):
         for text, message in (

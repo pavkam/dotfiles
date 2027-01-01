@@ -494,14 +494,6 @@ function configure_ssh() (
   run chmod 600 "$config" || err "Failed to set SSH config permissions."
 )
 
-function retire_link() {
-  # Only unlink broken links that this checkout created. Keep local replacements.
-  local source="$DOTFILES_DIR/$1" target="$HOME/${2:-$1}"
-  if [[ -L $target && ! -e $target && $(readlink "$target") == "$source" ]]; then
-    run unlink "$target" || err "Failed to retire '$target'."
-  fi
-}
-
 function configure_agent_skills() {
   # Shared skills live in ~/.agents/skills; agents that read their own folder get a link too.
   local skill name dir
@@ -512,18 +504,6 @@ function configure_agent_skills() {
     for dir in "${skill_dirs[@]}"; do
       if [[ $dir == .agents || $dir == .claude || -d "$HOME/$dir" ]]; then
         link ".agents/skills/$name" "$dir/skills/$name"
-      fi
-    done
-  done
-
-  # Retire only renamed skills' old links created by this checkout, after their replacements exist.
-  local renamed old new
-  local renamed_skills=(low-disk-space:computer-hygiene rex-tasks:projects)
-  for renamed in "${renamed_skills[@]}"; do
-    old=${renamed%%:*} new=${renamed#*:}
-    for dir in "${skill_dirs[@]}"; do
-      if [[ "$HOME/$dir/skills/$new" -ef "$DOTFILES_DIR/.agents/skills/$new" ]]; then
-        retire_link ".agents/skills/$old" "$dir/skills/$old"
       fi
     done
   done
@@ -1123,8 +1103,8 @@ function configure_settings() {
     warn "Skipping settings: python3 is missing."
     return 0
   fi
-  if [ ! -f "$DOTFILES_DIR/config.yaml" ]; then
-    roll "No config.yaml yet: copy config.example.yaml to $DOTFILES_DIR/config.yaml to set up the start menu and the rest."
+  if [ ! -f "${DOTFILES_CONFIG:-$HOME/.dotfiles/config.yaml}" ]; then
+    roll "No config.yaml yet: copy config.example.yaml to ~/.dotfiles/config.yaml to set up the start menu and the rest."
     return 0
   fi
   python3 "$DOTFILES_DIR/.config/rex/backend" settings refresh || true

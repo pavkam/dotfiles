@@ -51,7 +51,7 @@ class TwoComputers(Cluster):
         self.node("a", "b")
         self.node("b", "a")
         # The computers of the rig share a home, and a board is looked up among those one of them has used.
-        (self.root / "menu.yaml").write_text("repositories:\n  paths: []\n")
+        (self.root / "config.yaml").write_text("menu:\n  repositories:\n    paths: []\n")
         self.clones = {"a": clone(self.root, "a/game"), "b": clone(self.root, "b/src", "https://example.com/org/game")}
         self.join("a", "agent-lead")
         self.join("b", "agent-builder")

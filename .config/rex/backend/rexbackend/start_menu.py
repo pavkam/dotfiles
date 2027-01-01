@@ -45,22 +45,17 @@ def installed(run):
 # Names for the colors of items: the 256-colour numbers the repositories' icons use.
 COLORS = {"red": 167, "orange": 209, "yellow": 185, "green": 114, "teal": 80, "cyan": 80, "blue": 75,
           "purple": 141, "magenta": 176, "pink": 211, "gray": 245, "grey": 245}
-# Icon names an entry can use: the Nerd Font glyph and a plain marker. The Rex viewer knows them too.
-ICON_NAMES = {
-    "home": ("\uf015", "~"), "folder": ("\uf07b", "/"), "folder_open": ("\uf07c", "/"), "file": ("\uf016", "-"),
-    "run": ("\uf04b", ">"), "process": ("\uf489", ">"), "link": ("\uf0c1", "@"), "pin": ("\uf08d", "*"),
-    "history": ("\uf1da", "h"), "time": ("\uf017", "t"), "search": ("\uf002", "/"), "refresh": ("\uf021", "r"),
-    "git": ("\uf1d3", "G"), "branch": ("\ue725", "Y"), "repo": ("\uf401", "R"), "github": ("\uf09b", "G"),
-    "gitlab": ("\uf296", "L"), "worktree": ("\uf1bb", "W"), "issue": ("\uf41b", "I"), "review": ("\uf407", "P"),
-    "host": ("\uf233", "@"), "local": ("\uf109", "~"), "remote": ("\uf233", "@"), "storage": ("\uf0a0", "B"),
-    "port": ("\uf1e6", ":"), "info": ("\uf05a", "i"), "warning": ("\uf071", "!"), "success": ("\uf00c", "+"),
-    "error": ("\uf057", "x"), "help": ("\uf059", "?"), "rocket": ("\uf135", "^"), "claude": ("\uf069", "*"),
-    "codex": ("\uf121", "C"), "opencode": ("\uf1b2", "O"), "cursor": ("\uf245", ">"), "shell": ("\uf489", ">"),
-    "agent": ("\uf007", "@"), "pi": ("\u03c0", "p"),
-}
+# Symbols are not kept here: the menu's icons are kinds of the registry in lib/ui/theme.lua (rexbackend/glyphs.py).
+# An entry's `icon` setting is a registry name or a glyph to show as it is; the viewer resolves it.
 # Agents are drawn by their program, as everywhere in Rex (ui.program_kind): claude-max that runs claude
-# shows the claude icon. The glyphs are the toolkit's registry (lib/ui/theme.lua) and a test keeps them equal.
+# shows the claude icon.
 PROGRAM_ALIASES = {"cursor-agent": "cursor", "claude-code": "claude", "codex-cli": "codex"}
+
+HARNESSES = ("codex", "claude", "opencode", "gemini", "aider", "copilot", "crush", "pi", "vibe", "cursor")
+
+def program_kind(program):
+    """The registry kind that draws an agent by the program it runs (ui.program_kind in lib/ui/selection.lua)."""
+    return program if program in HARNESSES or program == "shell" else "agent"
 
 def program_of(run, name=""):
     words = str(run or "").split()
@@ -229,27 +224,31 @@ def git(repo, *args):
     except Exception:
         return ""
 
-# Project type -> (Nerd Font icon, 256-colour, plain fallback). First match wins.
+# Project type -> 256-colour, first match wins. Its icon is the registry kind proj_<type>.
 KINDS = [
-    ("expo",       "", 81,  "rn"),  # React Native / Expo
-    ("typescript", "", 74,  "ts"),
-    ("javascript", "", 185, "js"),
-    ("rust",       "", 173, "rs"),
-    ("go",         "", 80,  "go"),
-    ("python",     "", 221, "py"),
-    ("dotnet",     "\U000f031b", 134, "cs"),
-    ("swift",      "", 209, "sw"),
-    ("kotlin",     "", 99,  "kt"),
-    ("java",       "", 167, "jv"),
-    ("ruby",       "", 160, "rb"),
-    ("php",        "", 104, "php"),
-    ("terraform",  "\U000f1062", 98, "tf"),
-    ("c",          "", 75,  "c"),
-    ("docker",     "", 33,  "dk"),
-    ("docs",       "", 250, "md"),
-    ("git",        "", 202, "git"),
+    ("expo", 81),           # React Native / Expo
+    ("typescript", 74),
+    ("javascript", 185),
+    ("rust", 173),
+    ("go", 80),
+    ("python", 221),
+    ("dotnet", 134),
+    ("swift", 209),
+    ("kotlin", 99),
+    ("java", 167),
+    ("ruby", 160),
+    ("php", 104),
+    ("terraform", 98),
+    ("c", 75),
+    ("docker", 33),
+    ("docs", 250),
+    ("git", 202),
 ]
-KIND = {k: (i, c, f) for k, i, c, f in KINDS}
+KIND = dict(KINDS)
+
+def project_kind(kind):
+    """The registry kind of a project's icon; a type the menu doesn't know is drawn as plain git."""
+    return "proj_" + (kind if kind in KIND else "git")
 
 def detect_kind(repo):
     try:
@@ -695,10 +694,10 @@ def tilde(path):
 def view(cfg, repos, sessions, state, scanned):
     """What the viewer draws. scanned is False before the first scan of these settings."""
     def repo(r):
-        icon, color, plain = KIND.get(r["kind"], KIND["git"])
+        kind = r["kind"] if r["kind"] in KIND else "git"
         keep = ("path", "time", "branch", "dirty", "ahead", "behind", "commits", "files")
         return dict({k: r[k] for k in keep}, name=os.path.basename(r["path"]), folder=short(cfg, r["path"]),
-                    icon=icon if cfg["icons"] else plain, color=color)
+                    kind=kind, color=KIND[kind])
     return {
         "title": cfg["title"], "icons": cfg["icons"], "home": HOME, "scanned": scanned,
         # Used last, and per repository or folder.

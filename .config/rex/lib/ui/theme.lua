@@ -439,6 +439,20 @@ for kind, glyphs in pairs({
   chevron_left = { "‹", "‹", "<" }, chevron_right = { "›", "›", ">" }, paste = { 0xF0EA, "⎘", "p" },
   info_mark = { "ℹ", "ℹ", "i" }, cross_mark = { "✗", "✗", "x" }, triangle_up = { "▲", "▲", "!" }, rex_host = { 0xF0E7, "ϟ", "!" },
   image = { 0xF03E, "▨", "I" },
+  -- Start menu: the icon of each kind of project, by the files that tell it (rexbackend/start_menu.py detect_kind).
+  -- The plain sets have two letters, so they get two spaces like the Nerd Font ones do.
+  proj_expo = { 0xE7BA, "rn", "rn", after = 2 }, proj_typescript = { 0xE628, "ts", "ts", after = 2 },
+  proj_javascript = { 0xE74E, "js", "js", after = 2 }, proj_rust = { 0xE7A8, "rs", "rs", after = 2 },
+  proj_go = { 0xE627, "go", "go", after = 2 }, proj_python = { 0xE73C, "py", "py", after = 2 },
+  proj_dotnet = { 0xF031B, "cs", "cs", after = 2 }, proj_swift = { 0xE755, "sw", "sw", after = 2 },
+  proj_kotlin = { 0xE634, "kt", "kt", after = 2 }, proj_java = { 0xE738, "jv", "jv", after = 2 },
+  proj_ruby = { 0xE739, "rb", "rb", after = 2 }, proj_php = { 0xE73D, "php", "php", after = 2 },
+  proj_terraform = { 0xF1062, "tf", "tf", after = 2 }, proj_c = { 0xE61E, "c", "c", after = 2 },
+  proj_docker = { 0xF308, "dk", "dk", after = 2 }, proj_docs = { 0xE73E, "md", "md", after = 2 },
+  proj_git = { 0xE702, "git", "git", after = 2 },
+  -- Start menu, terminal: the text cursor of the search bar, the Tab key and the round ends of the picked agent's pill.
+  caret = { "▏", "▏", "|" }, key_tab = { "⇥", "⇥", "Tab" },
+  pill_left = { 0xE0B6, " ", " ", before = 0, after = 0 }, pill_right = { 0xE0B4, " ", " ", before = 0, after = 0 },
 }) do ui.register_icon(kind, glyphs[1], glyphs[2], glyphs[3], glyphs) end
 
 local icon_set

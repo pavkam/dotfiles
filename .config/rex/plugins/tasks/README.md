@@ -77,7 +77,7 @@ never moves a pane to it.
 
 Press **F3** or choose **Tasks: Open Board…** in the Rex palette to switch
 boards in place. The list holds boards used on this machine, the repositories
-the [start menu](../../../../shell/start-menu.example.yaml) scans, and the home and
+the [start menu](../../../../config.example.yaml) scans, and the home and
 current folders. Boards with projects come first. With a [master host](#tasks-master-over-ssh) the list says **On** that host
 instead of a number, and puts the boards used from this machine first. Type to filter. **Ctrl+O** in the list,
 **Tasks: Open Folder…** in the palette or **Open a folder’s board** in Actions

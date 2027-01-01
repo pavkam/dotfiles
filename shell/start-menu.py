@@ -25,10 +25,11 @@ from contextlib import contextmanager
 
 # Settings, scanning and remembering choices are shared with the Rex viewer.
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), os.pardir, ".config", "rex", "backend"))
-from rexbackend import settings
-from rexbackend.start_menu import (AUTO_BASE, AUTO_MAX, CONFIG, ConfigError, HOME, ICON_NAMES, KIND, menu_section, program_of, SESS_BASE, SESS_MAX, agent_for,
-                                   blend, folder_agents, folder_info, folders_problem, gather, load_cache, load_config,
-                                   load_state, mark_live, pick, save_cache, short)
+from rexbackend import glyphs, settings
+from rexbackend.start_menu import (AUTO_BASE, AUTO_MAX, CONFIG, ConfigError, HOME, KIND, menu_section, program_kind, program_of,
+                                   project_kind, SESS_BASE, SESS_MAX, agent_for, blend, folder_agents, folder_info,
+                                   folders_problem, gather, load_cache, load_config, load_state, mark_live, pick, save_cache,
+                                   short)
 
 # ── rendering ────────────────────────────────────────────────────────────────
 ESC = "\x1b["
@@ -37,9 +38,10 @@ ITALIC = ESC + "3m"
 fg = lambda n: f"{ESC}38;5;{n}m"
 ACCENT, ACCENT2, YELLOW, GREEN, GREY, TEXT = fg(141), fg(110), fg(179), fg(108), fg(244), fg(252)
 SELBG, CHIPBG = ESC + "48;5;236m", ESC + "48;5;60m"
-ICON = {"branch": ("", "⎇"), "commit": ("", "•"), "dirty": ("", "●"), "clean": ("", "✓"),
-        "cmd": ("", ">"), "term": ("", ">"), "agent": ("\U000f06a9", "agent"), "folder": ("\uf413", ""), "worktree": ("\uf126", "+"),
-        "dir": ("\uf413", "/"), "file": ("\uf4a5", "·"), "home": ("\uf46d", "~"), "disk": ("\uf472", "")}
+# Every symbol is a kind of the registry in lib/ui/theme.lua, read by rexbackend/glyphs.py: Nerd Font glyphs for
+# icons: true, the unicode set for icons: false (as the Rex viewer draws them). Only box drawing, the cat and
+# prose punctuation are written here; tests/test_glyph_lint.py checks it.
+PLAIN = "unicode"
 
 def plural(n, word):
     return f"{n} {word}" + ("" if n == 1 else "s")
@@ -195,10 +197,9 @@ class Line:
 
 AGENT_COLORS = {"shell": 114, "claude": 209, "codex": 117, "cursor": 75, "opencode": 183, "pi": 221}
 
-def agent_glyph(cfg, name):
-    """The harness icon of an agent: the same glyphs as the Rex views, chosen by the program it runs."""
-    program = next((a.get("program") for a in cfg["agents"] if a["name"] == name), None) or program_of("", name)
-    return ICON_NAMES.get(program, ICON_NAMES["agent"])[0]
+def agent_kind(cfg, name):
+    """The registry kind of an agent's icon: the same as in the Rex views, chosen by the program it runs."""
+    return program_kind(next((a.get("program") for a in cfg["agents"] if a["name"] == name), None) or program_of("", name))
 
 
 class Cat:
@@ -401,16 +402,29 @@ class UI:
         # Picked by hand: counts for whichever entry opens next.
         self.agents = {"agent": self.cfg["agents"][index]["name"], "agents": {}}
 
-    def ic(self, name):
-        return ICON[name][0 if self.cfg["icons"] else 1]
+    @property
+    def set(self):
+        """The icon set: Nerd Font glyphs, or the unicode ones when the settings ask for plain markers."""
+        return glyphs.icon_set(self.cfg["icons"])
+
+    def sym(self, kind):
+        return glyphs.text(kind, self.set)
+
+    def pad(self, kind):
+        """A glyph and the room it wants after it."""
+        return glyphs.pad(kind, self.set)
+
+    def join(self, kind, text):
+        return glyphs.join(kind, text, self.set)
 
     def agent_icon(self, name):
-        """An agent's glyph and colour; Nerd Font glyphs draw past their cell, so they get an extra space."""
-        icon = agent_glyph(self.cfg, name)
+        """An agent's glyph and colour, and the room it needs beyond the space a row adds itself (Nerd Font
+        glyphs draw past their cell)."""
+        color = AGENT_COLORS.get(name, 146)
         if not self.cfg["icons"]:
-            return name[:1], AGENT_COLORS.get(name, 146), ""
-        wide = any(0xE000 <= ord(ch) <= 0xF8FF or ord(ch) >= 0xF0000 for ch in icon)
-        return icon, AGENT_COLORS.get(name, 146), " " if wide else ""
+            return name[:1], color, ""
+        kind = agent_kind(self.cfg, name)
+        return self.sym(kind), color, " " * max(0, glyphs.space(kind, self.set)[1] - 1)
 
     def refresh(self, repos, sessions):
         """Swap in a fresh scan, keeping the search and the selected entry."""
@@ -420,14 +434,13 @@ class UI:
         self.sel_id = keep
 
     def kind_icon(self, kind):
-        icon, color, plain = KIND.get(kind, KIND["git"])
-        return (icon if self.cfg["icons"] else plain), fg(color)
+        return self.sym(project_kind(kind)), fg(KIND.get(kind, KIND["git"]))
 
     def item_lines(self, idx, it, detail, inner):
         """detail: 4 = recent commits and changed files, 3 = last commit, 2 = no commit row, 1 = single row."""
         sel = idx == self.sel
         b = BOLD if sel else ""
-        head = [(("❯" if sel else " "), ACCENT), (" ", ""), (it["key"] or " ", ACCENT2), ("  ", "")]
+        head = [(self.sym("prompt_chevron") if sel else " ", ACCENT), (" ", ""), (it["key"] or " ", ACCENT2), ("  ", "")]
         pad = [("       ", "")]                     # details sit 2 cells in from the icon
         if it["kind"] == "repo":
             r = it["repo"]
@@ -444,10 +457,10 @@ class UI:
                          right, idx)
             if detail == 1:
                 return [first]
-            sync = (f" ↑{r['ahead']}" if r["ahead"] else "") + (f" ↓{r['behind']}" if r["behind"] else "")
-            state = ([(self.ic("dirty") + f" {r['dirty']} changed", YELLOW)] if r["dirty"]
-                     else [(self.ic("clean") + " clean", GREEN)])
-            branch = pad + [(self.ic("branch") + " ", ACCENT), (r["branch"] or "?", ITALIC + ACCENT), (sync, ACCENT2)]
+            sync = (f" {self.sym('ahead')}{r['ahead']}" if r["ahead"] else "") + (f" {self.sym('behind')}{r['behind']}" if r["behind"] else "")
+            state = ([(self.join("dirty", f"{r['dirty']} changed"), YELLOW)] if r["dirty"]
+                     else [(self.join("check", "clean"), GREEN)])
+            branch = pad + [(self.pad("branch"), ACCENT), (r["branch"] or "?", ITALIC + ACCENT), (sync, ACCENT2)]
             together = Line(branch + [("  ", "")] + state, [(grp, GREY)] if grp else [], idx)
             if together.width() <= inner:
                 lines = [first, together]
@@ -455,46 +468,46 @@ class UI:
                 lines = [first, Line(branch, [], idx), Line(pad + state, [(grp, GREY)] if grp else [], idx)]
             if detail >= 4:
                 for ts, subj in r["commits"]:
-                    lines.append(Line(pad + [(self.ic("commit") + " ", GREY), (subj, DIM + GREY)], [when(ts, soft=True)], idx))
+                    lines.append(Line(pad + [(self.pad("commit"), GREY), (subj, DIM + GREY)], [when(ts, soft=True)], idx))
                 for code, path in r["files"][:3]:
                     col = GREEN if code in ("A", "??") else fg(167) if "D" in code else YELLOW
                     lines.append(Line(pad + [(code.rjust(2) + " ", col), (path, GREY)], [], idx))
                 if r["dirty"] > 3:
                     lines.append(Line(pad + [(f"+{r['dirty'] - 3} more files", DIM + GREY)], [], idx))
             elif detail >= 3 and r["subject"]:
-                lines.append(Line(pad + [(self.ic("commit") + " ", GREY), (r["subject"], DIM + GREY)], [], idx))
+                lines.append(Line(pad + [(self.pad("commit"), GREY), (r["subject"], DIM + GREY)], [], idx))
             return lines
         if it["kind"] == "wt":
             w = it["repo"]
-            branchy = "└" if it["last"] else "├"
-            dirty = [("  " + self.ic("dirty") + f" {w['dirty']}", YELLOW)] if w["dirty"] else []
+            branchy = self.pad("tree_last" if it["last"] else "tree_mid")
+            dirty = [("  " + self.join("dirty", w["dirty"]), YELLOW)] if w["dirty"] else []
             more = [(f"+{it['more']} ", DIM + GREY)] if it["more"] else []    # worktrees left out for space
-            return [Line([(("❯" if sel else " "), ACCENT), ("      ", ""), (branchy + " ", GREY),
-                          (self.ic("worktree") + " ", ACCENT2), (os.path.basename(w["path"]), BOLD + TEXT),
+            return [Line([(self.sym("prompt_chevron") if sel else " ", ACCENT), ("      ", ""), (branchy, GREY),
+                          (self.pad("worktree"), ACCENT2), (os.path.basename(w["path"]), BOLD + TEXT),
                           ("  ", ""), (w["branch"] or "?", ITALIC + ACCENT)] + dirty,
                          more + [when(w["time"])], idx)]
         if it["kind"] == "session":
             s = it["session"]
             glyph, col, gap = self.agent_icon(s["agent"])
-            live = [("● running", GREEN)] if s.get("live") else []
+            live = [(self.join("running", "running"), GREEN)] if s.get("live") else []
             first = Line(head + [(glyph + gap, fg(col)), ("  ", "")] + marked(s["title"], it.get("hl"), BOLD + TEXT),
                          [when(s["time"])], idx)
             if detail == 1:
                 return [first]
             where = s["cwd"].replace(HOME, "~", 1)
-            branch = [("  " + self.ic("branch") + " ", ACCENT), (s["branch"], ITALIC + ACCENT)] if s["branch"] else []
-            lines = [first, Line(pad + [(s["agent"], fg(col)), ("  ", ""), (self.ic("dir") + " ", ACCENT2), (where, ITALIC + ACCENT2)]
+            branch = [("  " + self.pad("branch"), ACCENT), (s["branch"], ITALIC + ACCENT)] if s["branch"] else []
+            lines = [first, Line(pad + [(s["agent"], fg(col)), ("  ", ""), (self.pad("folder"), ACCENT2), (where, ITALIC + ACCENT2)]
                                  + branch, live, idx)]
             if detail >= 3 and s["prompt"] and s["prompt"] != s["title"]:
-                lines.append(Line(pad + [("› ", GREY), (s["prompt"], DIM + GREY)], [], idx))
+                lines.append(Line(pad + [(self.pad("prompt"), GREY), (s["prompt"], DIM + GREY)], [], idx))
             return lines
         if it["kind"] == "cmd":
             c = it["cmd"]
             info = c.get("info")
             home = c["cwd"] == HOME and not c["run"]
-            icon = self.ic("cmd" if c["run"] else "home" if home else "folder")
-            if c.get("icon") and self.cfg["icons"]:
-                icon = ICON_NAMES.get(c["icon"], (c["icon"],))[0]
+            icon = self.sym("run" if c["run"] else "home" if home else "folder")
+            if c.get("icon") and (c["icon"] in glyphs.registry() or self.cfg["icons"]):    # a name, or a glyph of the user's
+                icon = glyphs.icon(c["icon"], self.set)
             first = Line(head + [(icon, fg(c["color"]) if c.get("color") is not None else fg(81) if home else ACCENT2), ("  ", "")]
                          + marked(c["name"], it.get("hl"), BOLD + TEXT) + ([("  " + c["description"], DIM + GREY)] if c.get("description") and detail == 1 else []),
                          [when(info["time"])] if info and info["time"] else [], idx)
@@ -506,14 +519,14 @@ class UI:
                 lines = [first] + said + [Line(pad + [("$ ", ACCENT), (c["run"], ITALIC + ACCENT)], [(where, GREY)] if where else [], idx)]
             else:                           # same shape as a repository: where, what's in it, newest entries
                 lines = [first] + said
-                stats = [(self.ic("dir") + " ", ACCENT), (where, ITALIC + ACCENT)]
+                stats = [(self.pad("folder"), ACCENT), (where, ITALIC + ACCENT)]
                 if info:
-                    stats += [("  ", ""), (plural(info["dirs"], "folder") + " · " + plural(info["files"], "file"), ACCENT2)]
-                free = [(self.ic("disk") + " " + human(info["free"]) + " free", GREY)] if info and info["free"] is not None else []
+                    stats += [("  ", ""), (glyphs.between("sep", plural(info["dirs"], "folder"), plural(info["files"], "file"), self.set), ACCENT2)]
+                free = [(self.join("storage", human(info["free"]) + " free"), GREY)] if info and info["free"] is not None else []
                 lines.append(Line(pad + stats, free, idx))
             if info and detail >= 3:
                 for ts, name, isdir in info["recent"][: 3 if detail >= 4 else 1]:
-                    lines.append(Line(pad + [(self.ic("dir" if isdir else "file") + " ", GREY), (name + ("/" if isdir else ""), DIM + GREY)],
+                    lines.append(Line(pad + [(self.pad("folder" if isdir else "file"), GREY), (name + ("/" if isdir else ""), DIM + GREY)],
                                       [when(ts, soft=True)], idx))
             return lines
         return []
@@ -524,17 +537,15 @@ class UI:
         icons = self.cfg["icons"]
         chips = []
         for i, a in enumerate(self.cfg["agents"]):
-            icon = agent_glyph(self.cfg, a["name"])
+            icon = self.pad(agent_kind(self.cfg, a["name"]))    # Nerd Font glyphs draw past their cell: the registry gives them room
             col = AGENT_COLORS.get(a["name"], 146)
-            # Nerd Font glyphs (private use area) draw past their cell, so they get an extra space.
-            gap = "  " if any(0xE000 <= ord(ch) <= 0xF8FF or ord(ch) >= 0xF0000 for ch in icon) else " "
             tag = ("agent", i)
             if i == self.agent:
                 pill = ESC + f"48;5;{col}m" + fg(234) + BOLD
-                caps = ("", "") if icons else (" ", " ")
-                chip = [(caps[0], fg(col), tag), ((f"{icon}{gap}" if icons else "") + a["name"], pill, tag), (caps[1], fg(col), tag)]
+                caps = (self.sym("pill_left"), self.sym("pill_right"))
+                chip = [(caps[0], fg(col), tag), ((icon if icons else "") + a["name"], pill, tag), (caps[1], fg(col), tag)]
             else:                           # same width as the pill, so nothing shifts when you press tab
-                chip = [(" ", "", tag)] + ([(f"{icon}{gap}", fg(col), tag)] if icons else [])
+                chip = [(" ", "", tag)] + ([(icon, fg(col), tag)] if icons else [])
                 chip += [(a["name"], GREY, tag), (" ", "", tag)]
             chips.append(chip)
         lead = [("  ", ""), ("open with", DIM + GREY), ("  ", "")]
@@ -552,8 +563,7 @@ class UI:
         if not self.query:
             return []
         n = len(self.repos) + len(self.cmds) + len(self.sess)
-        icon = "\uf002 " if self.cfg["icons"] else "/ "
-        bar = Line([("  ", ""), (" " + icon, CHIPBG + ACCENT), (self.query, CHIPBG + BOLD + TEXT), ("▏ ", CHIPBG + ACCENT)],
+        bar = Line([("  ", ""), (" " + self.pad("search"), CHIPBG + ACCENT), (self.query, CHIPBG + BOLD + TEXT), (self.pad("caret"), CHIPBG + ACCENT)],
                    [(f"{n} match" + ("" if n == 1 else "es") if n else "no matches", YELLOW if not n else GREY)])
         return [[(0, inner, bar)], []]
 
@@ -613,7 +623,7 @@ class UI:
                     (sessions if it["kind"] == "session" else folders).append(lines)
             for section, cards in enumerate((folders, sessions)):
                 if section and cards:
-                    label = [("── ", GREY), ("↺ ", ACCENT2), ("pick up where you left off", DIM + GREY), (" ", "")]
+                    label = [("── ", GREY), (self.pad("history"), ACCENT2), ("pick up where you left off", DIM + GREY), (" ", "")]
                     rule = "─" * max(0, inner - 2 - sum(width(t) for t, _ in label))
                     out += [[]] * bool(folders) + [full(Line(label + [(rule, GREY)])), []]
                 for start in range(0, len(cards), ncol):
@@ -690,8 +700,10 @@ class UI:
                 used = off + w
             out_lines.append(bar + text + " " * (inner - used) + bar)
         out_lines.append(GREY + "╰" + "─" * inner + "╯" + RESET)
-        pairs = ([("⏎", "open"), ("⌫", "edit"), ("esc", "clear"), ("←↑↓→", "move"), ("⇥", "agent")] if self.query else
-                 [("type", "to search"), ("←↑↓→", "move"), ("⇥", "agent"), ("tap/⏎", "open"), ("esc", "shell")])
+        enter, back, tab = self.sym("key_enter"), self.sym("key_backspace"), self.sym("key_tab")
+        arrows = "".join(self.sym(k) for k in ("arrow_left", "arrow_up", "arrow_down", "arrow_right"))
+        pairs = ([(enter, "open"), (back, "edit"), ("esc", "clear"), (arrows, "move"), (tab, "agent")] if self.query else
+                 [("type", "to search"), (arrows, "move"), (tab, "agent"), ("tap/" + enter, "open"), ("esc", "shell")])
         while pairs and sum(width(k) + width(d) + 5 for k, d in pairs) - 2 > cols:
             pairs.pop()                                    # narrow screen: drop hints from the end
         keys = "  ".join(f" {k} " + " " + d for k, d in pairs)
@@ -934,7 +946,7 @@ def offer_card(size, cat, commits, count, snooze, preview):
     cols, rows = size
     inner = min(78, cols - 4)
     room = inner - 6
-    label = " dotfiles " + ("· preview " if preview else "")
+    label = " dotfiles " + (glyphs.join("sep", "preview ", PLAIN) if preview else "")
     border = GREY + "│" + RESET
     lines = [GREY + "╭─" + ACCENT + BOLD + label + RESET + GREY + "─" * (inner - width(label) - 1) + "╮" + RESET]
 
@@ -996,7 +1008,7 @@ def update_offer(count, snooze, preview):
                 out.write(cat.frame())
             if seconds != int(remaining) + 1:
                 seconds = int(remaining) + 1
-                hint = "Preview only" if preview else "Esc · ask next shell"
+                hint = "Preview only" if preview else "Esc " + glyphs.join("sep", "ask next shell", PLAIN)
                 meter = ACCENT + "━" * seconds + GREY + "─" * (10 - seconds)
                 out.write(f"{footer}{meter}  {TEXT}{seconds:2}s   {GREY}{hint}{RESET}")
             out.flush()
