@@ -17,14 +17,17 @@ end
 
 -- The menu paints at once. The last scan fills it a moment later and a fresh one follows. A reloaded
 -- viewer starts with what the old one showed.
-local empty = { agents = {}, repos = {}, sessions = {}, commands = {}, folder_agents = {}, title = "", home = "",
+local empty = { agents = {}, repos = {}, sessions = {}, pinned = {}, groups = {}, folder_agents = {}, title = "", home = "",
   problem = "", icons = false, limits = { repos = { 0, 0 }, sessions = { 0, 0 } } }
 local data = ui.reload_state and ui.reload_state.data or empty
 local icons = data.icons
 ui.set_icons(icons)
 
+-- The menu's own entries can name these as their icon, next to the toolkit's.
+if not ui.icons.rocket then ui.register_icon("rocket", 0xF135, "↑", "^") end
+
 local app, list, tabs
-local side_by_side, card_height = 120, 7
+local card_height = 7
 
 -- Agents: the tabs above the list choose what opens the selected folder. Each repository keeps its
 -- own. A folder that was never opened starts with the agent used last. An agent picked here counts
@@ -81,10 +84,23 @@ local function age(time, width)
     width = width and math.max(width, ui.width(text)), align = "right" }
 end
 
+-- Groups sit side by side in wide panes: the folders and sessions, or with a group of your own, three.
+local function columns()
+  local n = #list.sections
+  return n >= 2 and n <= 3 and app and app.width >= items.columns_from(n) and n or 1
+end
+
 local function column_width()
-  local width = app and app.width or 80
-  if width >= side_by_side and #list.sections > 1 then return math.floor((width - 2) / 2) end
+  local width, n = app and app.width or 80, columns()
+  if n > 1 then return math.floor((width - 2 * (n - 1)) / n) end
   return width
+end
+
+-- A name from the toolkit's icons, or a glyph to show as it is. Plain icon sets take the toolkit's own.
+local function glyph_of(name, default)
+  if type(name) ~= "string" or name == "" then return default end
+  if ui.icons[name] then return ui.glyph(name) end
+  return icons and ui.fit_head(name, 2) or default
 end
 
 local function sync(repo)
@@ -117,6 +133,21 @@ local function tilde(path)
   return path
 end
 
+-- Names in a group share a width when they have descriptions, so the descriptions line up.
+local function name_width(group)
+  if group.name_width == nil then
+    group.name_width = 0
+    for _, item in ipairs(group.items) do
+      if item.description ~= "" then
+        for _, each in ipairs(group.items) do group.name_width = math.max(group.name_width, ui.width(each.name)) end
+        group.name_width = math.min(group.name_width, 22)
+        break
+      end
+    end
+  end
+  return group.name_width
+end
+
 local function format(row)
   local line = { label = row.name, badge = { row.key or " ", "key" } }
   if row.kind == "repo" then
@@ -138,22 +169,50 @@ local function format(row)
     line.detail[#line.detail + 1] = age(session.time, 8)
   else
     local command = row.command
-    line.icon = ui.glyph(command.run ~= "" and "run" or command.cwd == data.home and "home" or "folder")
+    line.icon = glyph_of(command.icon,
+      ui.glyph(command.run ~= "" and "run" or command.cwd == data.home and "home" or "folder"))
+    if command.color then line.icon_style = ui.style{ fg = command.color } end
+    if command.description ~= "" then
+      local pad = row.section and name_width(row.section) - ui.width(row.name) or 0
+      line.after = { { "", width = math.max(0, pad) }, { "  " .. command.description, "muted" } }
+    end
+    line.detail = {}
+    if command.tag ~= "" then
+      line.detail[1] = { command.tag, command.color and ui.style{ fg = command.color } or "accent" }
+    end
     if column_width() >= 60 then
-      line.detail = { { command.run ~= "" and command.run ~= command.name and command.run or tilde(command.cwd), "muted" } }
+      line.detail[#line.detail + 1] = { (#line.detail > 0 and "  " or "")
+        .. (command.run ~= "" and command.run ~= command.name and command.run or tilde(command.cwd)), "muted" }
     end
   end
   return line
 end
 
 local plan = items.plan(data, 0) -- how many rows to list, set to the pane's room in on_layout
+
+-- The groups of the list: the menu's own above and below the built-in ones.
+local function list_groups()
+  local result = {}
+  for _, group in ipairs(items.groups(data, true)) do
+    if group.id == "folders" then
+      result[#result + 1] = { id = "folders", title = "Open", icon = ui.glyph("folder"), optional = true }
+    elseif group.id == "sessions" then
+      result[#result + 1] = { id = "sessions", title = "Pick up where you left off", icon = ui.glyph("history"), optional = true }
+    else
+      result[#result + 1] = { id = group.id, title = group.title, icon = glyph_of(group.icon, ui.glyph("pin")), optional = true }
+    end
+  end
+  return result
+end
+local function set_groups()
+  list.groups = list_groups()
+  for _, group in ipairs(list.groups) do list.group_tops[group.id] = list.group_tops[group.id] or 1 end
+end
+
 list = ui.grouped_list{
   icons = icons, open_on_click = true, loading = not data.scanned,
-  group_columns = side_by_side,
-  groups = {
-    { id = "folders", title = "Open", icon = ui.glyph("folder"), optional = true },
-    { id = "sessions", title = "Pick up where you left off", icon = ui.glyph("history"), optional = true },
-  },
+  group_columns = items.columns_from(2),
+  groups = list_groups(),
   group_of = function(row) return row.group end,
   id_of = function(row) return row.id end,
   -- items.search has matched and ranked the rows already.
@@ -164,7 +223,8 @@ list = ui.grouped_list{
   highlight_changes = function(row)
     local repo, session = row.repo, row.session
     if repo then return table.concat({ repo.branch, repo.dirty, repo.ahead, repo.behind, repo.time }, "\31") end
-    return session and session.title .. "\31" .. tostring(session.live) or row.name
+    return session and session.title .. "\31" .. tostring(session.live)
+      or row.command and row.name .. "\31" .. row.command.description or row.name
   end,
   format = format,
 }
@@ -217,12 +277,14 @@ local function detail_lines(row, width)
     if session.prompt ~= "" then text("› " .. session.prompt, "muted", 4) end
   else
     local command, info = row.command, row.command.info
-    if command.run ~= "" then lines[1] = { left = { { "$ ", "accent" }, { command.run } } } end
+    if command.description ~= "" then text(command.description, "text", 2) end
+    if command.run ~= "" then lines[#lines + 1] = { left = { { "$ ", "accent" }, { command.run } } } end
     if command.cwd ~= "" then
       lines[#lines + 1] = { left = { { ui.icon("folder"), "accent" }, { tilde(command.cwd) },
         { info and "  " .. count(info.dirs, "folder", "folders") .. " · " .. count(info.files, "file", "files") or "", "muted" } } }
     end
     for _, entry in ipairs(info and info.recent or {}) do
+      if #lines >= card_height - 2 then break end
       lines[#lines + 1] = { left = { { ui.icon(entry[3] and "folder" or "file"), "muted" }, { entry[2], "muted" } },
         right = { age(entry[1]) } }
     end
@@ -354,11 +416,12 @@ app = ui.app{
     self.body = cat.enabled() and width >= 60 and height >= 30 and roomy_body or body
     details.hidden = width < 40 or height < (width < 60 and 34 or 26)
     card.hidden = details.hidden or not details.checked or not list:current()
+    list.group_columns = items.columns_from(#list.sections)
   end,
   on_layout = function(self, width, height)
     if data == empty or list.query ~= "" then return end
     local room = height - tabs.height - (card.hidden and 0 or card.height) - (self.body == roomy_body and banner.height or 0)
-    local fit = items.plan(data, room, width >= side_by_side)
+    local fit = items.plan(data, room, width)
     if fit.repos ~= plan.repos or fit.sessions ~= plan.sessions or fit.trees ~= plan.trees then
       plan = fit
       list:quietly(list.set_items, rows(""))
@@ -367,12 +430,16 @@ app = ui.app{
   end,
 }
 
--- With folders and sessions side by side, left and right cross to the same height.
-local function cross()
+-- With groups side by side, left and right move to the next one at the same height.
+local function cross(step)
   local sections = list.sections
-  if app.width < side_by_side or #sections ~= 2 then return false end
-  local from = list.index > sections[2].start and 2 or 1
-  local to = sections[3 - from]
+  if columns() == 1 then return false end
+  local from = 1
+  for i, section in ipairs(sections) do
+    if list.index > section.start then from = i end
+  end
+  local to = sections[(from - 1 + step) % #sections + 1]
+  if to.count == 0 then return true end
   local offset = list.index - sections[from].start - list.group_tops[sections[from].group.id]
   local target = list.group_tops[to.group.id] + offset
   list:select(to.start + math.max(1, math.min(to.count, target)))
@@ -381,7 +448,7 @@ end
 
 function app:on_key(key)
   if key == "tab" or key == "backtab" then return tabs:handle(key) end
-  if key == "left" or key == "right" then return cross() end
+  if key == "left" or key == "right" then return cross(key == "right" and 1 or -1) end
   return false
 end
 
@@ -482,6 +549,7 @@ local function scan()
     for name, value in pairs(found) do fresh[name] = value end
     fresh.agents = data.agents -- the tabs stay as they are on screen
     data = fresh
+    set_groups()
     list:set_items(rows(list.query))
     if untouched then list:select(1) end
   end)
@@ -503,6 +571,7 @@ if data ~= empty then scan() else
     tabs.items, tabs.index = agent_tabs(), agent_index(last_agent)
     list.loading = not data.scanned
     plan = items.plan(data, 0)
+    set_groups()
     list:quietly(list.set_items, rows(list.query))
     list:select(1)
     scan()

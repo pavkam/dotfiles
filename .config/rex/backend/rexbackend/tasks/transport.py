@@ -11,6 +11,7 @@ import tempfile
 import zipfile
 
 from . import jsonx, repository, system
+from .. import settings as config_file
 from .values import fail, is_int
 
 PROTOCOL = 2
@@ -38,17 +39,14 @@ def hostname():
     return re.match(r"[^.\s]*", name).group()
 
 
-def config_path():
-    return (os.environ.get("XDG_CONFIG_HOME") or os.environ["HOME"] + "/.config") + "/rex/task-boards.json"
-
-
 def settings(origin=None):
-    text = system.read(config_path())
-    if text is None:
-        return {"origin": alias(origin or hostname().lower())}
-    config = jsonx.decode(text)
-    check(isinstance(config, dict), "Invalid rex/task-boards.json")
-    alias(config.get("origin"))
+    """The tasks section of config.yaml, with this host's name as the origin unless it sets one."""
+    try:
+        config = config_file.load().get("tasks") or {}
+    except config_file.ConfigError as error:
+        fail(str(error))
+    check(isinstance(config, dict), "tasks in config.yaml must be a mapping")
+    config = dict(config, origin=alias(config.get("origin") or origin or hostname().lower()))
     if config.get("ssh_config"):
         check(isinstance(config["ssh_config"], str) and system.expand(config["ssh_config"]).startswith("/"),
               "ssh_config must be an absolute path or start with ~/")
@@ -288,19 +286,14 @@ def destination(value):
 
 def master():
     """{dest, label, via} of the Tasks master or None. REX_TASKS_MASTER wins,
-    then "master" in the private task-boards.json, then discovery."""
+    then tasks.master in config.yaml, then discovery."""
     env = os.environ.get("REX_TASKS_MASTER")
     if env:
         return {"dest": check(destination(env), "Invalid REX_TASKS_MASTER"), "label": env, "via": "env"}
-    text = system.read(config_path())
-    if text is not None:
-        try:
-            config = jsonx.decode(text)
-        except jsonx.Error:
-            config = None
-        if isinstance(config, dict) and config.get("master"):
-            return {"dest": check(destination(config["master"]), "Invalid master in rex/task-boards.json"),
-                    "label": config["master"], "via": "config", "config": config}
+    config = config_file.get("tasks")
+    if isinstance(config, dict) and config.get("master"):
+        return {"dest": check(destination(config["master"]), "Invalid tasks.master in config.yaml"),
+                "label": config["master"], "via": "config", "config": config}
     from . import discovery
     try:
         found, _ = discovery.discover_master()

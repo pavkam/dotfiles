@@ -9,6 +9,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_mesh_protocol import Case
+from rexbackend import settings
 from rexbackend.mesh import MeshError, Refused
 from rexbackend.mesh.directory import Directory
 from rexbackend.mesh.openclaw import BELL, OpenClaw, gateway_process, live_turn
@@ -19,17 +20,20 @@ class Gateway(Case):
     async def asyncSetUp(self):
         await super().asyncSetUp()
         self.cli = self.path.parent / "openclaw"
-        self.config = self.path.parent / "settings.json"
+        self.config = self.path.parent / "config.yaml"
         self.cli.write_text("#!/bin/sh\nexit 0\n")
         self.cli.chmod(0o700)
         self.settings = {"cli": str(self.cli), "agents": [
             {"id": "main", "name": "assistant", "role": "assistant", "description": "Handle personal requests"},
             {"id": "ops", "name": "ops", "role": "operations", "description": "Repair infrastructure"}]}
-        self.config.write_text(json.dumps(self.settings))
+        self.save()
         self.start()
         patch = mock.patch("rexbackend.mesh.openclaw.gateway_pid", new=mock.AsyncMock(return_value=123))
         patch.start()
         self.addCleanup(patch.stop)
+
+    def save(self):
+        self.config.write_text("\n".join(["mesh:", "  openclaw:", *settings.dump_yaml(self.settings, 4)]) + "\n")
 
     def start(self):
         self.bridge = OpenClaw.load(self.config)
@@ -97,7 +101,7 @@ class Gateway(Case):
         self.start()
         self.assertEqual(len(self.directory.local()), 1)
         self.assertEqual(self.directory.due(), [])
-        self.config.write_text(json.dumps(self.settings))
+        self.save()
         self.start()
         self.assertEqual((await self.tool("ops", "inbox"))[0]["id"], r["id"])
         self.clock.move(8 * 86400)
@@ -173,7 +177,7 @@ class Gateway(Case):
     async def test_bad_config_does_not_break_rex_or_register_partial_list(self):
         for value in ("", " ", "x" * 257):
             self.settings["agents"][1]["description"] = value
-            self.config.write_text(json.dumps(self.settings))
+            self.save()
             self.start()
             self.assertIn("error", self.bridge.status())
             self.assertEqual(len(self.directory.local()), 1)

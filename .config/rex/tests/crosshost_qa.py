@@ -31,7 +31,7 @@ REPO = ssh_rig.REPO
 REPORT = os.path.join(REPO, ".tmp", "reports", "cross-host.md")
 SHOTS = os.path.join(REPO, ".tmp", "screens", "crosshost")
 ORIGIN = "git@github.com:Example/CrossHost.git"
-STORE = 'cd "$HOME/src/crosshost" && exec python3 -B "$XDG_CONFIG_HOME/rex/backend" tasks'
+STORE = 'cd "$HOME/src/crosshost" && exec env DOTFILES_CONFIG="$HOME/.dotfiles/config.yaml" python3 -B "$XDG_CONFIG_HOME/rex/backend" tasks'
 GIT = ["git", "-c", "user.name=QA", "-c", "user.email=qa@example.invalid", "-c", "commit.gpgsign=false"]
 results = []
 
@@ -63,9 +63,7 @@ class Hosts:
         ssh_rig.acquire()
         for name in ("rigrex", "rigmac"):
             ssh_rig.rex_start(name)
-        self.config = os.path.join(ssh_rig.sandbox("rigmac")["home"], ".config/rex/task-boards.json")
-        with open(self.config) as f:
-            self.saved = f.read()
+        self.saved = ssh_rig.tasks_config("rigmac")
         self.tmp = tempfile.mkdtemp()
         seed = os.path.join(self.tmp, "seed")
         subprocess.run([*GIT, "init", "-q", seed], check=True)
@@ -80,10 +78,7 @@ class Hosts:
         self.master("rigrex")
 
     def master(self, value):
-        data = json.loads(self.saved)
-        data["master"] = alias(value)
-        with open(self.config, "w") as f:
-            json.dump(data, f)
+        ssh_rig.write_tasks_config("rigmac", dict(self.saved, master=alias(value)))
 
     def store(self, host, request, block, viewer=False):
         command = STORE + f" {block} QA" + (" --viewer" if viewer else "")
@@ -94,8 +89,7 @@ class Hosts:
         return json.loads(run.stdout)
 
     def close(self):
-        with open(self.config, "w") as f:
-            f.write(self.saved)
+        ssh_rig.write_tasks_config("rigmac", self.saved)
         for clone in self.clones.values():
             shutil.rmtree(clone, ignore_errors=True)
         registry = os.path.join(ssh_rig.sandbox("rigrex")["home"], ".local/state/rex/tasks/boards.json")

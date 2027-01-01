@@ -48,7 +48,7 @@ def policy(*, local=False):
             raise MeshError("Unknown machine settings.")
         return rules(data)
     except (MeshError, ValueError, RecursionError):
-        return {**rules({"spawn": False}), "error": "Invalid MESH_MACHINE. Spawning is disabled."}
+        return {**rules({"spawn": False}), "error": "Invalid mesh.machine in config.yaml (or MESH_MACHINE). Spawning is disabled."}
 
 
 def project_allowed(machine, project):

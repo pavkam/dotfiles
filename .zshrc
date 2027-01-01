@@ -13,7 +13,10 @@ if [[ -t 0 && -t 1 && "$TERM" != (dumb|linux) && -z "$MC_SID" ]]; then
   _dotfiles_rich_tty=1
 fi
 
-# Start menu for new shells (only when ~/.config/start-menu/menu.yaml exists). Loaded
+# Settings from config.yaml that the shell scripts read as variables.
+source "${${(%):-%x}:A:h}/shell/config.zsh"
+
+# Start menu for new shells (only when config.yaml has a menu section). Loaded
 # first: it opens before the first prompt, so the instant prompt is skipped when it will.
 source "${${(%):-%x}:A:h}/shell/start-menu.zsh"
 

@@ -219,6 +219,6 @@ def overview(directory):
     nodes.sort(key=lambda n: (not n["path"], len(n["path"]), n["host"]))
     channels = [{**row, "posts": len(by_channel.get(row["id"], ())), "last": max(by_channel.get(row["id"], ()), default=None)}
                 for row in directory.channels()]
-    return {"host": directory.host, "now": now, "error": network.errors.get("MESH_HOSTS", ""), "nodes": nodes,
+    return {"host": directory.host, "now": now, "error": network.errors.get("mesh.hosts", ""), "nodes": nodes,
             "channels": channels, "hourly": hourly([post["sent"] for post in sent], now), "messages": len(sent),
             "posts": shown(sent)}

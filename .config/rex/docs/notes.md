@@ -18,7 +18,7 @@ Notes captures text on demand because [Rex only delivers events to scripts](http
 
 ## Storage
 
-**Home** uses `$XDG_DATA_HOME/rex/notes.json`, with `~/.local/share/rex/notes.json` as the default. The backend resolves that path on the machine that stores the notes. Quick capture and agent actions use Home. A Tasks master configured through `task-boards.json`, `REX_TASKS_MASTER` or discovery shares Home across hosts.
+**Home** uses `$XDG_DATA_HOME/rex/notes.json`, with `~/.local/share/rex/notes.json` as the default. The backend resolves that path on the machine that stores the notes. Quick capture and agent actions use Home. A Tasks master configured through `tasks.master` in `~/.dotfiles/config.yaml`, `REX_TASKS_MASTER` or discovery shares Home across hosts.
 
 **Folder** uses `.rex/notes.json` relative to the work pane’s current directory. Each subdirectory has its own list. Browsing creates no files. The first save creates the directory and file with private permissions. Writes lock the directory to avoid leaving a lock file in the checkout.
 

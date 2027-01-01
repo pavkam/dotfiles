@@ -716,7 +716,7 @@ Where Rex hosts reach each other through `ssh://` addresses, one of them can hol
 board. Choose **Tasks: Make Master** there, or run `rex do task_master`. Others find it
 through their Rex host list and use it without `--board`. When it can't be reached, the
 board shows the checkout's copy read-only and writes fail. `rex do task_master on=false`
-removes the mark. `REX_TASKS_MASTER` or `"master"` in `task-boards.json` overrides it on one machine.
+removes the mark. `REX_TASKS_MASTER` or `tasks.master` in `~/.dotfiles/config.yaml` overrides it on one machine.
 
 ### Message an agent
 

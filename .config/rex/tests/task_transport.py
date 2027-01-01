@@ -20,10 +20,8 @@ class TransportTests(unittest.TestCase):
         self.root = Path(tmp.name)
         checkout = self.root / "checkout"
         subprocess.run(["git", "init", "-q", str(checkout)], check=True)
-        config = self.root / "config/rex"
-        config.mkdir(parents=True)
-        (config / "task-boards.json").write_text(json.dumps({"origin": "worker", "boards": {}}))
-        self.env = dict(os.environ, XDG_CONFIG_HOME=str(config.parent),
+        (self.root / "config.yaml").write_text("tasks:\n  origin: worker\n")
+        self.env = dict(os.environ, DOTFILES_CONFIG=str(self.root / "config.yaml"),
                         XDG_STATE_HOME=str(self.root / "worker"),
                         REX_TASK_REPOSITORY=str(checkout), BACKEND=str(BACKEND),
                         PATH=tmp.name + os.pathsep + os.environ["PATH"])
@@ -107,11 +105,9 @@ class MasterTests(unittest.TestCase):
         self.clone = self.root / "home/elsewhere/game"
         subprocess.run([*git, "clone", "-q", str(self.checkout), str(self.clone)], check=True)
         subprocess.run([*git, "-C", str(self.clone), "remote", "set-url", "origin", "https://github.com/Org/Game"], check=True)
-        config = self.root / "config/rex"
-        config.mkdir(parents=True)
-        (config / "task-boards.json").write_text(json.dumps({"origin": "worker", "boards": {}}))
+        (self.root / "config.yaml").write_text("tasks:\n  origin: worker\n")
         master = self.root / "master"
-        self.env = dict(os.environ, HOME=str(self.root / "home"), XDG_CONFIG_HOME=str(config.parent),
+        self.env = dict(os.environ, HOME=str(self.root / "home"), DOTFILES_CONFIG=str(self.root / "config.yaml"),
                         XDG_STATE_HOME=str(self.root / "worker"), XDG_DATA_HOME=str(self.root / "worker-data"),
                         REX_TASKS_MASTER="hub", MASTER=str(master), BACKEND=str(BACKEND),
                         PATH=tmp.name + os.pathsep + os.environ["PATH"])

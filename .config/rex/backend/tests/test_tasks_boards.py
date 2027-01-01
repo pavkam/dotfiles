@@ -17,11 +17,15 @@ class BoardsTests(Base):
         super().setUp()
         del self.env["REX_TASK_REPOSITORY"]
         self.home = self.base + "/home"
-        self.menu = self.base + "/menu.yaml"
+        self.menu = self.base + "/config.yaml"
         os.makedirs(self.home)
-        Path(self.menu).write_text("repositories:\n  paths: []\n")
-        self.env.update(HOME=self.home, START_MENU_CONFIG=self.menu, XDG_CONFIG_HOME=self.base + "/config",
+        self.write_menu("repositories:\n  paths: []\n")
+        self.env.update(HOME=self.home, DOTFILES_CONFIG=self.menu, XDG_CONFIG_HOME=self.base + "/config",
                         PATH=self.fake_rex() + os.pathsep + os.environ["PATH"])
+
+    def write_menu(self, text):
+        """The menu section of the config.yaml the backend reads."""
+        Path(self.menu).write_text("menu:\n" + "".join("  " + line + "\n" for line in text.splitlines()))
 
     def fake_rex(self):
         """No Rex hosts, so no master and no network."""
@@ -71,7 +75,7 @@ class BoardsTests(Base):
         self.project(self.first)
         self.project(self.second, block=OTHER)
         self.forget()
-        Path(self.menu).write_text("repositories:\n  paths:\n    - %s\n" % self.base)
+        self.write_menu("repositories:\n  paths:\n    - %s\n" % self.base)
         self.assertEqual(self.open()["located"], {"repository": self.first, "reason": "agent"})
         self.assertEqual(self.open(OTHER)["located"], {"repository": self.second, "reason": "agent"})
 
@@ -132,7 +136,7 @@ class BoardsTests(Base):
         git("init", "-q", self.base + "/src/zeta")
         git("init", "-q", self.base + "/src/alpha")
         git("init", "-q", self.base + "/src/skipped/deep")
-        Path(self.menu).write_text("repositories:\n  paths:\n    - %s/src\n  exclude: [skipped]\n" % self.base)
+        self.write_menu("repositories:\n  paths:\n    - %s/src\n  exclude: [skipped]\n" % self.base)
         self.project(self.first)
         self.project(self.second, block=OTHER)
         os.utime(self.first + "/.tasks/.board.json", (1, 1))

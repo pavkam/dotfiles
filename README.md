@@ -32,7 +32,7 @@ cd ~/.dotfiles
 
 Have a look through [install.sh](install.sh) before you run it. It installs missing packages and links the shared configuration into your home folder. Any file it replaces with a link is moved to `~/.dotfiles.backup` first, and the log goes to `~/.dotfiles.log`.
 
-Just curious? `./install.sh --preview` plays through the seven stages with sample activity and leaves your files and last install log alone. During a real install, each stage shows how long it took, and warnings stay in both the terminal and the log. Set `NO_COLOR=1` for plain output or `DOTFILES_CAT=0` to hide the cat.
+Just curious? `./install.sh --preview` plays through the seven stages with sample activity and leaves your files and last install log alone. During a real install, each stage shows how long it took, and warnings stay in both the terminal and the log. Set `NO_COLOR=1` for plain output or `shell.cat: false` in `~/.dotfiles/config.yaml` to hide the cat.
 
 On Linux, the upstream binaries target x86-64 and ARM64, and Leaf needs glibc 2.35 or later.
 
@@ -60,7 +60,7 @@ From any shell, use `./install.sh --sections rex,npm,editors` for the same local
 
 `dotfiles-update` still pulls, runs the full setup, and starts a fresh shell. Use `dotfiles-update-preview` to try the prompt.
 
-To turn the check off, set `DOTFILES_UPDATE_CHECK=0` in `~/.zshenv.local`. `DOTFILES_UPDATE_INTERVAL` and `DOTFILES_UPDATE_SNOOZE` change the timings, in seconds. The [update check](shell/update-check.zsh) only looks at `main` with an upstream, and keeps its state in `~/.local/state/dotfiles`.
+To turn the check off, set `shell.update_check: false` in `~/.dotfiles/config.yaml`. `shell.update_interval` and `shell.update_snooze` change the timings, in seconds. The [update check](shell/update-check.zsh) only looks at `main` with an upstream, and keeps its state in `~/.local/state/dotfiles`.
 
 ### If something looks off
 
@@ -420,7 +420,8 @@ This repository holds the parts that work on any machine. Your own paths, hosts 
 
 | For | Use |
 | --- | --- |
-| Environment variables and paths | `~/.zshenv.local` |
+| Settings for this computer: start menu, Mesh, Tasks, update check | `~/.dotfiles/config.yaml`, from [the example](config.example.yaml) |
+| Other environment variables and paths | `~/.zshenv.local` |
 | Aliases and shell functions | `~/.zshrc.local` |
 | SSH hosts, identities and credentials | Your own SSH config. The shared defaults are included after it. |
 | Rex hosts and private settings | Rex's `init.lua`, or a `local.lua` loaded with `require("local")` |
@@ -435,7 +436,25 @@ The [shared SSH defaults](.ssh/config.d/90-dotfiles.conf) keep one connection pe
 
 ### Start menu
 
-The start menu is a launcher for new shells. Home and these dotfiles are always at the top, without any settings. Your most recently used repositories follow. **Tab** picks the coding agent for the one you open next, and the menu remembers it for that repository. A repository you haven't opened yet starts with the agent you used last. A repository counts as used when its files or Git history change, when an agent session runs in it, or when you open it from the menu. Type to fuzzy-search every repository it found. You can add your own commands too.
+The start menu is a launcher for new shells. Home and these dotfiles are always at the top of the folders, without any settings. Your most recently used repositories follow. **Tab** picks the coding agent for the one you open next, and the menu remembers it for that repository. A repository you haven't opened yet starts with the agent you used last. A repository counts as used when its files or Git history change, when an agent session runs in it, or when you open it from the menu. Type to fuzzy-search every repository it found.
+
+Your own entries live in groups, each a box with a heading, above the repositories or below the sessions. An entry has a name, a description, an icon (a name such as `folder` or `rocket`, or a glyph), a color, a tag, and either a folder to open with the chosen agent or a command to run. Wide panes put up to three groups side by side. The selected entry shows its description, command and folder contents in the details card. Search covers the descriptions too.
+
+```yaml
+menu:
+  groups:
+    - title: Quick launch
+      icon: rocket
+      items:
+        - name: Downloads
+          description: Files waiting to be sorted
+          icon: folder
+          color: blue
+          cwd: ~/Downloads
+        - name: htop
+          description: What the machine is doing
+          run: htop
+```
 
 Below the repositories it lists your recent Claude Code and Codex sessions, with their titles and folders, and marks the ones still running. Pick one to resume it in its folder with the agent that started it. Search covers sessions too. Under `sessions` in the config you can change how many it shows, turn the list off, or hide sessions by their first prompt, for example agents that another agent started.
 
@@ -443,9 +462,9 @@ In a Rex pane the menu is a [Rex viewer](.config/rex/docs/start_menu.md) with th
 
 The menu draws the previous scan from `~/.cache/start-menu` straight away and refreshes it while it's open, so big folder trees don't slow it down.
 
-To turn it on, copy [the example](shell/start-menu.example.yaml) to `~/.config/start-menu/menu.yaml` and point it at your folders. The icons need a Nerd Font. In Rex it appears in new tabs only, and `start-menu` opens it by hand.
+To turn it on, add a `menu` section to `~/.dotfiles/config.yaml` (see [the example](config.example.yaml) for every option) and point `menu.repositories.paths` at your folders. The icons need a Nerd Font. In Rex it appears in new tabs only, and `start-menu` opens it by hand.
 
-The tab closes when the agent exits. Set `close_on_exit: false` to keep it open. To hide the animated cat here and in the update prompt, add `export DOTFILES_CAT=0` to `~/.zshenv.local`.
+The tab closes when the agent exits. Set `close_on_exit: false` to keep it open. To hide the animated cat here and in the update prompt, set `shell.cat: false` in `~/.dotfiles/config.yaml`.
 
 ### Rex and agent skills
 
@@ -493,9 +512,9 @@ rex -S hub ls
 
 Each daemon links every host in `rex hosts` and reads the list again every minute. One end is enough: a computer that has no other in its list is reached through the links the others open. Each pair keeps one two-way link. If both ends open one at once, they agree which to keep. A link is a `rex forward` to the private Unix socket of the other daemon, so the other Rex server needs at least one session. If Mesh does not run there, Rex tries once to start it, unless someone ran `mesh stop` there. Every host in the list sees the roster and can relay messages, so list only accounts you trust.
 
-The computer name in addresses is the short hostname unless `MESH_HOST` sets it. `MESH_HOSTS` limits Mesh to some of the hosts, by label, with a dash for each space. Set it to nothing to open no links. Both go in `~/.zshenv.local`. Agents registered offline appear on connection. Mesh expects its mailbox under `~/.local/state` on the other computer.
+The computer name in addresses is the short hostname unless `mesh.host` in `~/.dotfiles/config.yaml` sets it. `mesh.hosts` limits Mesh to some of the hosts, by label, with a dash for each space. Set it to `[]` to open no links. The `MESH_HOST` and `MESH_HOSTS` environment variables override them. Agents registered offline appear on connection. Mesh expects its mailbox under `~/.local/state` on the other computer.
 
-`mesh routes` shows paths. `mesh status` shows direct links, roster acknowledgements and connection failures. After changing `MESH_HOSTS`, coordinate with other agents and run `mesh stop && mesh start`. After an upgrade the installer does this. `mesh status` says when the daemon still runs older code. Upgrade hub computers first, because an older one passes on agents without their channels.
+`mesh routes` shows paths. `mesh status` shows direct links, roster acknowledgements and connection failures. After changing `mesh.hosts`, coordinate with other agents and run `mesh stop && mesh start`. After an upgrade the installer does this. `mesh status` says when the daemon still runs older code. Upgrade hub computers first, because an older one passes on agents without their channels.
 
 **Delivery and privacy.** `received` means the destination saved the message, `read` that the agent fetched it with `mesh inbox`, and `acknowledged` that it ran `mesh ack`. `failed` gives a reason, such as a recipient that left before acknowledging. Messages from one computer reach each agent in order. Mail lives in the private Mesh directory under `~/.local/state` or `$XDG_STATE_HOME`. Unread mail stays while the agent runs, acknowledged mail is deleted after a day, and leaving deletes the mailbox. For the pane, each computer keeps the messages of its own agents for a day, also after they left. All connected accounts can see the roster, relay traffic and read those messages. Workspaces group agents and provide no security boundary.
 
@@ -521,6 +540,8 @@ mesh save MESSAGE_ID layouts review.png                  # save an attachment to
 **Details and attachments.** Keep the message safe for a lock screen. `send` and `broadcast` can add Markdown with `--details FILE` or `--details -` for standard input, up to 12 facts, 6 HTTPS links, 4 charts and 8 files (8 MiB total). Pass a JSON chart with `--chart PATH "Caption"`. A file or chart takes its name from the filename unless you supply one. For example, `--file before=old.png "Original"` can appear in the Markdown as `![Original](file:before)`. The inbox lists names under `content.attachments`. Review messages and files for private information before sending. All linked accounts can read recent traffic.
 
 **When an agent needs you.** Agents use `question` for decisions, `attention` for blockers, `failed` or `success` for important outcomes and `info` for requested updates. The lamp also supports `progress` with `--value` from 1 to 100, `working`, `meeting` and `person`.
+
+**Phone delivery.** On the Cockpit host set `mesh.cockpit: me` under the Mesh settings as in [config.example.yaml](config.example.yaml). Follow the [mailbox setup](.config/rex/docs/mesh.md#cockpit-mailbox) for the private credential.
 
 **Native prompts.** Run `~/.dotfiles/install.sh --skills-only` to update the shared instructions, skills and hooks. Review changed hooks in Codex with `/hooks`. Joined Claude Code, Codex and OpenCode sessions send a brief reminder after 30 seconds if a native prompt is still open. These reminders leave commands, questions and plan text in the session. Review and answer those prompts there. The hook never grants permission or waits for a phone reply. Cursor loads the shared instructions without prompt reminders.
 

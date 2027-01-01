@@ -1,13 +1,14 @@
-# Start menu: a launcher for recent git repositories and custom commands.
-# Opens in new interactive shells when its config file exists (in Rex: new tabs
+# Start menu: a launcher for recent git repositories, agent sessions and your own entries.
+# Opens in new interactive shells when config.yaml has a menu section (in Rex: new tabs
 # and sessions only, not splits), before the first prompt is drawn. Run `start-menu`
 # to open it by hand. Source this early in .zshrc: `_start_menu_soon` tells the
 # instant prompt to stay away, and the Rex check runs while the rest starts up.
-# Config: ${START_MENU_CONFIG:-${XDG_CONFIG_HOME:-~/.config}/start-menu/menu.yaml}
-# See shell/start-menu.example.yaml. Set START_MENU_DONE=1 to skip the auto-open.
+# Config: the menu section of ~/.dotfiles/config.yaml, see config.example.yaml.
+# Set START_MENU_DONE=1 to skip the auto-open.
 
 typeset -g _start_menu_py="${${(%):-%x}:A:h}/start-menu.py"
 typeset -g _start_menu_rex="${${(%):-%x}:A:h:h}/.config/rex"
+typeset -g _start_menu_config="${DOTFILES_CONFIG:-${${(%):-%x}:A:h:h}/config.yaml}"
 
 # Run the Rex viewer in this pane and leave the choice in $out. Fails when it couldn't run.
 _start_menu_in_rex() {
@@ -46,7 +47,7 @@ start-menu() {
 
 typeset -gi _start_menu_soon=0
 if [[ -o interactive && -z $START_MENU_DONE ]] &&
-   [[ -f ${START_MENU_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/start-menu/menu.yaml} ]] &&
+   [[ -f $_start_menu_config ]] && (( ${#${(M)${(f)"$(<$_start_menu_config)"}:#menu:*}} )) &&
    (( $+commands[python3] )); then
   export START_MENU_DONE=1   # nested shells skip it
   _start_menu_soon=1

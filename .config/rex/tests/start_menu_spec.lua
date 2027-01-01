@@ -10,12 +10,19 @@ local function data()
   return {
     home = "/home/me", scanned = true, limits = { repos = { 5, 12 }, sessions = { 3, 6 } },
     repos = { repo("api", { repo("api-fix"), repo("api-next") }), repo("website"), repo("rapid") },
-    commands = { { name = "Home (~)", run = "", cwd = "/home/me" }, { name = "htop", run = "htop", cwd = "/home/me" } },
+    pinned = { { name = "Home (~)", run = "", cwd = "/home/me", description = "", icon = "", tag = "", pinned = true } },
+    groups = {},
     sessions = {
       { agent = "claude", id = "1", title = "Fix the login page", cwd = "/home/me/dev/website", branch = "main" },
       { agent = "codex", id = "2", title = "Tidy up", cwd = "/home/me/dev/api", branch = "api-next" },
     },
   }
+end
+
+local function tools(position, extra)
+  local items = { { name = "htop", run = "htop", cwd = "/home/me", description = "Processes", icon = "", tag = "" } }
+  for _, item in ipairs(extra or {}) do items[#items + 1] = item end
+  return { id = "group:1", title = "Tools", icon = "", position = position or "top", items = items }
 end
 
 local function all(trees) return { repos = 12, sessions = 6, trees = trees or 0 } end
@@ -27,16 +34,42 @@ local function list(rows, field)
 end
 
 describe("start menu rows", function()
-  it("lists repositories, commands, then sessions", function()
-    assert.same({ "api", "website", "rapid", "Home (~)", "htop", "Fix the login page", "Tidy up" },
+  it("lists Home and the repositories, then sessions", function()
+    assert.same({ "Home (~)", "api", "website", "rapid", "Fix the login page", "Tidy up" },
       list(items.recent(data(), all())))
+  end)
+
+  it("draws the menu's own groups above the folders or below the sessions", function()
+    local menu = data()
+    menu.groups = { tools("top") }
+    assert.same({ "htop", "Home (~)", "api", "website", "rapid", "Fix the login page", "Tidy up" },
+      list(items.recent(menu, all())))
+    menu.groups = { tools("bottom") }
+    assert.same({ "Home (~)", "api", "website", "rapid", "Fix the login page", "Tidy up", "htop" },
+      list(items.recent(menu, all())))
+    assert.same({ "folders", "sessions", "group:1" }, list(items.groups(menu), "id"))
+  end)
+
+  it("numbers the digits down the screen, through the groups", function()
+    local menu = data()
+    menu.groups = { tools("top") }
+    local rows = items.recent(menu, all())
+    assert.same({ "1", "2", "3" }, { rows[1].key, rows[2].key, rows[3].key })
+    assert.equal("group:1", rows[1].group)
+    assert.equal("folders", rows[2].group)
+  end)
+
+  it("skips a group without entries", function()
+    local menu = data()
+    menu.groups = { { id = "group:1", title = "Empty", position = "top", items = {} } }
+    assert.same({ "folders", "sessions" }, list(items.groups(menu), "id"))
   end)
 
   it("numbers what a digit opens and skips worktrees", function()
     local rows = items.recent(data(), all(1))
-    assert.same({ "api", "api-fix", "website" }, { rows[1].name, rows[2].name, rows[3].name })
-    assert.same({ "1", nil, "2" }, { rows[1].key, rows[2].key, rows[3].key })
-    assert.equal(1, rows[2].more)
+    assert.same({ "Home (~)", "api", "api-fix", "website" }, { rows[1].name, rows[2].name, rows[3].name, rows[4].name })
+    assert.same({ "1", "2", nil, "3" }, { rows[1].key, rows[2].key, rows[3].key, rows[4].key })
+    assert.equal(1, rows[3].more)
   end)
 
   it("stops numbering at 9", function()
@@ -68,15 +101,31 @@ describe("start menu plan", function()
   end)
 
   it("adds rows only while every command and session still fits", function()
-    -- 5 repositories, 2 commands, 3 sessions, two headings and the gap between them take 15 rows.
-    assert.same({ repos = 5, sessions = 3, trees = 0 }, items.plan(busy(), 15))
-    assert.same({ repos = 6, sessions = 4, trees = 0 }, items.plan(busy(), 17))
-    assert.same({ repos = 12, sessions = 6, trees = 0 }, items.plan(busy(), 30))
-    assert.same({ repos = 12, sessions = 6, trees = 3 }, items.plan(busy(), 37))
+    -- 5 repositories, Home, 3 sessions, two headings and the gap between them take 14 rows.
+    assert.same({ repos = 5, sessions = 3, trees = 0 }, items.plan(busy(), 14))
+    assert.same({ repos = 6, sessions = 4, trees = 0 }, items.plan(busy(), 16))
+    assert.same({ repos = 12, sessions = 6, trees = 0 }, items.plan(busy(), 29))
+    assert.same({ repos = 12, sessions = 6, trees = 3 }, items.plan(busy(), 36))
   end)
 
   it("gives columns side by side the full height each", function()
-    assert.same({ repos = 8, sessions = 6, trees = 0 }, items.plan(busy(), 12, true))
+    assert.same({ repos = 9, sessions = 6, trees = 0 }, items.plan(busy(), 12, 130))
+  end)
+
+  it("keeps room for every entry of a group of the menu's own", function()
+    local menu = busy()
+    menu.groups = { tools("top", { { name = "a", run = "a", cwd = "" }, { name = "b", run = "b", cwd = "" } }) }
+    -- The group adds 3 rows, 2 for its heading and 1 for the gap: 20 rows in all.
+    assert.same({ repos = 5, sessions = 3, trees = 0 }, items.plan(menu, 20))
+    assert.same({ repos = 6, sessions = 3, trees = 0 }, items.plan(menu, 21))
+    assert.same({ repos = 6, sessions = 4, trees = 0 }, items.plan(menu, 22))
+  end)
+
+  it("puts three groups side by side only in a wide pane", function()
+    local menu = busy()
+    menu.groups = { tools("top") }
+    assert.equal(12, items.plan(menu, 16, 200).repos)
+    assert.is_true(items.plan(menu, 16, 130).repos < 12)
   end)
 
   it("keeps a number set in the config", function()
@@ -85,14 +134,15 @@ describe("start menu plan", function()
     local plan = items.plan(few, 50)
     assert.same({ 1, 0 }, { plan.repos, plan.sessions })
     plan.trees = 0
-    assert.same({ "r1", "Home (~)", "htop" }, list(items.recent(few, plan)))
+    assert.same({ "Home (~)", "r1" }, list(items.recent(few, plan)))
   end)
 end)
 
 describe("start menu pins", function()
   local function pinned()
     local menu = data()
-    menu.commands = { { name = "Home", run = "", cwd = "/home/me", pinned = true }, { name = "htop", run = "htop", cwd = "/home/me" } }
+    menu.pinned[1].name = "Home"
+    menu.groups = { tools("bottom") }
     table.insert(menu.repos, 1, repo(".dotfiles", { repo("fix") }))
     menu.repos[1].pinned = true
     return menu
@@ -100,7 +150,7 @@ describe("start menu pins", function()
 
   it("lists Home and the dotfiles first", function()
     local rows = items.recent(pinned(), all())
-    assert.same({ "Home", ".dotfiles", "api", "website", "rapid", "htop" }, { (table.unpack or unpack)(list(rows), 1, 6) })
+    assert.same({ "Home", ".dotfiles", "api", "website", "rapid", "Fix the login page" }, { (table.unpack or unpack)(list(rows), 1, 6) })
     assert.same({ "1", "2", "3" }, { rows[1].key, rows[2].key, rows[3].key })
   end)
 
@@ -118,6 +168,7 @@ describe("start menu pins", function()
       { items.folder(rows[1]), items.folder(rows[2]), items.folder(rows[3]) })
     assert.same({ kind = "repo", path = "/home/me/dev/fix", repo = "/home/me/dev/.dotfiles" }, items.choice(rows[3]))
     assert.is_nil(items.folder(items.search(pinned(), "htop")[1]))
+    assert.equal("/home/me", items.folder(items.search(pinned(), "Home")[1]))
     assert.is_nil(items.folder(items.search(pinned(), "login")[1]))
   end)
 end)
@@ -155,10 +206,12 @@ end)
 
 describe("start menu choice", function()
   it("names what the backend opens", function()
-    local rows = items.recent(data(), all(1))
-    assert.same({ kind = "repo", path = "/home/me/dev/api-fix", repo = "/home/me/dev/api" }, items.choice(rows[2]))
-    assert.same({ kind = "cmd", cwd = "/home/me", run = "htop" }, items.choice(rows[6]))
-    assert.same({ kind = "session", agent = "claude", id = "1", cwd = "/home/me/dev/website" }, items.choice(rows[7]))
+    local menu = data()
+    menu.groups = { tools("bottom") }
+    local rows = items.recent(menu, all(1))
+    assert.same({ kind = "repo", path = "/home/me/dev/api-fix", repo = "/home/me/dev/api" }, items.choice(rows[3]))
+    assert.same({ kind = "cmd", cwd = "/home/me", run = "htop" }, items.choice(rows[8]))
+    assert.same({ kind = "session", agent = "claude", id = "1", cwd = "/home/me/dev/website" }, items.choice(rows[6]))
   end)
 end)
 
@@ -211,6 +264,7 @@ describe("start menu pane", function()
       end
     end
     for _, session in ipairs(result.sessions) do session.time, session.prompt, session.live = os.time(), "", false end
+    result.pinned = {}
     result.title, result.problem, result.icons = "Start", "", false
     result.agent, result.folder_agents = "claude", { ["/home/me/dev/website"] = "codex" }
     result.agents = { { name = "shell", icon = "" }, { name = "claude", icon = "" }, { name = "codex", icon = "" } }
@@ -288,6 +342,23 @@ describe("start menu pane", function()
     fresh.repos[2].name = "website-two"
     has(reply(app, "scan", fresh), "website-two")
     assert.equal(1, app.focus.index)
+  end)
+
+  it("draws the menu's own group above the folders, with descriptions lined up", function()
+    local app = launch()
+    pass(app)
+    local group = tools("top", { { name = "Downloads", run = "", cwd = "/home/me/Downloads", description = "To sort",
+      icon = "folder", tag = "files", color = 75 } })
+    local text = reply(app, "list", view({ groups = { group } }))
+    has(text, "Tools")
+    has(text, "htop")
+    has(text, "Downloads  To sort")
+    has(text, "files")
+    assert.is_true(text:find("Tools", 1, true) < text:find("Open", 1, true))
+    assert.is_true(text:find("Downloads", 1, true) < text:find("website", 1, true))
+    local rows = app.focus.rows
+    assert.equal("group:1", app.focus:current().group)
+    assert.equal("htop", rows[1].item.name)
   end)
 
   -- As on a Mac, where no file tells the name.

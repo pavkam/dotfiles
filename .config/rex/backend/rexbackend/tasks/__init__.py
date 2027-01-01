@@ -200,7 +200,7 @@ def answer(board, block, agent, req, viewer, pane):
         if not (isinstance(listing, dict) and listing.get("status") == "ok" and listing.get("path")):
             raise Failure("Reopen the Tasks pane from its directory")
         req["directory"] = listing["path"]
-    # With a master host (REX_TASKS_MASTER, the private config or discovery),
+    # With a master host (REX_TASKS_MASTER, tasks.master in config.yaml or discovery),
     # every host but the master uses the master's board for this repository.
     # Unreachable: reads come from this checkout's copy, marked read-only. A
     # write goes elsewhere only if it surely never reached the master. One that

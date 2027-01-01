@@ -84,8 +84,10 @@ function notes.setup(opts)
     local home = os.getenv("HOME") or ""
     local state = opts.tasks_state or ((os.getenv("XDG_STATE_HOME") or (home .. "/.local/state")) .. "/rex/tasks")
     if read_json(state .. "/master.json") then return nil end -- this host is the master
-    local config = read_json(opts.tasks_config or ((os.getenv("XDG_CONFIG_HOME") or (home .. "/.config")) .. "/rex/task-boards.json"))
-    if config and config.master then return config.master end
+    -- The "tasks" section of config.yaml, as zsh mirrors it into the cache.
+    local mirror = read_json(opts.tasks_config or ((os.getenv("XDG_CACHE_HOME") or (home .. "/.cache")) .. "/dotfiles/config.json"))
+    local config = mirror and mirror.tasks
+    if type(config) == "table" and type(config.master) == "string" and config.master ~= "" then return config.master end
     -- Discovery caches { checked, master = { dest, label, via }, none, hosts }.
     local route = read_json(state .. "/route.json")
     local found = route and not route.none and type(route.master) == "table" and route.master.dest

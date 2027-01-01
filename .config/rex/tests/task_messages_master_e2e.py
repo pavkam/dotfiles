@@ -57,9 +57,7 @@ def main():
             ssh_rig.rex_start(name)
         rex("rigrex", "do", "--json", "task_master")
         for name in ("rigmac", "rigtarget"):
-            path = os.path.join(ssh_rig.sandbox(name)["home"], ".config/rex/task-boards.json")
-            with open(path, "w") as f:
-                json.dump({"origin": name, "boards": {}, "master": alias("rigrex")}, f)
+            ssh_rig.write_tasks_config(name, {"origin": name, "master": alias("rigrex")})
         created = json.loads(rex("rigtarget", "new", "agent", "--json", "--", sys.executable, FAKE, log))
         block = created["initial_windows"][0]["block_ids"][0]
         time.sleep(1.5)

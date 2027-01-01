@@ -18,8 +18,8 @@ class StartMenuTests(unittest.TestCase):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.home = Path(os.path.realpath(directory.name))
-        self.config = self.home / "menu.yaml"
-        self.config.write_text(f"""\
+        self.config = self.home / "config.yaml"
+        self.menu(f"""\
 title: test
 repositories:
   paths: [{self.home}/dev]
@@ -27,7 +27,7 @@ agents:
   - name: claude
     run: sh -c true
     icon: X
-commands:
+items:
   - name: home
     cwd: {self.home}/
   - name: dots
@@ -35,15 +35,29 @@ commands:
   - name: list
     run: ls
     cwd: /
+    description: Files here
+    icon: folder
+    color: blue
+    tag: ls
+groups:
+  - title: Tools
+    icon: rocket
+    position: bottom
+    items:
+      - name: top
+        run: top
 """)
         self.repo = self.home / "dev" / "with space"
         self.git("init", "-q", "-b", "main", str(self.repo))
         self.git("-C", str(self.repo), "commit", "-q", "--allow-empty", "-m", "first commit")
         (self.repo / "new.txt").write_text("x")
 
+    def menu(self, text):
+        self.config.write_text("menu:\n" + "".join("  " + line + "\n" for line in text.splitlines()))
+
     def environment(self):
-        keep = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "XDG_", "CLAUDE", "CODEX", "START_MENU"))}
-        return dict(keep, HOME=str(self.home), START_MENU_CONFIG=str(self.config), GIT_CONFIG_NOSYSTEM="1",
+        keep = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "XDG_", "CLAUDE", "CODEX", "DOTFILES_"))}
+        return dict(keep, HOME=str(self.home), DOTFILES_CONFIG=str(self.config), GIT_CONFIG_NOSYSTEM="1",
                     GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.org",
                     GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.org")
 
@@ -66,7 +80,13 @@ commands:
         before = self.view("list")
         self.assertFalse(before["scanned"])
         self.assertEqual([r["pinned"] for r in before["repos"]], [True])
-        self.assertEqual([c["name"] for c in before["commands"]], ["Home", "list"])    # the config's own home is a repeat
+        self.assertEqual([c["name"] for c in before["pinned"]], ["Home"])
+        # Home and the dotfiles are always listed, so the entries that only open them are dropped.
+        self.assertEqual([(g["title"], g["position"], [i["name"] for i in g["items"]]) for g in before["groups"]],
+                         [("Shortcuts", "top", ["list"]), ("Tools", "bottom", ["top"])])
+        shortcut = before["groups"][0]["items"][0]
+        self.assertEqual((shortcut["description"], shortcut["icon"], shortcut["color"], shortcut["tag"]),
+                         ("Files here", "folder", 75, "ls"))
         self.assertEqual(before["agents"], [{"name": "shell", "icon": ""}, {"name": "claude", "icon": "X"}])
         self.assertEqual(before["agent"], "claude")
 
@@ -122,18 +142,19 @@ commands:
 
     def test_row_limits_grow_only_on_auto(self):
         self.assertEqual(self.view("list")["limits"], {"repos": [5, 12], "sessions": [3, 6]})
-        self.config.write_text("repositories:\n  paths: [~/nowhere]\n  count: 7\nsessions: false\n")
+        self.menu("repositories:\n  paths: [~/nowhere]\n  count: 7\nsessions: false\n")
         data = self.view("list")
         self.assertEqual(data["limits"], {"repos": [7, 7], "sessions": [0, 0]})
         self.assertEqual(data["problem"], "")
-        self.assertEqual(self.view("scan")["problem"], "No folder at ~/nowhere. Check repositories.paths in ~/menu.yaml")
-        self.config.write_text("title: x\n")
-        self.assertEqual(self.view("scan")["problem"], "No other repositories found. Set repositories.paths in ~/menu.yaml")
+        self.assertEqual(self.view("scan")["problem"], "No folder at ~/nowhere. Check menu.repositories.paths in ~/config.yaml")
+        self.menu("title: x\n")
+        self.assertEqual(self.view("scan")["problem"], "No other repositories found. Set menu.repositories.paths in ~/config.yaml")
 
     def test_home_and_the_dotfiles_need_no_settings(self):
-        self.config.write_text("repositories:\n  count: 0\n")
+        self.menu("repositories:\n  count: 0\n")
         for data in (self.view("list"), self.view("scan")):
-            self.assertEqual([(c["name"], c["cwd"]) for c in data["commands"]], [("Home", str(self.home))])
+            self.assertEqual([(c["name"], c["cwd"]) for c in data["pinned"]], [("Home", str(self.home))])
+            self.assertEqual(data["groups"], [])
             self.assertEqual([r["pinned"] for r in data["repos"]], [True])
             self.assertEqual(data["problem"], "")
 
@@ -165,7 +186,9 @@ commands:
             return {"path": path, "pinned": pinned, "worktrees": [{"path": p} for p in trees]}
         cfg = {"count": 1, "sessions": 0, "paths": [], "icons": False,
                "agents": [{"name": "shell"}, {"name": "claude"}, {"name": "codex"}],
-               "commands": [{"name": "Home", "run": "", "cwd": "/h", "pinned": True}, {"name": "top", "run": "top", "cwd": "/h"}]}
+               "pinned": [{"name": "Home", "run": "", "cwd": "/h", "pinned": True}],
+               "groups": [{"title": "Tools", "position": "bottom", "items": [{"name": "top", "run": "top", "cwd": "/h"}]}]}
+        cfg["commands"] = menu.flat_entries(cfg)
         ui = menu.UI(None, cfg, [repo("/dot", True), repo("/a", trees=["/a/tree"]), repo("/b")], [],
                      {"agent": "claude", "agents": {"/a": "codex"}})
         self.assertEqual([i["id"][1] for i in ui.items], ["Home", "/dot", "/a", "top"])
@@ -181,13 +204,35 @@ commands:
         ui.move(2)
         self.assertEqual((ui.current()["id"][1], ui.agent), ("/a", 0))    # picked by hand: wins over the remembered one
 
+    def test_groups_are_checked(self):
+        for text, message in (
+                ("groups:\n  - title: A\n    position: side\n    items:\n      - name: x\n        cwd: /\n",
+                 "groups[0].position must be top or bottom"),
+                ("groups:\n  - title: A\n    items:\n      - name: x\n        cwd: /\n        color: mauve\n",
+                 "groups[0].items[0].color must be one of"),
+                ("groups:\n  - title: A\n    items:\n      - name: x\n", "groups[0].items[0] needs a 'run' or 'cwd'")):
+            with self.subTest(message=message):
+                self.menu(text)
+                result = self.ask("list")
+                self.assertEqual((result.returncode, result.stdout), (1, ""))
+                self.assertIn(message, result.stderr)
+
+    def test_an_icon_can_be_written_as_a_code(self):
+        self.config.write_text('menu:\n  groups:\n    - title: "Go \\uf135"\n      items:\n        - name: x\n          cwd: /\n'
+                               '          icon: "\\uf019"\n          color: 200\n')
+        group = self.view("list")["groups"][0]
+        self.assertEqual((group["title"], group["items"][0]["icon"], group["items"][0]["color"]),
+                         ("Go \uf135", "\uf019", 200))
+
     def test_settings_problems_are_named(self):
-        self.config.write_text("title: x\n   oops\n")
+        self.menu("title: x\n   oops\n")
         broken = self.ask("list")
         self.assertEqual((broken.returncode, broken.stdout), (1, ""))
-        self.assertIn("line 2", broken.stderr)
+        self.assertIn("line 3", broken.stderr)
         self.config.unlink()
-        self.assertIn("No start menu settings", self.ask("list").stderr)
+        self.assertIn("No menu section", self.ask("list").stderr)
+        self.config.write_text("mesh:\n  host: x\n")
+        self.assertIn("No menu section", self.ask("list").stderr)
         self.assertEqual(self.ask("nonsense").returncode, 2)
 
 

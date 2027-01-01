@@ -24,13 +24,13 @@ class MeshInstall(unittest.TestCase):
             "HOME": str(self.home), "SHELL": "/bin/zsh", "TERM": "dumb",
             "PATH": os.pathsep.join((str(self.home / ".local/bin"), str(Path(sys.executable).parent), os.environ["PATH"])),
             # A daemon that outlives an interrupted test finds the real rex, so it must link nobody.
-            "MESH_HOSTS": "", "PYTHONDONTWRITEBYTECODE": "1", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+            "DOTFILES_CONFIG": str(self.home / "config.yaml"), "PYTHONDONTWRITEBYTECODE": "1", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
             "GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "test@example.invalid",
             "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@example.invalid",
         }
         for directory in (".codex", ".config/opencode"):
             (self.home / directory).mkdir(parents=True)
-        (self.home / ".zshenv.local").write_text('export MESH_HOST="station"\n')
+        (self.home / "config.yaml").write_text("mesh:\n  host: station\n  hosts: []\n")
 
     def command(self, *args):
         result = subprocess.run(args, cwd=self.home, env=self.env, stdin=subprocess.DEVNULL,

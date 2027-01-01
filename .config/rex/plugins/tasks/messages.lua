@@ -32,10 +32,16 @@ local function write_json(path, value)
 end
 
 -- This host's name in qualified block IDs (block:…@origin), as the Tasks
--- transport writes it: rex/task-boards.json "origin", else the short hostname.
+-- transport writes it: tasks.origin in config.yaml, else the short hostname.
+-- Lua reads the JSON mirror that new shells write (see rexbackend/settings.py).
+local function tasks_settings(home)
+  local cache = os.getenv("XDG_CACHE_HOME") or ((home or ".") .. "/.cache")
+  local mirror = read_json(cache .. "/dotfiles/config.json")
+  return type(mirror) == "table" and type(mirror.tasks) == "table" and mirror.tasks or nil
+end
+
 function M.origin()
-  local config = (os.getenv("XDG_CONFIG_HOME") or ((os.getenv("HOME") or ".") .. "/.config")) .. "/rex/task-boards.json"
-  local settings = read_json(config)
+  local settings = tasks_settings(os.getenv("HOME"))
   if settings and type(settings.origin) == "string" and settings.origin ~= "" then return settings.origin end
   local name = require("dot.sys").at():hostname()
   return name and name:match("^([^.%s]+)"):lower() or "localhost"
@@ -666,14 +672,14 @@ function M.deliver_remote(block_id, host, message, from, from_block)
 end
 
 -- The Tasks master's ssh destination when this host is not the master
--- (REX_TASKS_MASTER, the private task-boards.json, or discovery's cache).
+-- (REX_TASKS_MASTER, tasks.master in config.yaml, or discovery's cache).
 function M.master()
   local env = os.getenv("REX_TASKS_MASTER")
   if env and env ~= "" then return env end
   local home = os.getenv("HOME") or "."
   local state = (os.getenv("XDG_STATE_HOME") or (home .. "/.local/state")) .. "/rex/tasks"
   if read_json(state .. "/master.json") then return nil end -- this host is the master
-  local config = read_json((os.getenv("XDG_CONFIG_HOME") or (home .. "/.config")) .. "/rex/task-boards.json")
+  local config = tasks_settings(home)
   if config and type(config.master) == "string" and config.master ~= "" then return config.master end
   local route = read_json(state .. "/route.json")
   if route and not route.none and type(route.master) == "table" and type(route.master.dest) == "string"

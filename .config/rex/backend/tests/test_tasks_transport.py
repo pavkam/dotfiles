@@ -65,6 +65,44 @@ sys.exit(step.get("code", 0))
 '''
 
 
+class ConfigFileTests(unittest.TestCase):
+    """The tasks section of config.yaml: origin, master and what is wrong with them."""
+
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.file = Path(tmp.name) / "config.yaml"
+        env = patch.dict(os.environ, {"DOTFILES_CONFIG": str(self.file), "HOME": tmp.name})
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("REX_TASKS_MASTER", None)
+
+    def test_origin_is_the_setting_else_the_short_hostname(self):
+        self.assertEqual(transport.settings()["origin"], transport.hostname().lower())
+        self.assertEqual(transport.settings("given")["origin"], "given")
+        self.file.write_text("tasks:\n  origin: worker\n  ssh_config: ~/.ssh/config\n")
+        self.assertEqual(transport.settings("given"), {"origin": "worker", "ssh_config": "~/.ssh/config"})
+        self.file.write_text("tasks:\n  master: hub\n")
+        self.assertEqual(transport.settings()["origin"], transport.hostname().lower())
+
+    def test_bad_settings_are_refused(self):
+        for text in ("tasks: [\n", "tasks: nonsense\n", "tasks:\n  origin: not valid!\n",
+                     "tasks:\n  ssh_config: relative/path\n"):
+            self.file.write_text(text)
+            with self.subTest(text=text), self.assertRaises(values.Failure):
+                transport.settings()
+
+    def test_the_environment_beats_the_configured_master(self):
+        self.file.write_text("tasks:\n  master: hub\n")
+        self.assertEqual({k: v for k, v in transport.master().items() if k != "config"},
+                         {"dest": "hub", "label": "hub", "via": "config"})
+        with patch.dict(os.environ, REX_TASKS_MASTER="other"):
+            self.assertEqual(transport.master(), {"dest": "other", "label": "other", "via": "env"})
+        self.file.write_text("tasks:\n  master: not valid!\n")
+        with self.assertRaises(values.Failure):
+            transport.master()
+
+
 class MasterWriteTests(unittest.TestCase):
     def setUp(self):
         tmp = TemporaryDirectory()
@@ -76,15 +114,14 @@ class MasterWriteTests(unittest.TestCase):
         subprocess.run([*git, "-C", str(self.checkout), "commit", "--allow-empty", "-qm", "root"], check=True)
         subprocess.run([*git, "-C", str(self.checkout), "remote", "add", "origin", "git@example.invalid:org/game.git"],
                        check=True)
-        (self.root / "config/rex").mkdir(parents=True)
-        (self.root / "config/rex/task-boards.json").write_text(json.dumps({"origin": "worker"}))
+        (self.root / "config.yaml").write_text("tasks:\n  origin: worker\n")
         for host in ("hub", "hub2"):
             (self.root / host).mkdir()
         (self.root / "bin").mkdir()
         (self.root / "bin/ssh").write_text(SSH)
         (self.root / "bin/ssh").chmod(0o700)
         env = patch.dict(os.environ, {
-            "HOME": str(self.root / "home"), "XDG_CONFIG_HOME": str(self.root / "config"),
+            "HOME": str(self.root / "home"), "DOTFILES_CONFIG": str(self.root / "config.yaml"),
             "XDG_STATE_HOME": str(self.root / "worker/state"), "XDG_DATA_HOME": str(self.root / "worker/data"),
             "FAKE": str(self.root), "BACKEND": str(BACKEND),
             "PATH": str(self.root / "bin") + os.pathsep + os.environ["PATH"]})

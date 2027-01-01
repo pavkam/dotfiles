@@ -2,8 +2,8 @@
 """start-menu: a small centered launcher shown when a new interactive shell opens.
 
 It lists the most recently changed git repositories (opened with the selected
-coding agent) plus any extra commands, all defined in a YAML file (default: $XDG_CONFIG_HOME/start-menu/menu.yaml, falling back
-to ~/.config, or $START_MENU_CONFIG). See start-menu.example.yaml next to this script.
+coding agent) plus your own entries, all defined in the menu section of ~/.dotfiles/config.yaml.
+See config.example.yaml in the dotfiles.
 
 Output protocol (stdout, the UI itself is drawn on /dev/tty):
   line 1: directory to cd into (may be empty)
@@ -25,7 +25,8 @@ from contextlib import contextmanager
 
 # Settings, scanning and remembering choices are shared with the Rex viewer.
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), os.pardir, ".config", "rex", "backend"))
-from rexbackend.start_menu import (AUTO_BASE, AUTO_MAX, CONFIG, ConfigError, HOME, KIND, SESS_BASE, SESS_MAX, agent_for,
+from rexbackend import settings
+from rexbackend.start_menu import (AUTO_BASE, AUTO_MAX, CONFIG, ConfigError, HOME, ICON_NAMES, KIND, menu_section, SESS_BASE, SESS_MAX, agent_for,
                                    blend, folder_agents, folder_info, folders_problem, gather, load_cache, load_config,
                                    load_state, mark_live, pick, save_cache, short)
 
@@ -97,6 +98,13 @@ def marked(text, positions, style):
         else:
             out.append((ch, st))
     return out
+
+
+def flat_entries(cfg):
+    """Home, then the entries of the groups above the repositories (listed first, like Home), then the rest."""
+    top = [dict(c, pinned=True, group=g["title"]) for g in cfg["groups"] if g["position"] == "top" for c in g["items"]]
+    bottom = [dict(c, group=g["title"]) for g in cfg["groups"] if g["position"] != "top" for c in g["items"]]
+    return cfg["pinned"] + top + bottom
 
 
 def build_items(cfg, repos, max_wt=0, cmds=None, sessions=()):
@@ -206,7 +214,7 @@ class Cat:
 
     @staticmethod
     def enabled():
-        return os.getenv("DOTFILES_CAT", "1") != "0"
+        return settings.env_or("DOTFILES_CAT", "shell.cat", True) not in ("0", False)
 
     def place(self, row, col, compact=False):
         self.pos = (row, col, compact) if self.enabled() else None
@@ -481,15 +489,19 @@ class UI:
             info = c.get("info")
             home = c["cwd"] == HOME and not c["run"]
             icon = self.ic("cmd" if c["run"] else "home" if home else "folder")
-            first = Line(head + [(icon, fg(81) if home else ACCENT2), ("  ", "")] + marked(c["name"], it.get("hl"), BOLD + TEXT),
+            if c.get("icon") and self.cfg["icons"]:
+                icon = ICON_NAMES.get(c["icon"], (c["icon"],))[0]
+            first = Line(head + [(icon, fg(c["color"]) if c.get("color") is not None else fg(81) if home else ACCENT2), ("  ", "")]
+                         + marked(c["name"], it.get("hl"), BOLD + TEXT) + ([("  " + c["description"], DIM + GREY)] if c.get("description") and detail == 1 else []),
                          [when(info["time"])] if info and info["time"] else [], idx)
             if detail == 1:
                 return [first]
             where = c["cwd"].replace(HOME, "~", 1)
+            said = [Line(pad + [(c["description"], TEXT)], [], idx)] if c.get("description") else []
             if c["run"]:
-                lines = [first, Line(pad + [("$ ", ACCENT), (c["run"], ITALIC + ACCENT)], [(where, GREY)] if where else [], idx)]
+                lines = [first] + said + [Line(pad + [("$ ", ACCENT), (c["run"], ITALIC + ACCENT)], [(where, GREY)] if where else [], idx)]
             else:                           # same shape as a repository: where, what's in it, newest entries
-                lines = [first]
+                lines = [first] + said
                 stats = [(self.ic("dir") + " ", ACCENT), (where, ITALIC + ACCENT)]
                 if info:
                     stats += [("  ", ""), (plural(info["dirs"], "folder") + " · " + plural(info["files"], "file"), ACCENT2)]
@@ -1020,14 +1032,20 @@ def main(argv):
             return 2
         print(answer)
         return 0
-    if not os.path.isfile(CONFIG):
+    try:
+        menu_section()
+    except FileNotFoundError:
         if "--should-open" not in argv:
-            print(f"start-menu: no config at {CONFIG}", file=sys.stderr)
+            print(f"start-menu: no menu section in {CONFIG}", file=sys.stderr)
         return 1
+    except ConfigError as e:
+        print(f"start-menu: {e}", file=sys.stderr)
+        return 2
     if "--should-open" in argv:
         return 0 if should_open() else 1
     try:
         cfg = load_config()
+        cfg["commands"] = flat_entries(cfg)
         picked = run_menu(cfg)
     except ConfigError as e:
         print(f"start-menu: {e}", file=sys.stderr)
