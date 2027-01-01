@@ -3,6 +3,7 @@ local viewer_panes = ui:viewer_panes(rex)
 if rex.args.path_hex then
   rex.args.path = rex.args.path_hex:gsub("%x%x", function(pair) return string.char(tonumber(pair, 16)) end)
 end
+local G = ui.glyphs
 local source_block = rex.args.source_block or (rex.args.path and rex.block_id)
 local move_hint, tree_hint = ui.move_hint, ui.tree_hint
 local view_hint = { "F3", "View", action = "preview" }
@@ -10,11 +11,11 @@ local edit_hint = { "F4", "Edit", "success", action = "edit" }
 local shortcuts = {
   title = "Files",
   { section = "Navigation" },
-  { "↑ ↓", "Move selection" },
+  { G.arrow_up .. " " .. G.arrow_down, "Move selection" },
   { "←", "Collapse or select parent", short = "Fold / parent" },
   { "→", "Expand or select first child", short = "Expand / child" },
-  { "PgUp PgDn", "Move one page", alias = "⌘↑ ⌘↓" },
-  { "Home End", "Jump to the first or last entry", short = "First / last", alias = "⌘← ⌘→" },
+  { "PgUp PgDn", "Move one page", alias = G.command .. G.arrow_up .. " " .. G.command .. G.arrow_down },
+  { "Home End", "Jump to the first or last entry", short = "First / last", alias = G.command .. "← " .. G.command .. "→" },
   { "Ctrl+A", "Jump to the first entry", short = "First entry" },
   { "Backspace", "Go up one directory" },
   { section = "Files and folders" },
@@ -374,7 +375,7 @@ local function status_query(root, enabled)
           marks[base .. path] = { code, color }
           for i in path:gmatch("()/") do
             local parent = base .. path:sub(1, i - 1)
-            marks[parent] = marks[parent] or { "●", "warning" }
+            marks[parent] = marks[parent] or { tostring(G.dot), "warning" }
           end
         end
       end
@@ -699,8 +700,8 @@ if rex.args.commit_id then
   local overview = ui.rich_text{ word_wrap = true, paragraphs = { "Loading…" } }
   local diff = ui.rich_text{ paragraphs = { "Loading…" } }
   local tabs = ui.tabs{ compact = ui.compact, icons = icons, focusable = false, items = {
-    { label = "&Overview", icon = "" },
-    { label = "&Diff", icon = "" },
+    { label = "&Overview", icon = icon("commit") },
+    { label = "&Diff", icon = icon("diff") },
   } }
   local view = overview
   local document, authored, date_field, next_date, links_section, overview_dirty
@@ -736,9 +737,9 @@ if rex.args.commit_id then
       sections[#sections + 1] = links_section
     end
     sections[#sections + 1] = { title = "Changed files", items = files, paragraphs = summary }
-    authored, date_field = tonumber(date) or date, { icon = "◷", label = "Date" }
+    authored, date_field = tonumber(date) or date, { icon = tostring(G.clock), label = "Date" }
     return { fields = { { icon = commit_icon, label = "Commit", value = sha },
-      { icon = "♙", label = "Author", value = author }, date_field }, sections = sections }
+      { icon = tostring(G.person), label = "Author", value = author }, date_field }, sections = sections }
   end
   -- The message of the commit names the issues to ask for.
   local function observe_related()
@@ -799,7 +800,7 @@ if rex.args.commit_id then
     hints = function()
       local list = { { "↵", view == overview and "Diff" or "Overview", action = "open" } }
       if hosted and (#related > 0 or not hosted:loading("files.related")) then
-        list[#list + 1] = { "⌃O", "Related ↓", "info", action = "web" }
+        list[#list + 1] = { "⌃O", "Related " .. G.arrow_down, "info", action = "web" }
       end
       return list
     end,
@@ -821,7 +822,7 @@ if rex.args.commit_id then
       return id
     end,
     shortcuts = ui.reader_shortcuts{ title = "Commit", { "Tab / Shift+Tab", "Switch between Overview and Diff", short = "Switch tabs" },
-      { "↑ ↓", "Select a changed file", short = "Changed files" },
+      { G.arrow_up .. " " .. G.arrow_down, "Select a changed file", short = "Changed files" },
       { "Double-click / Enter", "Open the selected file diff in a pane", short = "Diff" },
       { "Ctrl+O", "Open related reviews, issues and CI runs", short = "Related activity" },
       { "Ctrl+R", "Refresh the current view", short = "Refresh" }, { "Ctrl+Y", "Copy the commit ID" } },
@@ -852,7 +853,7 @@ end
 
 -- Git computes the lane layout. Preserve merge and collapse rows rather than
 -- trying to infer ancestry from whichever commits fit in the viewport.
-local graph_chars = { ["*"] = "●", ["|"] = "│", ["\\"] = "╲", ["/"] = "╱", ["-"] = "─", ["."] = "╮", ["_"] = "─" }
+local graph_chars = { ["*"] = G.dot, ["|"] = "│", ["\\"] = "╲", ["/"] = "╱", ["-"] = "─", ["."] = "╮", ["_"] = "─" }
 local colors = { "accent", "special", "success", "warning", "info", "danger" }
 local function graph(raw, width)
   local parts = {}
@@ -860,7 +861,7 @@ local function graph(raw, width)
   for i = 1, math.min(#raw, limit) do
     local c = raw:sub(i, i)
     local lane = math.floor(i / 2) % #colors + 1
-    parts[#parts + 1] = { graph_chars[c] or c, c == "*" and "focus" or colors[lane] }
+    parts[#parts + 1] = { tostring(graph_chars[c] or c), c == "*" and "focus" or colors[lane] }
   end
   if #raw > limit then parts[#parts + 1] = { "… ", "muted" } end
   return parts
@@ -1184,7 +1185,7 @@ if rex.args.log_ref then
     hosted:activity()
   end
   local heading = ui.status{ icons = icons, segments = function()
-    return { { text = "Git Log", icon = "" }, { text = refs_label(view), tail = true },
+    return { { text = "Git Log", icon = icon("git") }, { text = refs_label(view), tail = true },
       lookup.failed and { text = "Provider unavailable" } or nil }
   end }
   app = ui.app{
@@ -1202,7 +1203,7 @@ if rex.args.log_ref then
       local item = view:current()
       local list = { { "↵", item and item.more and "100 older" or "Open", "success", action = "open" }, ui.move_hint,
         { "⌃L", "100 older", "accent", action = "more" }, ui.refresh_hint, ui.close_hint }
-      if related_sha("log", item) then table.insert(list, 2, { "⌃O", "Related ↓", "info", action = "web" }) end
+      if related_sha("log", item) then table.insert(list, 2, { "⌃O", "Related " .. G.arrow_down, "info", action = "web" }) end
       return list
     end,
     selection_value = function()
@@ -1303,7 +1304,7 @@ end
 
 local worktree_pane = rex.args.worktree or rex.args.source_block == nil
 local tab_items = {
-  { id = "files", label = "&Files", icon = "" },
+  { id = "files", label = "&Files", icon = icon("folder_open") },
   -- Commander already uses Alt+L to create a symlink.
   { id = "log", label = manager and "Git L&og" or "Git &Log", short = "Log", icon = commit_icon },
   { id = "branches", label = "&Branches", short = "Br", icon = branch_icon },
@@ -1314,7 +1315,7 @@ if worktree_pane and not ssh_host then
   io.write("\27]7;file://" .. path .. "\27\\")
   io.flush()
 elseif not worktree_pane then
-  table.insert(tab_items, 3, { id = "worktrees", label = "Work&trees", short = "Trees", icon = "" })
+  table.insert(tab_items, 3, { id = "worktrees", label = "Work&trees", short = "Trees", icon = icon("worktree") })
 end
 local tabs = ui.tabs{ compact = ui.compact, icons = icons, items = tab_items }
 function tabs_index() return tabs.index end
@@ -1338,7 +1339,7 @@ local function worktree_rows(t, w, selected)
   local branch = t.branch and t.branch:gsub("^refs/heads/", "") or (t.bare and "Bare" or "Detached")
   local hash = t.commit_label or "No commits yet"
   if ui.compact() then
-    local mark = (t.current and " ✓" or "") .. (t.prunable and " !" or t.locked and " 🔒" or "")
+    local mark = (t.current and " " .. G.check or "") .. (t.prunable and " !" or t.locked and " 🔒" or "")
     if not t.branch and not t.bare and t.HEAD then branch = t.HEAD:sub(1, 8) end
     local room = w - ui.width(mark) - ui.width(branch_icon) - 2
     local tail = (t.bare or not t.branch) and "" or (" " .. commit_icon .. " " .. hash)
@@ -1377,7 +1378,7 @@ local function worktree_rows(t, w, selected)
   if spare >= 4 then row[#row + 1] = { "  " .. ui.fit_tail(parent, spare), "muted" } end
   field(branch_icon, ui.fit_tail(branch, branch_width), "accent")
   if not t.bare then field(commit_icon, hash, "warning") end
-  if t.current then row[#row + 1] = { " ✓", "success" } end
+  if t.current then row[#row + 1] = { " " .. G.check, "success" } end
   local fields = #rows
   if t.main and not t.current then rows[#rows + 1] = { { "Primary worktree", "muted" } } end
   local marks = hosted and hosted:badges(t.HEAD, t.host_branch)
@@ -1561,7 +1562,7 @@ end
 local function branch_view()
   local function branch_rows(b, selected, flat)
     local rows = {
-      { { b.current and "✓ " or branch_icon .. " ", b.current and "success" or "accent" },
+      { { b.current and G.check:pad() or branch_icon .. " ", b.current and "success" or "accent" },
         { flat and b.name or b.label, b.current and "success" or selected and "selected" or "title" },
         { "  " .. b.tracking, "warning" } },
     }
@@ -1710,7 +1711,7 @@ end
 local switch_shortcut = manager and #manager.shortcuts + 1
 function update_tabs()
   local provider = hosted and hosted.project and hosted.project.provider
-  tab_items[hosted_index] = provider and { id = "hosted", label = "&" .. provider, icon = provider == "GitHub" and "" or "" } or nil
+  tab_items[hosted_index] = provider and { id = "hosted", label = "&" .. provider, icon = icon(provider == "GitHub" and "github" or "gitlab") } or nil
   tabs.items = manager and not repo and { tab_items[1] } or tab_items
   if manager then
     manager.shortcuts[switch_shortcut] = #tabs.items > 1 and { "Tab / Shift+Tab", "Switch views" } or nil
@@ -1811,8 +1812,8 @@ local function hints()
   local list = { ui.views_hint, ui.move_hint,
     ui.refresh_hint, ui.close_hint }
   if item and item.kind ~= "notice" then table.insert(list, 2, { "↵", action, "success", action = "open" }) end
-  if active == "hosted" and item and item.url and item.url ~= "" then table.insert(list, 2, { "⌃O", "Web ↗", "info", action = "web" })
-  elseif related_sha(active, item) then table.insert(list, 2, { "⌃O", "Related ↓", "info", action = "web" }) end
+  if active == "hosted" and item and item.url and item.url ~= "" then table.insert(list, 2, { "⌃O", "Web " .. G.arrow_ne, "info", action = "web" })
+  elseif related_sha(active, item) then table.insert(list, 2, { "⌃O", "Related " .. G.arrow_down, "info", action = "web" }) end
   if active == "worktrees" and item and item.HEAD then table.insert(list, 2, { "⌃L", "View HEAD log", "warning", action = "more" })
   elseif active == "log" then table.insert(list, 2, { "⌃L", "100 older", "accent", action = "more" }) end
   return list

@@ -7,6 +7,8 @@
 -- The last good question, recipient and drafts stay readable whatever a later
 -- read says. Saving needs a last read that succeeded.
 return function(ui, options)
+  -- Tasks draws its own geometric vocabulary, so it always takes the unicode icon set.
+  local function glyph(kind) return ui.glyphs[kind]:text("unicode") end
   local id, task, save = options.id
   -- Why the shown task can't be saved, a changed task that waits for the draft,
   -- and the recipient that the person has seen or confirmed for this draft.
@@ -16,7 +18,7 @@ return function(ui, options)
   local header, destination, trouble = ui.status{}, ui.status{}, ui.status{}
   local question = ui.text_view{ scrollbar = true, word_wrap = true }
   local tabs = ui.tabs{ items = {}, height = 1 }
-  local rule, write_in = ui.rule{}, ui.rule{ left = { { "✎ Other", "accent" } } }
+  local rule, write_in = ui.rule{}, ui.rule{ left = { { glyph("pencil") .. " Other", "accent" } } }
   local pages, current, typed = {}
   local form = ui.app{
     body = ui.column{ header, question, destination }, focus = question,
@@ -75,7 +77,7 @@ return function(ui, options)
       items = items, open_on_click = true, wheel_select = true,
       render = function(option, width)
         local checked = page.selected[option.id]
-        local mark = multiple and (checked and "[✓] " or "[ ] ") or (checked and "● " or "○ ")
+        local mark = multiple and (checked and "[" .. glyph("success") .. "] " or "[ ] ") or (checked and glyph("running") .. " " or glyph("ready") .. " ")
         local indent, rows = ui.width(option.number .. mark), {}
         for i, line in ipairs(ui.wrap_words(option.label, math.max(1, width - indent))) do
           local text = { line, checked and "title" or "text" }
@@ -133,9 +135,9 @@ return function(ui, options)
     end
     question.top, question.text = 1, current.prompt
     rule.left = function(width)
-      local title = spec.type == "single" and "● Choose one"
-        or spec.type == "multiple" and (width >= 20 and "☑ Choose one or more" or "☑ Pick 1+")
-        or "✎ Your decision"
+      local title = spec.type == "single" and glyph("running") .. " Choose one"
+        or spec.type == "multiple" and (width >= 20 and glyph("checked") .. " Choose one or more" or glyph("checked") .. " Pick 1+")
+        or glyph("pencil") .. " Your decision"
       return { { title, "accent" } }
     end
     rule.badge = current.choices and function()
@@ -212,7 +214,7 @@ return function(ui, options)
     if task and #pages > 1 then
       hints[#hints + 1] = { "Tab", "Next question", short = "Next", action = "tab", priority = 1 }
       for i, page in ipairs(pages) do
-        local mark = answer(page) and "✓ " or "  "
+        local mark = answer(page) and glyph("success") .. " " or "  "
         local label = width < 16 * #pages and "Q" or "Question "
         tabs.items[i] = { label = mark .. label .. i }
       end
@@ -240,7 +242,7 @@ return function(ui, options)
     trouble.hidden = not reason
     if reason then
       local retry = { { unconfirmed and "⌃R Check" or "⌃R Retry", "info" } }
-      trouble.left = { { "⚠ " .. reason, "warning" } }
+      trouble.left = { { glyph("alert") .. " " .. reason, "warning" } }
       trouble.right = width >= ui.measure(trouble.left) + ui.measure(retry) + 3 and retry or nil
       fixed = fixed + 1
     end
@@ -288,9 +290,9 @@ return function(ui, options)
   end
 
   local function unavailable(reason)
-    header.left = { { "⚠ Task #" .. id .. " unavailable", "warning" } }
+    header.left = { { glyph("alert") .. " Task #" .. id .. " unavailable", "warning" } }
     question.text = { reason and reason:find("%S") and reason or "Task board unavailable" }
-    destination.left = { { "↻ ⌃R Retry", "info" } }
+    destination.left = { { glyph("refresh") .. " ⌃R Retry", "info" } }
   end
 
   local function questions(item)
@@ -463,7 +465,7 @@ return function(ui, options)
     return true
   end
 
-  header.left, question.text = { { "◷ Loading task #" .. id .. "…", "muted" } }, "Loading question…"
+  header.left, question.text = { { glyph("time") .. " Loading task #" .. id .. "…", "muted" } }, "Loading question…"
   form:observe("task", { key = options.key, stale = 60,
     fetch = function(exec) return options.read(exec, form) end }, receive)
   return form

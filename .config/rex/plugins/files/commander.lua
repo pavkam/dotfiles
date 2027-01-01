@@ -87,38 +87,39 @@ for action, section in pairs(section_of) do
 end
 
 local commands = {
-  { "F2", "Path", "path", "Open a local or SSH path", "" },
-  { "F3", "View", "preview", "Preview a file or folder", "" },
-  { "F4", "Edit", "edit", "Open in editor", "" },
-  { "F5", "Copy", "transfer_copy", "Copy to a path or Files pane", "" },
-  { "F6", "Move", "move", "Move to a path or Files pane", "" },
-  { "F7", "New folder", "mkdir", "Create a directory", "󰉗" },
-  { "F8", "Delete", "remove", "Delete marked or selected items", "" },
-  { "F9", "Open as root", "root", "Use this folder as root", "" },
-  { "F11", "Compare", "compare", "Mark differences between two panes", "" },
-  { "Ctrl+R", "Refresh", "refresh", "Reload this directory", "" },
-  { "Ctrl+H", "Show hidden files", "hidden", "Toggle dotfiles", "" },
-  { "", "Hotlist", "hotlist", "Save or revisit a directory", "" },
-  { "Alt+A", "Create archive", "archive", "Pack selection into a .tar.gz", "" },
-  { "Alt+C", "Copy As", "copy_as", "Copy to a new path", "" },
-  { "Alt+R", "Replace file", "replace", "Overwrite matching files or links", "" },
-  { "Alt+X", "Extract archive", "extract", "Unpack into a new folder", "" },
-  { "Alt+P", "Permissions", "chmod", "Set permissions in octal", "" },
-  { "Alt+L", "Create symlink", "symlink", "Link to this item on the same host", "" },
-  { "Ctrl+E", "Rename", "rename", "Rename the current item", "" },
-  { "Alt+N", "New Files pane", "new_pane", "Open this directory in a new pane", "" },
-  { "Ctrl+N", "New file", "touch", "Create an empty file", "" },
-  { "Ctrl+G", "Properties", "info", "Show file or folder properties", "" },
-  { "Ctrl+S", "Sort", "sort", "Sort by name, size or date", "" },
-  { "Ctrl+Y", "History", "history", "Revisit a directory", "" },
-  { "/", "Find", "find", "Search this directory recursively", "" },
-  { "Space", "Mark", "mark", "Toggle a mark and advance", "" },
-  { "Alt+W", "Switch pane", "switch_pane", "Focus another Files pane", "" },
-  { "⌫", "Parent", "parent", "Go up one directory", "" },
-  { "↵", "Open", "open", "Toggle a folder or preview a file", "" },
+  { "F2", "Path", "path", "Open a local or SSH path", "folder_open" },
+  { "F3", "View", "preview", "Preview a file or folder", "visible" },
+  { "F4", "Edit", "edit", "Open in editor", "pencil" },
+  { "F5", "Copy", "transfer_copy", "Copy to a path or Files pane", "copy" },
+  { "F6", "Move", "move", "Move to a path or Files pane", "move" },
+  { "F7", "New folder", "mkdir", "Create a directory", "new_folder" },
+  { "F8", "Delete", "remove", "Delete marked or selected items", "trash" },
+  { "F9", "Open as root", "root", "Use this folder as root", "root" },
+  { "F11", "Compare", "compare", "Mark differences between two panes", "diff" },
+  { "Ctrl+R", "Refresh", "refresh", "Reload this directory", "refresh" },
+  { "Ctrl+H", "Show hidden files", "hidden", "Toggle dotfiles", "hidden" },
+  { "", "Hotlist", "hotlist", "Save or revisit a directory", "bookmark" },
+  { "Alt+A", "Create archive", "archive", "Pack selection into a .tar.gz", "archive" },
+  { "Alt+C", "Copy As", "copy_as", "Copy to a new path", "clone" },
+  { "Alt+R", "Replace file", "replace", "Overwrite matching files or links", "replace" },
+  { "Alt+X", "Extract archive", "extract", "Unpack into a new folder", "extract" },
+  { "Alt+P", "Permissions", "chmod", "Set permissions in octal", "mode" },
+  { "Alt+L", "Create symlink", "symlink", "Link to this item on the same host", "link" },
+  { "Ctrl+E", "Rename", "rename", "Rename the current item", "rename" },
+  { "Alt+N", "New Files pane", "new_pane", "Open this directory in a new pane", "new_pane" },
+  { "Ctrl+N", "New file", "touch", "Create an empty file", "file" },
+  { "Ctrl+G", "Properties", "info", "Show file or folder properties", "info" },
+  { "Ctrl+S", "Sort", "sort", "Sort by name, size or date", "sort" },
+  { "Ctrl+Y", "History", "history", "Revisit a directory", "history" },
+  { "/", "Find", "find", "Search this directory recursively", "search" },
+  { "Space", "Mark", "mark", "Toggle a mark and advance", "checked" },
+  { "Alt+W", "Switch pane", "switch_pane", "Focus another Files pane", "switch_pane" },
+  { "⌫", "Parent", "parent", "Go up one directory", "level_up" },
+  { "↵", "Open", "open", "Toggle a folder or preview a file", "open_link" },
 }
 
 function M.new(ui, fs, ops, opts)
+  local G = ui.glyphs
   local app, published
   local prefs = opts.preferences or ui.preferences("files")
   local panes, transfer_ui = opts.panes, opts.transfer_ui
@@ -546,7 +547,7 @@ function M.new(ui, fs, ops, opts)
       detail = spans
     end
     return {
-      label = name .. (entry.is_dir and "/" or "") .. (entry.kind == "link" and " ↗" or ""),
+      label = name .. (entry.is_dir and "/" or "") .. (entry.kind == "link" and " " .. G.arrow_ne or ""),
       icon = opts.icons ~= false and style.icon or nil, icon_style = style.color,
       badge = badge or (panel.branch and panel.branch() and " "),
       detail = detail or old and { old },
@@ -872,7 +873,7 @@ function M.new(ui, fs, ops, opts)
       prompt(title, "", "Destination directory", directory, function(loc)
         local id = open_files(loc, focus_new == true)
         if id and not focus_new then await_directory(id, loc, select_target) end
-      end, { { icon = "↗", label = "From", value = fs.format(source.loc) } },
+      end, { { icon = tostring(G.arrow_ne), label = "From", value = fs.format(source.loc) } },
         { base = source.loc, directories = true, panes = choices, placeholder = "Path or ssh://host/path",
           read = true, verb = "&Open pane" })
     end, enter_path and "E&nter path" or nil)
@@ -1404,9 +1405,9 @@ function M.new(ui, fs, ops, opts)
   end
   shortcuts[#shortcuts + 1] = { "Ctrl+D", "Open details in a pane" }
   shortcuts[#shortcuts + 1] = { section = "Keys" }
-  shortcuts[#shortcuts + 1] = { "↑ ↓ / PgUp PgDn", "Move the selection" }
+  shortcuts[#shortcuts + 1] = { G.arrow_up .. " " .. G.arrow_down .. " / PgUp PgDn", "Move the selection" }
   shortcuts[#shortcuts + 1] = { "← / →", "Fold / expand" }
-  shortcuts[#shortcuts + 1] = { "Shift+↑↓ / Shift+Click",
+  shortcuts[#shortcuts + 1] = { "Shift+" .. G.arrow_up .. G.arrow_down .. " / Shift+Click",
     "Extend marks with Shift and arrows, Home, End, Page Up, Page Down or click", short = "Mark range" }
   shortcuts[#shortcuts + 1] = { "Marks", "Hidden marks stay selected", short = "Hidden marks" }
   shortcuts[#shortcuts + 1] = { "Esc", "Clear marks or close Files" }
@@ -1520,7 +1521,7 @@ function M.new(ui, fs, ops, opts)
       end, function(found)
         local err = arrive(found)
         if err then self:notify(err, "warning") end
-      end, { { icon = "↗", label = "From", value = fs.format(panel.loc) },
+      end, { { icon = tostring(G.arrow_ne), label = "From", value = fs.format(panel.loc) },
         "Use file:/// for local paths or ssh://host/ for SSH." },
         { base = panel.loc, directories = true, read = true, verb = "&Open", placeholder = "Path or ssh://host/path" })
     elseif key == "history" then
@@ -1558,7 +1559,7 @@ function M.new(ui, fs, ops, opts)
         for _, c in ipairs(commands) do
           local key, label, action = c[1], c[2], c[3]
           if section_of[action] == name then
-            local icon = opts.icons ~= false and c[5] or nil
+            local icon = opts.icons ~= false and tostring(ui.glyphs[c[5]]) or nil
             out[#out + 1] = { label = label, key = key, action = action, icon = icon, section = name }
           end
         end
@@ -1655,7 +1656,7 @@ function M.new(ui, fs, ops, opts)
         for _, row in ipairs(panel.list.rows) do
           if panel.marks[row.item.path] then unseen = unseen - 1 end
         end
-        right = { { "✓ " .. count .. " marked" .. (unseen > 0 and " · " .. unseen .. " hidden" or ""), "warning" },
+        right = { { G.check + count .. " marked" .. (unseen > 0 and " · " .. unseen .. " hidden" or ""), "warning" },
           { marked.files > 0 and " · " .. marked.size .. " in files" or "", "muted" } }
       elseif entry then
         right = ui.file_summary(entry, w, opts.icons)

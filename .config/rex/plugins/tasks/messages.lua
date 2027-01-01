@@ -210,6 +210,10 @@ local function unprompted(row, prompt)
   return bare, false
 end
 
+-- What the agents draw on their own screens, matched as bytes because this file runs outside Rex without the
+-- icon registry: ↑ ↓ for hidden rows, and each agent's prompt.
+local UP, DOWN, CODEX_PROMPT, CLAUDE_PROMPT = "\226\134\145", "\226\134\147", "\226\128\186", "\226\157\175"
+
 -- The input box of Claude Code or Codex: the rows between the two lowest
 -- rules, so a prompt glyph in the transcript never counts. A long input
 -- scrolls and then shows only its end. Returns nil without a box, else
@@ -222,7 +226,7 @@ local function composer(screen, app)
   local height, cursor = 0, nil
   if type(screen) == "table" then screen, height, cursor = screen.text, screen.height, screen.cursor end
   local rows, bright, total = read_rows(screen, app)
-  local prompt = app == "codex" and "›" or "❯"
+  local prompt = app == "codex" and CODEX_PROMPT or CLAUDE_PROMPT
   local bottom, top
   for i = #rows, 1, -1 do
     if is_rule(rows[i]) then
@@ -233,12 +237,12 @@ local function composer(screen, app)
   local first, last, scrolled, clipped, below, short, hidden
   if top and bottom > top + 1 then
     -- Claude Code counts the hidden rows on the upper rule and drops the ❯.
-    scrolled = app ~= "codex" and rows[top]:find("↑ %d+ more") ~= nil
-    hidden = scrolled and tonumber(rows[top]:match("↑ (%d+) more")) or nil
+    scrolled = app ~= "codex" and rows[top]:find(UP .. " %d+ more") ~= nil
+    hidden = scrolled and tonumber(rows[top]:match(UP .. " (%d+) more")) or nil
     local _, prompted = unprompted(rows[top + 1], prompt)
     if scrolled or prompted then
       first, last = top + 1, bottom - 1
-      below = app ~= "codex" and rows[bottom]:find("↓ %d+ more") ~= nil
+      below = app ~= "codex" and rows[bottom]:find(DOWN .. " %d+ more") ~= nil
     end
   end
   if not first and app == "claude-code" and height >= 10 and bottom and total >= bottom + 3 then
@@ -246,7 +250,7 @@ local function composer(screen, app)
     -- its three rows. With less height or fewer rows in view, the pane may hide
     -- something typed below. A full last row leaves an empty one after it. A
     -- numbered choice is a dialog, not the input.
-    scrolled = rows[bottom]:find("↑ %d+ more") ~= nil
+    scrolled = rows[bottom]:find(UP .. " %d+ more") ~= nil
     local text, prompted = unprompted(rows[bottom + 1] or "", prompt)
     if scrolled or prompted and not trim(text):find("^%d+%. ") then
       first, last, clipped = bottom + 1, total, true
@@ -258,7 +262,7 @@ local function composer(screen, app)
   if not first and app == "claude-code" and height > 0 and height < 10 and bottom then
     -- Below 10 rows Claude Code shows the upper rule and at most the first two
     -- of the last three input rows. At 4 and 5 rows it shows the rule alone.
-    scrolled = rows[bottom]:find("↑ %d+ more") ~= nil
+    scrolled = rows[bottom]:find(UP .. " %d+ more") ~= nil
     local text, prompted = unprompted(rows[bottom + 1] or "", prompt)
     if scrolled or bottom == total or prompted and not trim(text):find("^%d+%. ") then
       first, last, clipped, short = bottom + 1, total, true, true
@@ -282,16 +286,16 @@ local function composer(screen, app)
     local row, mine = (rows[i] or ""):gsub("│%s*$", ""), (bright[i] or ""):gsub("│%s*$", "")
     if i == first then
       -- Codex marks a scrolled input with an arrow at the end of its first row.
-      if app == "codex" and row:find("↑%s*$") then
+      if app == "codex" and row:find(UP .. "%s*$") then
         scrolled = true
-        row, mine = row:gsub("%s*↑%s*$", ""), mine:gsub("%s*↑%s*$", "")
+        row, mine = row:gsub("%s*" .. UP .. "%s*$", ""), mine:gsub("%s*" .. UP .. "%s*$", "")
       end
       row, mine = unprompted(row, prompt), unprompted(mine, prompt)
     end
     -- And one at the end of its last row, dim, when more rows follow.
-    if i == last and app == "codex" and row:find("↓%s*$") and not mine:find("↓%s*$") then
+    if i == last and app == "codex" and row:find(DOWN .. "%s*$") and not mine:find(DOWN .. "%s*$") then
       below = true
-      row = row:gsub("%s*↓%s*$", "")
+      row = row:gsub("%s*" .. DOWN .. "%s*$", "")
     end
     text[#text + 1], typed[#typed + 1] = row, mine
     width = math.max(width, chars(trim(row)))

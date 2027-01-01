@@ -3,11 +3,12 @@ local session = assert(rex.session_id, "Open Ports from a Rex tab")
 local forward = dofile(ui.plugin_dir() .. "forward.lua")
 local route = rex.args.forward
 local icons = rex.args.icons ~= false
+local G = ui.glyphs -- every symbol comes from the toolkit's table, never as a character in a string
 local glyph = {
-  map = "",
-  tcp = "󰈀",
-  udp = "󰖩",
-  process = "",
+  map = G.link,
+  tcp = G.tcp,
+  udp = G.udp,
+  process = G.cpu,
 }
 
 local function clean(value)
@@ -88,7 +89,7 @@ local function listener_rows(listeners)
     row.search = (row.id .. " " .. table.concat(processes, "  ·  ")):lower()
     for i, label in ipairs(processes) do processes[i] = identities[label] or label end
     row.detail = row.owned and table.concat(processes, "  ·  ") or nil
-    if not next(identities) then row.process_icon = glyph.process end
+    if not next(identities) then row.process_icon = tostring(glyph.process) end
     rows[#rows + 1] = row
   end
   table.sort(rows, function(a, b)
@@ -193,7 +194,7 @@ local function combine(listeners, mappings)
         direction = mapping.remote and server .. " → " .. client or client .. " → " .. server
       end
       row.segments = {
-        { text = direction, icon = glyph.map },
+        { text = direction, icon = tostring(glyph.map) },
         { text = mapping.listen .. " → " .. mapping.connect },
         { text = mapping.state, style = mapping.state == "active" and "success" or "warning" },
         { text = mapping.connections .. (mapping.connections == 1 and " connection" or " connections") },
@@ -248,7 +249,7 @@ local shortcuts = {
   { "Ctrl+D", "Remove a mapping after confirmation, even while filtering", short = "Unmap" },
   { "Esc", "Cancel the edit or confirmation", short = "Cancel", alias = "Ctrl+G" },
   { section = "Navigation" },
-  { "↑ ↓", "Move selection" },
+  { G.arrow_up .. " " .. G.arrow_down, "Move selection" },
   { "PgUp PgDn", "Move one page" },
   { "Home End", "Jump to the first or last row", short = "First / last" },
   { "Click", "Select a row or sort a column", short = "Select / sort" },
@@ -278,7 +279,7 @@ local protocol = {
     if not icons or value == "Unix" then return value end
     local mark = value == "TCP" and glyph.tcp or glyph.udp
     -- A narrow column shows the icon alone rather than both.
-    if size < 6 then return mark end
+    if size < 6 then return tostring(mark) end
     return mark .. "  " .. value
   end,
 }

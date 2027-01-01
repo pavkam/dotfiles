@@ -21,10 +21,11 @@ local function pane_ids(targets)
 end
 
 local function host_name(loc) return loc.host or "Local" end
-local function host_icon(loc) return loc.host and "" or "" end
 local function host_style(loc) return loc.host and "special" or "accent" end
 
 function M.new(ui, fs, icons)
+  local G = ui.glyphs
+  local function host_icon(loc) return loc.host and G.host or G.desktop end
   local transfer = {}
   -- The caption of the pane that was picked last, and the viewer it was picked in.
   local captions, picked_in
@@ -89,7 +90,7 @@ function M.new(ui, fs, icons)
     local columns = {
       { title = "Directory", min = 6, tail = true, style = "title", value = function(pane) return path_text(pane.loc) end },
       { title = "Host", min = 5, fit = 22, value = function(pane)
-        return (icons ~= false and host_icon(pane.loc) .. " " or "") .. host_name(pane.loc)
+        return icons ~= false and host_icon(pane.loc) + host_name(pane.loc) or host_name(pane.loc)
       end, style = function(pane) return host_style(pane.loc) end },
       { title = "Block", min = 9, fit = 37, style = "info", value = function(pane) return ids[pane.id] end },
       { title = "Where", min = 4, fit = 30, value = function(pane)
@@ -186,7 +187,7 @@ function M.new(ui, fs, icons)
       group.height = split and 4 or 2
       for i, pane in ipairs({source, destination}) do
         local loc, head, address = pane.loc, lines[2 * i - 1], lines[2 * i]
-        local role = i == 1 and "↗ From" or "↘ To"
+        local role = i == 1 and G.arrow_ne + "From" or G.arrow_se + "To"
         local id = pane.custom and "" or ids[pane.id]
         local label_width = split and math.max(1, w - 7 - ui.width(id)) or math.min(names, 22, math.floor(w / 5))
         local header = { { role, "muted", width = 8 }, { id .. " ", "info" } }
@@ -195,7 +196,7 @@ function M.new(ui, fs, icons)
         head.left, address.hidden = header, not split
         local row = split and { { "", width = 8 } } or header
         if not split then row[#row + 1] = { "", width = 2 } end
-        local symbol = themed_icons and host_icon(loc) .. " " or ""
+        local symbol = themed_icons and host_icon(loc):pad() or ""
         local host_width = math.min(hosts + ui.width(symbol), math.max(5, math.floor(w / 3)))
         row[#row + 1] = { symbol .. host_name(loc), host_style(loc), width = host_width }
         row[#row + 1] = " "
@@ -239,7 +240,7 @@ function M.new(ui, fs, icons)
       local dest = spec.destination
       local caption = picked_ids(app) and picked_ids(app)[dest.id]
       from = { { ids[spec.source.id], "info" } }
-      to = { { icons ~= false and host_icon(dest.loc) .. " " or "", host_style(dest.loc) },
+      to = { { icons ~= false and host_icon(dest.loc):pad() or "", host_style(dest.loc) },
         { caption and #caption > #ids[dest.id] and caption or ids[dest.id], "info" } }
     end
     return ui.transfer_dialog(app, {
@@ -456,7 +457,7 @@ function M.new(ui, fs, icons)
           heading.hidden, peers.hidden = h < work.height + 4, h < work.height + 7
           items.hidden = h < work.height + 2
         end
-        local hint = page.focus == items and (removing and "Enter to inspect" or "Enter for paths") or "↑↓ to review"
+        local hint = page.focus == items and (removing and "Enter to inspect" or "Enter for paths") or G.arrow_up .. G.arrow_down .. " to review"
         manifest.detail = #jobs > 1 and items:counter() .. " · " .. hint or hint
         -- Let the column collapse heading gaps before clipping the list.
         local fixed = 1 + (heading.hidden and 0 or heading.compact_height) + (peers.hidden and 0 or peers.height)

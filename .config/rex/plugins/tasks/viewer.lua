@@ -35,12 +35,12 @@ local colors = {
   blocked = "danger", ["needs decision"] = "warning", ["unmet prerequisites"] = "warning",
 }
 -- Tasks draws its own geometric vocabulary, so it always takes the unicode icon set.
-local function glyph(kind) return ui.glyph(kind, "unicode") end
+local function glyph(kind) return ui.glyphs[kind]:text("unicode") end
 local icons = { project = glyph("project"), lane = glyph("lane"), task = glyph("task"), comment = glyph("comment") }
 local status_icons = {
-  backlog = "·", todo = "○", blocked = "⊘", ["needs decision"] = "?", ["unmet prerequisites"] = "◷",
-  ["in progress"] = "◐", ["in review"] = "◎", integrating = "⇄",
-  done = "✓", cancelled = "×", superseded = "↪",
+  backlog = glyph("backlog"), todo = glyph("ready"), blocked = glyph("blocked"), ["needs decision"] = glyph("help"),
+  ["unmet prerequisites"] = glyph("time"), ["in progress"] = glyph("doing"), ["in review"] = glyph("reviewing"),
+  integrating = glyph("review"), done = glyph("success"), cancelled = glyph("close"), superseded = glyph("superseded"),
 }
 local children = { project = "lanes", lane = "tasks", task = "comments" }
 local function tone(item) return colors[item.effective_status] or "muted" end
@@ -49,9 +49,9 @@ local function lane_state(item)
   if (item.total or 0) == 0 then return "empty" end
   return item.completed >= item.total and "done" or "active"
 end
-local lane_marks = { empty = { "◇", "muted" }, active = { "◆", "accent" }, done = { "✓", "success" } }
+local lane_marks = { empty = { glyph("lane"), "muted" }, active = { glyph("lane_open"), "accent" }, done = { glyph("success"), "success" } }
 local function icon(item)
-  if item.status == "needs decision" then return "?" end
+  if item.status == "needs decision" then return glyph("help") end
   if item.kind == "task" then return status_icons[item.effective_status] or icons.task end
   if item.icon and item.icon ~= "" then return item.icon end
   if item.kind == "lane" then return lane_marks[lane_state(item)][1] end
@@ -66,7 +66,8 @@ end
 local function first_line(text) return (text or ""):match("^[^\r\n]*") end
 -- A board name is the computer that holds it, or a local name for one. The store
 -- finds it over Mesh and qualifies bare authority contacts before they reach this viewer.
-local laptop, server, workstation = "  ", "  ", "  "
+local function nerd(kind) return ui.glyphs[kind]:text("nerd") end
+local laptop, server, workstation = nerd("local") .. "  ", nerd("host") .. "  ", nerd("desktop") .. "  "
 local function machine(block)
   if not block or block == "" then return end
   local host = block:match("@([^@]+)$")
@@ -150,19 +151,19 @@ end
 local function pane_field(item)
   local name = item.pane_name
   if named_pane(name) then
-    return { icon = "▣", label = "Pane", value = name }
+    return { icon = glyph("pane"), label = "Pane", value = name }
   end
   -- The board itself sends time limit alerts and resets tasks.
-  if item.block_id == "" then return { icon = "▣", label = "Sent by", value = "The board" } end
+  if item.block_id == "" then return { icon = glyph("pane"), label = "Sent by", value = "The board" } end
   -- Older events can lack a snapshot. Only look up contacts belonging to this host.
   local function field()
     local host = item.block_id:match("@(.+)$")
     if (host and host == route.origin) or (not host and not remote) then
       local label, title = ui.agent_pane(pane_of(item.block_id))
       if not named_pane(label) then label = title and ui.text(title):gsub("^\226[\160-\163][\128-\191]%s+", "") end
-      if named_pane(label) then return { icon = "▣", label = "Current pane", value = label } end
+      if named_pane(label) then return { icon = glyph("pane"), label = "Current pane", value = label } end
     end
-    return { icon = "▣", label = "Rex block", value = item.block_id }
+    return { icon = glyph("pane"), label = "Rex block", value = item.block_id }
   end
   local shown = field()
   shown.live = field
@@ -172,9 +173,9 @@ end
 -- Each project row carries a short, chronological tail of the same history
 -- snapshot as the tree. Following a selection never starts another request.
 local feed_styles = {
-  claim = { "●", "accent" }, finish = { "✓", "success" }, comment = { "›", "info" },
-  review = { "◎", "special" }, handoff = { "⇄", "special" }, dependency = { "◷", "warning" },
-  release = { "○", "warning" }, artifact = { "◆", "success" }, file = { "▤", "info" },
+  claim = { glyph("running"), "accent" }, finish = { glyph("success"), "success" }, comment = { glyph("comment"), "info" },
+  review = { glyph("reviewing"), "special" }, handoff = { glyph("review"), "special" }, dependency = { glyph("time"), "warning" },
+  release = { glyph("ready"), "warning" }, artifact = { glyph("lane_open"), "success" }, file = { glyph("subscription"), "info" },
 }
 local feed_short = {
   ["Returned to todo at the time limit"] = "Returned to todo",
@@ -182,7 +183,7 @@ local feed_short = {
   ["Time limit notice not delivered"] = "Alert not delivered",
 }
 local function feed_line(e, w)
-  local mark = feed_styles[e.category] or { "◇", "accent" }
+  local mark = feed_styles[e.category] or { glyph("lane"), "accent" }
   local who = agent_span(e, false, { style = "title", width = math.min(22, math.floor(w / 4)) })
   local clock = w >= 66 and ui.local_time(e.at, "%H:%M:%S")
   local summary = e.category == "comment" and (e.summary == "Edited a comment" and "Edited comment" or "Comment") or e.summary
@@ -286,7 +287,7 @@ local function board_location(width)
   local segments = board_route(math.min(width, math.max(ui.host.badge_min, math.floor(width * 0.6)))) or {}
   local room = width - 5
   for _, segment in ipairs(segments) do room = room - ui.width(segment.text) - 5 end
-  if room > 2 then segments[#segments + 1] = { text = ui.fit_head(title, room), icon = "◈" } end
+  if room > 2 then segments[#segments + 1] = { text = ui.fit_head(title, room), icon = glyph("project") } end
   return segments
 end
 -- While the master is unreachable the store answers from the clone's copy:
@@ -335,7 +336,7 @@ local function summary(item)
 end
 
 local function row_parts(item)
-  if item.kind == "comment" then return "›", "info", first_line(item.description) end
+  if item.kind == "comment" then return glyph("comment"), "info", first_line(item.description) end
   return icon(item), color(item), item.title
 end
 local function assignee(item)
@@ -401,13 +402,13 @@ local function status_clock(item, now)
   local label, next_change, age = ui.elapsed(item.status_since, { now = now })
   if not label then return end
   until_change(label, next_change)
-  if not limit then return { { "◷ " .. label, "muted" } } end
+  if not limit then return { { glyph("time") .. " " .. label, "muted" } } end
   -- The board's clock decides. This machine's may run a little behind.
   local over = age >= limit * 60 or item.timeout_stage ~= nil
   local style = over and "danger" or age >= limit * 48 and "warning" or "muted"
   -- The colour can change between two minutes.
   if not over then until_change(nil, math.ceil(now - age + limit * (style == "muted" and 48 or 60))) end
-  local mark = over and "⚠ " or "◷ "
+  local mark = (over and glyph("alert") or glyph("time")) .. " "
   local clock = { { mark .. label .. " / " .. limits.label(limit), style }, { mark .. label, style } }
   if not over then return clock end
   local due, wait = tonumber(item.timeout_due), " next"
@@ -446,7 +447,7 @@ local function timeout_line(item, indent, step, width)
   for _, each in ipairs(texts) do
     if ui.width(each) + spare <= room then text = each break end
   end
-  return { { "", width = indent }, { "⚠ " .. ui.fit_head(text, room), "danger" } }
+  return { { "", width = indent }, { glyph("alert") .. " " .. ui.fit_head(text, room), "danger" } }
 end
 
 local function task_activity(lines, item, phase, blocked, indent, width)
@@ -542,7 +543,7 @@ local function compact_tree_row(item, width, flat)
   if not flat then
     first[1] = { item.kind == "lane" and "  " or item.kind == "task" and "      " or "", "divider" }
     if item.kind ~= "task" then
-      first[#first + 1] = { not has_children(item) and "  " or item.folded and "▸ " or "▾ ", "muted" }
+      first[#first + 1] = { not has_children(item) and "  " or (item.folded and glyph("collapsed") or glyph("expanded")) .. " ", "muted" }
     end
   end
   first[#first + 1] = { icon(item) .. " ", color(item) }
@@ -604,7 +605,7 @@ end
 
 local function tree_row(item, width, flat)
   if ui.compact() then return compact_tree_row(item, width, flat) end
-  local branch = item.last_child and "└─ " or "├─ "
+  local branch = (item.last_child and glyph("tree_last") or glyph("tree_mid")) .. "─ "
   local guide = ""
   if not flat then
     if item.kind == "lane" then guide = branch
@@ -612,7 +613,7 @@ local function tree_row(item, width, flat)
   end
   local first = { { guide, "divider" } }
   if not flat and item.kind ~= "task" then
-    first[#first + 1] = { not has_children(item) and "  " or item.folded and "▸ " or "▾ ", "muted" }
+    first[#first + 1] = { not has_children(item) and "  " or (item.folded and glyph("collapsed") or glyph("expanded")) .. " ", "muted" }
   end
   first[#first + 1] = { icon(item) .. " ", color(item) }
   if item.kind == "task" and item.icon and item.icon ~= "" then
@@ -782,8 +783,8 @@ local records = ui.records{
       local filtered = flat or (list and list.query and list.query ~= "")
       local rows = tree_row(item, width, filtered)
       if filtered and item.parent then
-        local path = item.project and item.project ~= item.parent and ("#" .. item.project .. " › ") or ""
-        rows[#rows + 1] = { { path .. "#" .. item.parent .. " › #" .. item.id, "muted" } }
+        local path = item.project and item.project ~= item.parent and ("#" .. item.project .. " " .. glyph("prompt") .. " ") or ""
+        rows[#rows + 1] = { { path .. "#" .. item.parent .. " " .. glyph("prompt") .. " #" .. item.id, "muted" } }
       end
       return rows
     end
@@ -843,30 +844,31 @@ end
 local history_kinds = icons
 -- One-cell glyphs only: a double-width icon would shift every column after it.
 local history_actions = {
-  created = { "+", "success" }, updated = { "✎", "info" }, deleted = { "✗", "danger" },
-  state = { "↻", "info" }, claimed = { "●", "focus" }, prioritized = { "↑", "warning" },
-  coordinator = { "◎", "special" }, depend = { "⇢", "accent" }, undepend = { "⇠", "muted" },
-  attached = { "⊕", "accent" }, ["artifact updated"] = { "◆", "info" }, detached = { "⊖", "muted" },
-  scope = { "▤", "accent" }, unscope = { "▤", "muted" },
-  ["delivery reminder"] = { "✉", "warning" }, ["reminder scheduled"] = { "◷", "info" },
-  ["reminder cancelled"] = { "×", "muted" }, ["set time limits"] = { "◷", "info" },
-  ["time limit warning"] = { "◷", "warning" }, ["time limit notice missed"] = { "✉", "danger" },
-  ["time limit reset"] = { "↻", "warning" },
+  created = { glyph("plus"), "success" }, updated = { glyph("pencil"), "info" }, deleted = { glyph("error"), "danger" },
+  state = { glyph("refresh"), "info" }, claimed = { glyph("running"), "focus" }, prioritized = { glyph("ahead"), "warning" },
+  coordinator = { glyph("reviewing"), "special" }, depend = { glyph("requires"), "accent" },
+  undepend = { glyph("unrequires"), "muted" }, attached = { glyph("plus_circle"), "accent" },
+  ["artifact updated"] = { glyph("lane_open"), "info" }, detached = { glyph("detach"), "muted" },
+  scope = { glyph("files"), "accent" }, unscope = { glyph("files"), "muted" },
+  ["delivery reminder"] = { glyph("notification"), "warning" }, ["reminder scheduled"] = { glyph("time"), "info" },
+  ["reminder cancelled"] = { glyph("close"), "muted" }, ["set time limits"] = { glyph("time"), "info" },
+  ["time limit warning"] = { glyph("time"), "warning" }, ["time limit notice missed"] = { glyph("notification"), "danger" },
+  ["time limit reset"] = { glyph("refresh"), "warning" },
 }
 local function history_subject(label, event, width)
-  local glyph = history_kinds[event.kind] or "▪"
-  if ui.width(glyph .. " " .. label) > width then label = "#" .. event.item end
-  return glyph .. " " .. label
+  local symbol = history_kinds[event.kind] or glyph("task")
+  if ui.width(symbol .. " " .. label) > width then label = "#" .. event.item end
+  return symbol .. " " .. label
 end
 local function history_change(label, event)
-  local glyph = history_actions[event.action]
+  local entry = history_actions[event.action]
   local status = event.changes.effective_status or event.changes.status
   if status and (event.action == "state" or event.action == "updated") then
     local after = status.after
-    if after == "open" then return { { "○ ", "accent" }, label } end
+    if after == "open" then return { { glyph("ready") .. " ", "accent" }, label } end
     if status_icons[after] then return { { status_icons[after] .. " ", colors[after] or "muted" }, label } end
   end
-  return { { (glyph and glyph[1] or "·") .. " ", glyph and glyph[2] or "muted" }, label }
+  return { { (entry and entry[1] or glyph("backlog")) .. " ", entry and entry[2] or "muted" }, label }
 end
 local function event_time(at, opts) return until_change(ui.timestamp(at, opts)) end
 local function title_case(text) return (text:gsub("^%l", string.upper)) end
@@ -939,7 +941,7 @@ local activity = ui.records{
       activity_text(e), e.at }, " ")
   end,
   render = function(e, width)
-    local mark = feed_styles[e.category] or { "◇", "accent" }
+    local mark = feed_styles[e.category] or { glyph("lane"), "accent" }
     local rows = { { { mark[1] .. " ", mark[2] }, agent_span(e, false, { place = true, style = "title" }),
       { "  " .. e.summary .. " #" .. e.subject_id, mark[2] }, { "  " .. event_time(e.at), "muted" } } }
     for _, line in ipairs(ui.wrap_words(activity_text(e), math.max(1, width - 2))) do
@@ -1104,7 +1106,7 @@ if rex.args.decision_id then
     return saved, problem, not saved and store.unconfirmed(result, err, (decode(result, err)))
   end
   local function recipient(item, width)
-    local label = item.destination == "lead queue" and "≡ Queue for " or "→ Assign to "
+    local label = item.destination == "lead queue" and glyph("log") .. " Queue for " or glyph("move") .. " Assign to "
     -- A narrow pane keeps the arrow and the name.
     if width < ui.width(label) + 10 then label = label:match("^%S+ ") end
     return { { label, "info" }, agent_span(item.coordinator, false, { width = math.max(0, width - ui.width(label)) }) }
@@ -1113,17 +1115,17 @@ if rex.args.decision_id then
     local project = item.project_title or ("Project #" .. item.project)
     local lane = item.lane_title or lane_name(item)
     local status = { { icon(item) .. " " .. title_case(item.effective_status), tone(item) } }
-    if item.priority and item.priority ~= 0 then status[#status + 1] = { "  ↑ Priority " .. item.priority, "muted" } end
+    if item.priority and item.priority ~= 0 then status[#status + 1] = { "  " .. glyph("ahead") .. " Priority " .. item.priority, "muted" } end
     header.left = { { "#" .. item.id .. "  ", tone(item) }, { item.title, "title" },
-      { "  ·  " .. icons.project .. " " .. project, "muted" }, { "  ›  " .. icons.lane .. " " .. lane, "info" } }
+      { "  ·  " .. icons.project .. " " .. project, "muted" }, { "  " .. glyph("prompt") .. "  " .. icons.lane .. " " .. lane, "info" } }
     header.right = width >= ui.measure(status) + 18 and status or { { icon(item), tone(item) } }
     destination.left = not item.coordinator
-      and { { glyph("agent") .. " No lead", "muted" }, { "  ↩ Return to queue", "info" } }
+      and { { glyph("agent") .. " No lead", "muted" }, { "  " .. glyph("returns") .. " Return to queue", "info" } }
       or recipient(item, width)
     local budget = returns(item)
     if budget and width < ui.measure(destination.left) + #budget + 4 then budget = budget:match("%d+/%d+$") end
     destination.right = budget and width >= ui.measure(destination.left) + #budget + 3
-      and { { "↻ " .. budget, "muted" } } or nil
+      and { { glyph("refresh") .. " " .. budget, "muted" } } or nil
   end
   local form = dofile(ui.plugin_dir() .. "decision.lua")(ui, {
     id = id, key = { "tasks", "decision", id }, read = read, save = save, summary = summary,
@@ -1370,15 +1372,17 @@ local function parent_label(item)
   return kind .. " #" .. item.parent
 end
 
-local field_icons = { effective_status = "◐", status = "◐", satisfied = "✓", completed = "✓",
-  total = "Σ", priority = "↑", requires = "⇢", parent = "⊢", project = icons.project, lane = icons.lane,
-  block_id = "▣", owner_block = "▣", agent = "♙", owner_agent = "♙", pane_name = "▣",
-  owner_pane_name = "▣", title = "≡", location = "↗", path = "⌁", repo = glyph("repo"), artifact = "◆" }
+local field_icons = { effective_status = glyph("doing"), status = glyph("doing"), satisfied = glyph("success"),
+  completed = glyph("success"), total = glyph("total"), priority = glyph("ahead"), requires = glyph("requires"),
+  parent = glyph("parent"), project = icons.project, lane = icons.lane, block_id = glyph("pane"),
+  owner_block = glyph("pane"), agent = glyph("agent"), owner_agent = glyph("agent"), pane_name = glyph("pane"),
+  owner_pane_name = glyph("pane"), title = glyph("log"), location = glyph("link"), path = glyph("path"),
+  repo = glyph("repo"), artifact = glyph("lane_open") }
 -- Time limits are stored as minutes and Unix seconds.
 local event_values = { limit_minutes = { "Time limit", limits.label }, timeout_stage = { "Alert to" },
   timeout_due = { "Next step", ui.local_time } }
 for _, field in ipairs(limits.fields) do event_values[field.key] = { field.label .. " limit", limits.label } end
-for key in pairs(event_values) do field_icons[key] = "◷" end
+for key in pairs(event_values) do field_icons[key] = glyph("time") end
 local function event_value(key, value)
   local format = event_values[key] and event_values[key][2]
   return format and type(value) == "number" and format(value) or value
@@ -1502,10 +1506,10 @@ local function open_entry(_, item)
     elseif artifact then
       document = { title = entry.title, byline = { { entry.kind, "accent" }, { "  ·  ", "info" },
         agent_span(entry, false, { place = true }) },
-        fields = { { icon = "↗", label = "Location", value = entry.location }, pane_field(entry) },
+        fields = { { icon = glyph("link"), label = "Location", value = entry.location }, pane_field(entry) },
         sections = { { title = "Description", paragraphs = entry.description ~= "" and { entry.description } or nil } } }
     else
-      document = { title = label, fields = { { icon = "⌁", label = "File or directory", value = entry.path },
+      document = { title = label, fields = { { icon = glyph("path"), label = "File or directory", value = entry.path },
         { icon = glyph("repo"), label = "Repository", value = entry.repo } } }
     end
     body:set_content(ui.detail_document(document), true)
@@ -1547,7 +1551,7 @@ local function limit_section(item)
     local minutes = tonumber(item.time_limits[field.key])
     if minutes then
       local source = item[field.key] and "set here" or item.kind == "lane" and "inherited" or "default"
-      entries[#entries + 1] = { id = "limit:" .. field.key, icon = "◷", icon_style = "accent",
+      entries[#entries + 1] = { id = "limit:" .. field.key, icon = glyph("time"), icon_style = "accent",
         label = ui.compact() and field.short or field.label,
         value = { { limits.label(minutes), "text" }, { "  ·  " .. source, item[field.key] and "accent" or "muted" } },
         action = "Edit limits", on_open = function() edit_limits(item, field.key) end }
@@ -1611,11 +1615,11 @@ local function recent_activity(item, now)
     return { title = "Recent activity", paragraphs = paragraphs }
   end
   for i, event in ipairs(events) do
-    local mark = feed_styles[event.category] or { "◇", "accent" }
+    local mark = feed_styles[event.category] or { glyph("lane"), "accent" }
     local symbol, style = status_icons[event.status] or mark[1], colors[event.status] or mark[2]
     local action = event.summary
     if event.category == "comment" then
-      symbol = "●"
+      symbol = glyph("running")
       action = event.action == "updated" and "Edited comment" or "Commented"
     elseif event.category == "claim" then symbol = status_icons["in progress"] end
     -- Keep the separator and age together when the byline wraps.
@@ -1653,12 +1657,12 @@ local function open_pane(label, options)
 end
 
 local function relation_label(row)
-  if row.relation == "conflict" then return "Conflicts with", "warning", "⊘" end
-  if row.relation == "replacement" then return "Superseded by", "muted", "↪" end
-  if row.relation == "replaces" then return "Supersedes", "muted", "↩" end
+  if row.relation == "conflict" then return "Conflicts with", "warning", glyph("blocked") end
+  if row.relation == "replacement" then return "Superseded by", "muted", glyph("superseded") end
+  if row.relation == "replaces" then return "Supersedes", "muted", glyph("returns") end
   if row.relation == "required by" then
-    if row.unmet then return "Blocking", "warning", "→" end
-    return "Required by", "accent", "→"
+    if row.unmet then return "Blocking", "warning", glyph("move") end
+    return "Required by", "accent", glyph("move")
   end
   if row.unmet then return "Blocked by", "danger", "←" end
   return "Requires", "accent", "←"
@@ -1773,13 +1777,13 @@ local function configure_tabs()
     add("history", "&History", "Hist", glyph("history"))
     add("ready", "&Ready", nil, glyph("ready"))
   end
-  add("details", "&Details", "Det", "≡")
+  add("details", "&Details", "Det", glyph("log"))
   if kind == "lane" or kind == "task" then
-    add("work", kind == "lane" and "Tas&ks" or "&Comments", nil, "▦")
+    add("work", kind == "lane" and "Tas&ks" or "&Comments", nil, glyph("grid"))
   end
-  if not kind or kind == "lane" or kind == "project" then add("comments", "&Comments", "Chat", "›") end
-  if kind == "task" then add("scopes", "File &scopes", "Scopes", "▤") end
-  if kind ~= "comment" then add("artifacts", "&Artifacts", "Art", "⌁") end
+  if not kind or kind == "lane" or kind == "project" then add("comments", "&Comments", "Chat", glyph("comment")) end
+  if kind == "task" then add("scopes", "File &scopes", "Scopes", glyph("files")) end
+  if kind ~= "comment" then add("artifacts", "&Artifacts", "Art", glyph("path")) end
   if kind then add("history", "&History", "Hist", glyph("history")) end
   tabs.items = items
 end
@@ -2288,7 +2292,7 @@ local shortcuts = {
   title = "Agent Tasks",
   { section = "Navigate" },
   { "Tab / Shift+Tab", "Switch tabs" },
-  { "↑ ↓", "Select row" },
+  { glyph("arrow_up") .. " " .. glyph("arrow_down"), "Select row" },
   { "Double-click", "Open the selected record or activity event" },
   { "Ctrl+R", "Refresh" },
   { "F5", "Open the local board or follow the work pane to its new host.", short = "Switch board" },
@@ -2310,7 +2314,7 @@ local board_loading = ui.column{ tabs, loader }
 local no_project = ui.column{ tabs, ui.list{ center_empty = true, empty = "Select a project in Progress" } }
 local record_loading = ui.column{ heading, record_nav, loader }
 local unavailable = ui.list{ focusable = false, center_empty = true,
-  empty = { text = "⚠  Board unavailable  ·  ⌃R to retry", short = "⚠  ⌃R to retry" } }
+  empty = { text = glyph("alert") .. "  Board unavailable  ·  ⌃R to retry", short = glyph("alert") .. "  ⌃R to retry" } }
 -- A project header on a child list is context, never the selection.
 local function deletable_project()
   if collection_title or waiting_for_page() or unavailable_board() or app.source then return end
@@ -2578,19 +2582,19 @@ function app:before_frame()
   heading.right = location and { { location, "muted" } } or nil
   if item and item.parent and not collection_title then
     local parent = parent_label(item)
-    local prefix = (compact and ("#" .. item.parent) or parent) .. " › "
+    local prefix = (compact and ("#" .. item.parent) or parent) .. " " .. glyph("prompt") .. " "
     heading.left = { { prefix, "muted" }, { icon(item) .. "  ", color(item) },
       { item.title ~= "" and item.title or "Comment", "title" } }
   end
   if state.id and not item and not collection_title and rex.args.record_title then
     -- Whoever opened this pane knew the title before the board answers.
-    heading.left = { { (icons[state.kind] or "○") .. "  ", "muted" }, { first_line(rex.args.record_title), "title" } }
+    heading.left = { { (icons[state.kind] or glyph("ready")) .. "  ", "muted" }, { first_line(rex.args.record_title), "title" } }
     heading.right = { { (compact and "" or (state.kind or "") .. " ") .. "#" .. state.id, "muted" } }
   end
   if collection_title then
     heading.left = { { collection_title, "title" }, { item and " · " .. item.title or "", "muted" } }
   elseif item and item.kind == "comment" then
-    heading.left, heading.right = { { (parent_label(item) or "") .. " › ", "info" }, { "Comment #" .. item.id, "title" } }, nil
+    heading.left, heading.right = { { (parent_label(item) or "") .. " " .. glyph("prompt") .. " ", "info" }, { "Comment #" .. item.id, "title" } }, nil
   end
   local switches = {}
   if not state.id and not collection_title and (pane_remote or moved) then

@@ -1,7 +1,7 @@
 -- A migrated plugin writes no symbol into a string: icons and marks come from ui.glyphs (lib/ui/glyph.lua).
 -- Add a plugin's folder to `migrated` when it is done. Keyboard hints (↵ ← →) and box drawing are not icons.
 -- Run with: busted (from .config/rex)
-local migrated = { "start_menu" }
+local migrated = { "start_menu", "tasks", "activity", "notes", "browser", "mesh", "files" }
 -- Pictures are not icons: the cat's sparkles and hearts are part of its drawing.
 local art = { ["plugins/start_menu/cat.lua"] = true }
 

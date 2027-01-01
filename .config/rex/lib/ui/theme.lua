@@ -329,6 +329,9 @@ function ui.widget(options, methods) return setmetatable(options or {}, { __inde
 local function encode(code)
   if code < 0x80 then return string.char(code) end
   if code < 0x800 then return string.char(0xC0 + math.floor(code / 64), 0x80 + code % 64) end
+  if code >= 0x10000 then
+    return string.char(0xF0 + math.floor(code / 262144), 0x80 + math.floor(code / 4096) % 64, 0x80 + math.floor(code / 64) % 64, 0x80 + code % 64)
+  end
   return string.char(0xE0 + math.floor(code / 4096), 0x80 + math.floor(code / 64) % 64, 0x80 + code % 64)
 end
 local icon_sets = { nerd = 1, unicode = 2, ascii = 3 }
@@ -368,6 +371,36 @@ for kind, glyphs in pairs({
   -- Marks that stand in text: "● 3", "↑2", "└ name". Their glyphs are the same in every set but the plain one.
   dirty = { "●", "*", "*" }, running = { "●", "●", "*" }, ahead = { "↑", "↑", "^" }, behind = { "↓", "↓", "v" },
   tree_mid = { "├", "├", "|" }, tree_last = { "└", "└", "`" }, prompt = { "›", "›", ">" },
+  check = { "✓", "✓", "+" }, cross = { "×", "×", "x" }, play = { "▶", "▶", ">" }, diamond = { "◇", "◇", "=" },
+  bullseye = { "◉", "◉", "o" }, dot = { "●", "●", "*" }, clock = { "◷", "◷", "t" }, person = { "♙", "♙", "@" },
+  stack = { "▤", "▤", "=" }, arrow_up = { "↑", "↑", "^" }, command = { "⌘", "⌘", "^" }, arrow_down = { "↓", "↓", "v" }, arrow_ne = { "↗", "↗", "^" }, arrow_se = { "↘", "↘", "v" },
+  diff = { 0xF440, "±", "~" }, pencil = { 0xF044, "✎", "e" }, copy = { 0xF0C5, "⧉", "c" }, clone = { 0xF24D, "❏", "c" },
+  move = { 0xF0B2, "→", ">" }, new_folder = { "\243\176\137\151", "⊞", "+" }, trash = { 0xF1F8, "⊗", "d" }, root = { 0xF0E8, "⊤", "/" },
+  hidden = { 0xF070, "◌", "h" }, bookmark = { 0xF02E, "★", "*" }, archive = { 0xF1C6, "▥", "z" }, replace = { 0xF079, "⇆", "=" },
+  extract = { 0xF019, "⇣", "v" }, mode = { 0xF084, "◇", "m" }, rename = { 0xF246, "✐", "r" }, new_pane = { 0xF2D2, "❐", "+" },
+  sort = { 0xF15D, "↕", "s" }, checked = { 0xF046, "☑", "x" }, switch_pane = { 0xF0EC, "⇋", "<" }, level_up = { 0xF148, "↰", "^" },
+  open_link = { 0xF08E, "↗", "o" }, files = { 0xF016, "▤", "=" }, plus_circle = { 0xF055, "⊕", "+" }, group = { 0xF0C0, "≡", "g" },
+  blocked = { "⊘", "⊘", "/" }, doing = { "◐", "◐", "~" }, reviewing = { "◎", "◎", "o" }, superseded = { "↪", "↪", ">" },
+  backlog = { "·", "·", "." }, lane_open = { "◆", "◆", "=" }, alert = { "⚠", "⚠", "!" },
+  detach = { "⊖", "⊖", "-" }, total = { "Σ", "Σ", "S" }, requires = { "⇢", "⇢", ">" },
+  parent = { "⊢", "⊢", "|" }, path = { "⌁", "⌁", "/" }, plus = { "+", "+", "+" }, prompt_chevron = { "❯", "❯", ">" },
+  desktop = { 0xF108, "▭", "D" }, pane = { "▣", "▣", "#" },
+  unrequires = { "⇠", "⇠", "<" }, grid = { "▦", "▦", "#" },
+  returns = { "↩", "↩", "<" },
+  -- Activity, Notes, Browser and Mesh. Nerd variants that equal the unicode one are marks a view always drew as that symbol.
+  updown = { "↕", "↕", "|" }, leftright = { "↔", "↔", "-" },
+  collapsed = { "▸", "▸", ">" }, expanded = { "▾", "▾", "v" }, idle = { "○", "○", "o" }, jump = { "↗", "↗", "@" },
+  pinned = { "★", "★", "*" }, calendar = { 0xF073, "+", "c" }, note = { 0xF249, "◇", "n" }, note_pencil = { 0xF040, "✎", "e" },
+  virtual = { "▥", "▥", "=" }, started = { "◴", "◴", "t" },
+  cpu = { 0xF4BC, "▦", "C" }, chart = { 0xF201, "▂", "~" }, terminal = { "▣", "▣", ">" },
+  gear = { 0xF013, "⚙", "*" }, lang_python = { 0xE73C, "P", "P" }, lang_node = { 0xE718, "N", "N" },
+  lang_npm = { 0xE71E, "n", "n" }, lang_git = { 0xE702, "G", "G" }, lang_ruby = { 0xE739, "R", "R" },
+  lang_java = { 0xE738, "J", "J" }, lang_docker = { 0xF308, "D", "D" }, lang_vim = { 0xE7C5, "V", "V" },
+  tcp = { 0xF0200, "⇄", "T" }, udp = { 0xF05A9, "⇢", "U" }, inspect = { 0xF418, "◈", "#" },
+  role_lead = { 0xF005, "★", "*" }, role_review = { 0xF002, "⌕", "?" }, role_test = { 0xF0C3, "✓", "+" },
+  role_design = { 0xF1FC, "✎", "~" }, role_build = { 0xF0AD, "⚒", "T" }, capacity = { 0xF0E4, "▤", "=" },
+  os_linux = { 0xF17C, "L", "L" }, os_apple = { 0xF179, "M", "M" }, os_windows = { 0xF17A, "W", "W" },
+  os_phone = { 0xF10B, "P", "P" }, key_command = { "⌘", "⌘", "⌘" },
 }) do ui.register_icon(kind, glyphs[1], glyphs[2], glyphs[3], glyphs.room) end
 
 local icon_set

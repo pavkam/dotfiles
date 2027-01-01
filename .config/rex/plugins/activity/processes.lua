@@ -1,8 +1,9 @@
 local ui, rex, tabs, navigate_tabs, options = ...
+local G = ui.glyphs -- every symbol comes from the toolkit's table, never as a character in a string
 local terminal = "com.superlogical.terminal"
 local source_block = rex.args.source_block or rex.args.work_block
 local icons = rex.args.icons ~= false
-local function glyph(icon) return icons and icon .. " " or "" end
+local function glyph(mark) return icons and mark:pad() or "" end
 -- "pane" follows the source terminal's foreground process. "all" lists every
 -- process the viewer's user owns as a forest, busiest branches first.
 local scope = rex.args.scope == "all" and "all" or "pane"
@@ -260,7 +261,7 @@ local signal_help = {
 local shortcuts = {
   title = "Processes",
   { section = "Process tree" },
-  { "↑ ↓", "Select a process" },
+  { G.arrow_up .. " " .. G.arrow_down, "Select a process" },
   { "←", "Collapse a branch or go to its parent", short = "Fold / parent" },
   { "→", "Expand a branch or go to its first child", short = "Expand / child" },
   { "Enter", "Open live details below the tree", short = "Open details" },
@@ -294,17 +295,18 @@ local failed
 local collapsed = {}
 
 local programs = {
-  rex = { "", "special" },
-  python = { "", "warning" }, node = { "", "success" }, npm = { "", "danger" },
-  git = { "", "danger" }, ruby = { "", "danger" }, java = { "", "warning" },
-  docker = { "", "info" }, vim = { "", "success" }, nvim = { "", "success" },
+  rex = { G.shell, "special" },
+  python = { G.lang_python, "warning" }, node = { G.lang_node, "success" }, npm = { G.lang_npm, "danger" },
+  git = { G.lang_git, "danger" }, ruby = { G.lang_ruby, "danger" }, java = { G.lang_java, "warning" },
+  docker = { G.lang_docker, "info" }, vim = { G.lang_vim, "success" }, nvim = { G.lang_vim, "success" },
 }
-local generic = { "", "accent" }
+local generic = { G.gear, "accent" }
 local function program_for(entry)
   local name = entry.name:lower():gsub("^%-", ""):gsub("[%d.]+$", "")
   local kind = ui.program_kind(name)
   if kind then return { ui.identity_glyph(kind, icons), kind == "shell" and "accent" or "special", true } end
-  return programs[name] or generic
+  local found = programs[name] or generic
+  return { tostring(found[1]), found[2] }
 end
 local states = {
   R = { "Running", "success" }, S = { "Sleeping", "accent" }, I = { "Idle", "muted" },
@@ -316,12 +318,12 @@ local function state(code, size, selected)
   local name, style = status and status[1] or code, status and status[2] or "muted"
   if selected and style == "muted" then style = "text" end
   local flags = status and #code > 1 and size >= 13 + #code and "  " .. code or ""
-  return { { "● ", style }, { name, selected and "selected" or style }, { flags, selected and "text" or "muted" } }
+  return { { G.running:pad(), style }, { name, selected and "selected" or style }, { flags, selected and "text" or "muted" } }
 end
 
 local function command_row(entry, left, rails)
-  local prompt = icons and glyph("") or "> "
-  local folder = icons and glyph("") or "/ "
+  local prompt = icons and glyph(G.shell) or "> "
+  local folder = icons and glyph(G.folder) or "/ "
   local path = entry.executable or "Command unavailable"
   local cwd = entry.cwd or "Directory unavailable"
   local space = math.max(0, left - ui.width(rails) - ui.width(prompt))
@@ -366,7 +368,7 @@ local function record(entry, w, selected, height, searching)
   local left = math.max(8, math.min(w - group, tree.title_width or w))
   local guide = filtered and "" or ui.fit_tail(entry.guide, math.max(0, left - 14))
   local folded = not filtered and collapsed[entry.identity]
-  local mark = #entry.children > 0 and (folded and "▸ " or "▾ ") or "  "
+  local mark = #entry.children > 0 and (folded and G.collapsed or G.expanded):pad() or "  "
   local program = program_for(entry)
   local icon = program[3] and program[1] .. " " or left >= 9 and glyph(program[1]) or ""
   local prefix = not filtered and left >= 6 and mark or ""
@@ -437,7 +439,7 @@ local function rebuild(quiet)
     if tree.query == "" and collapsed[entry.identity] then return end
     for i, child in ipairs(entry.children) do
       local last = i == #entry.children
-      walk(child, rails .. (last and "└─" or "├─"), rails .. (last and "  " or "│ "))
+      walk(child, rails .. (last and G.tree_last or G.tree_mid) .. "─", rails .. (last and "  " or "│ "))
     end
   end
   for _, root in ipairs(snapshot and snapshot.roots or {}) do walk(root, "", "") end
@@ -944,12 +946,12 @@ local function ancestry_rows(snap, entry)
   local rows = {}
   for i, item in ipairs(chain) do
     local style = item == entry and "bright" or item == (snap and snap.root) and "accent" or "text"
-    rows[#rows + 1] = { { "", width = 3 * math.max(0, i - 2) }, { i == 1 and "" or "└─ ", "muted" },
+    rows[#rows + 1] = { { "", width = 3 * math.max(0, i - 2) }, { i == 1 and "" or G.tree_last .. "─ ", "muted" },
       name_span(item.name, style), { "  " .. item.pid, "muted" } }
   end
   local depth = 3 * math.max(0, #chain - 1)
   for i, child in ipairs(entry.children or {}) do
-    local branch = i == #entry.children and "└─ " or "├─ "
+    local branch = (i == #entry.children and G.tree_last or G.tree_mid) .. "─ "
     rows[#rows + 1] = { { "", width = depth }, { branch, "muted" }, name_span(child.name, "text"),
       { "  " .. child.pid, "muted" }, { ("  %.1f%%"):format(child.cpu), "accent" },
       { "  " .. memory(child.rss), "special" } }
@@ -965,49 +967,49 @@ local function detail_rows(entry, snap, opts)
   local function heading(icon, label)
     return { { glyph(icon), "accent" }, { label, "heading" } }
   end
-  local function field(icon, label, value, style)
-    return { icon = icons and icon or "", label = label, value = value or "—", style = style }
+  local function field(mark, label, value, style)
+    return { icon = icons and mark and tostring(mark) or "", label = label, value = value or "—", style = style }
   end
   local resources = {
-    field("◷", "CPU time", entry.cpu_time), field("▤", "Resident", memory(entry.rss), "special"),
-    field("▥", "Virtual", entry.virtual),
+    field(G.clock, "CPU time", entry.cpu_time), field(G.stack, "Resident", memory(entry.rss), "special"),
+    field(G.virtual, "Virtual", entry.virtual),
   }
   local live, metrics = opts.live, opts.metrics
   if opts.timing then
     -- The details pane has no process row above it: CPU belongs here too.
-    table.insert(resources, 1, field("", "CPU", ("%.1f%%"):format(live and live.cpu or entry.cpu), "focus"))
-    resources[#resources + 1] = field("◴", "Started", start_time(entry.started))
-    resources[#resources + 1] = field("◷", "Elapsed", entry.age)
+    table.insert(resources, 1, field(G.cpu, "CPU", ("%.1f%%"):format(live and live.cpu or entry.cpu), "focus"))
+    resources[#resources + 1] = field(G.started, "Started", start_time(entry.started))
+    resources[#resources + 1] = field(G.clock, "Elapsed", entry.age)
   end
   if live then
     if not opts.linux then
-      resources[#resources + 1] = field("▤", "Footprint", metrics.size(live.footprint, 1024))
+      resources[#resources + 1] = field(G.stack, "Footprint", metrics.size(live.footprint, 1024))
     end
     if live.cycles > 0 then
-      resources[#resources + 1] = field("◷", "Cycles/s", metrics.count(live.cycles))
+      resources[#resources + 1] = field(G.clock, "Cycles/s", metrics.count(live.cycles))
       resources[#resources + 1] = field("", "IPC", ("%.2f"):format(live.ipc))
     end
     if live.has_net then
-      resources[#resources + 1] = field("↕", "Network", "↓ " .. metrics.size(live.net_in) .. "/s  ↑ " .. metrics.size(live.net_out) .. "/s")
+      resources[#resources + 1] = field(G.updown, "Network", (G.arrow_down + metrics.size(live.net_in)) .. "/s  " .. (G.arrow_up + metrics.size(live.net_out)) .. "/s")
     end
   end
   local status = states[entry.state:sub(1, 1)] or { entry.state }
   local identity = {
-    field("", "Process group", entry.group), field("♙", "Owner", entry.owner),
-    field("▣", "Terminal", entry.tty), field("↕", "Nice", entry.nice),
+    field("", "Process group", entry.group), field(G.person, "Owner", entry.owner),
+    field(G.terminal, "Terminal", entry.tty), field(G.updown, "Nice", entry.nice),
   }
   if opts.timing or opts.state then
-    table.insert(identity, 1, field("●", "State", status[1] .. "  " .. entry.state, status[2]))
+    table.insert(identity, 1, field(G.running, "State", status[1] .. "  " .. entry.state, status[2]))
   end
   local sections = {
-    { title = heading("", "Command line"), paragraphs = { entry.args or entry.executable or "Unavailable" } },
-    { title = heading("", "Working directory"), paragraphs = { { { entry.cwd or "Unavailable", "warning" } } } },
-    { title = heading("", "Process"), fields = identity },
-    { title = heading("", "Resources"), fields = resources },
-    { title = heading("", "Ancestry"), paragraphs = ancestry_rows(snap, entry) },
+    { title = heading(G.shell, "Command line"), paragraphs = { entry.args or entry.executable or "Unavailable" } },
+    { title = heading(G.folder, "Working directory"), paragraphs = { { { entry.cwd or "Unavailable", "warning" } } } },
+    { title = heading(G.inspect, "Process"), fields = identity },
+    { title = heading(G.chart, "Resources"), fields = resources },
+    { title = heading(G.inspect, "Ancestry"), paragraphs = ancestry_rows(snap, entry) },
   }
   if metrics then
-    sections[#sections + 1] = { title = heading("↔", "Connections"), paragraphs = metrics.connections() }
+    sections[#sections + 1] = { title = heading(G.leftright, "Connections"), paragraphs = metrics.connections() }
   end
   if opts.history and #(entry.history or {}) > 1 then
     local rows = {}
@@ -1015,7 +1017,7 @@ local function detail_rows(entry, snap, opts)
       rows[#rows + 1] = line
     end
     rows[#rows + 1] = { { ("last %d samples · full height is 100%% of one core"):format(#entry.history), "muted" } }
-    sections[#sections + 1] = { title = heading("", "CPU history"), paragraphs = rows }
+    sections[#sections + 1] = { title = heading(G.cpu, "CPU history"), paragraphs = rows }
   end
   return ui.detail_document{ columns = opts.columns, sections = sections }
 end
@@ -1088,7 +1090,7 @@ local function process_details()
       if entry.pid and w >= 36 then
         header.right = unavailable and { { "Last sample", "warning" } } or state(entry.state, 17)
         if w >= 62 then
-          header.right[#header.right + 1] = { "   " .. glyph("") .. entry.sampled, "muted" }
+          header.right[#header.right + 1] = { "   " .. glyph(G.refresh) .. entry.sampled, "muted" }
         end
       end
       rule.hidden = h < 7
@@ -1187,9 +1189,9 @@ function app:on_layout(w, h)
   end
   if not timing.hidden then
     -- Whole segments by priority (Elapsed, Started, Sampled); never cut a value.
-    local started = { { glyph(""), "accent" }, { w >= 32 and "Started " or "", "muted" }, { start_time(entry.started), "text" } }
+    local started = { { glyph(G.calendar), "accent" }, { w >= 32 and "Started " or "", "muted" }, { start_time(entry.started), "text" } }
     local elapsed = { { "Elapsed ", "muted" }, { entry.age, "text" } }
-    local sampled = { { glyph(""), "accent" }, { "Sampled ", "muted" }, { (entry.sampled or snapshot.sampled) .. " ", "text" } }
+    local sampled = { { glyph(G.refresh), "accent" }, { "Sampled ", "muted" }, { (entry.sampled or snapshot.sampled) .. " ", "text" } }
     local room = w - 2
     local use_elapsed = ui.measure(elapsed) <= room
     if use_elapsed then room = room - ui.measure(elapsed) - 3 end

@@ -1,4 +1,5 @@
 local ui = ui or dofile(rex.args.ui_path or os.getenv("HOME") .. "/.config/rex/lib/ui.lua")
+local G = ui.glyphs -- every symbol comes from the toolkit's table, never as a character in a string
 local viewer_panes = ui:viewer_panes(rex)
 local function process_name(name) return ui.process_name(name, rex.args.icons) end
 local function open_process_pane(pid, options, name)
@@ -884,7 +885,7 @@ local header = ui.status{
     if sampler.paused then return { { "paused", "warning" } } end
     if sampler.problem then return { { rates and "not updating" or "no readings", "warning" } } end
     if not rates or rates.interval == 0 then return { { "measuring", "muted" } } end
-    return { { "● ", "success" }, { "live", "muted" } }
+    return { { G.running:pad(), "success" }, { "live", "muted" } }
   end,
 }
 
@@ -980,7 +981,7 @@ end, nil, ui.column{
 
 local function throughput()
   if not rates then return {} end
-  return { { "↓ " .. size_text(rates.rx) .. "/s", "accent" }, { "   ↑ " .. size_text(rates.tx) .. "/s", "danger" } }
+  return { { G.arrow_down + size_text(rates.rx) .. "/s", "accent" }, { "   " .. (G.arrow_up + size_text(rates.tx)) .. "/s", "danger" } }
 end
 
 local net_card = card("Network", nil, ui.column{
@@ -991,7 +992,7 @@ local net_card = card("Network", nil, ui.column{
     if rates and not rates.nettop and not rates.linux then return { faint("Waiting for nettop") } end
     local top = rates and rates.interfaces[1]
     if not top then return { faint("No interface traffic") } end
-    return { faint(top.name .. "  ↓ " .. size_text(top["in"]) .. "/s  ↑ " .. size_text(top.out) .. "/s") }
+    return { faint(top.name .. "  " .. (G.arrow_down + size_text(top["in"])) .. "/s  " .. (G.arrow_up + size_text(top.out)) .. "/s") }
   end, { height = 1 }),
 }, "network")
 
@@ -1093,7 +1094,7 @@ local procs = ui.table{
     { title = "Net/s", key = "net", width = 19, align = "right", sort_key = "net", min_columns = 76,
       format = function(_, p, _, selected)
         if not p.has_net or p.net <= 0 then return none(selected) end
-        return { { "↓ " .. size_text(p.net_in) .. "  ↑ " .. size_text(p.net_out), "accent" } }
+        return { { (G.arrow_down + size_text(p.net_in)) .. "  " .. (G.arrow_up + size_text(p.net_out)), "accent" } }
       end },
     { title = "User", key = "user", fit = 12, sort_key = "user", min_columns = 120,
       format = function(v, _, _, selected) if not v then return none(selected) end return v end },
@@ -1130,7 +1131,7 @@ local conns = ui.list{
   format = function(c)
     -- Another user's socket has no visible owner without root: a muted dash.
     return { label = c.process or "—", style = not c.process and "muted" or nil,
-      detail = c["local"] .. "  →  " .. c.remote .. "   " .. c.protocol, icon = ui.program_kind(c.process) and ui.identity_glyph(c.process, rex.args.icons) or "●",
+      detail = c["local"] .. "  →  " .. c.remote .. "   " .. c.protocol, icon = ui.program_kind(c.process) and ui.identity_glyph(c.process, rex.args.icons) or tostring(G.running),
       icon_style = c.process and "success" or "muted" }
   end,
   id_of = function(c) return c.pid .. " " .. c["local"] .. " " .. c.remote end,
@@ -1237,7 +1238,7 @@ local net_page = ui.column{
   ui.stats_card("Interfaces", function()
     local lines = {}
     for _, i in ipairs(rates and rates.interfaces or {}) do
-      lines[#lines + 1] = { { i.name, "bright" }, { "  ↓ " .. size_text(i["in"]) .. "/s  ↑ " .. size_text(i.out) .. "/s", "muted" } }
+      lines[#lines + 1] = { { i.name, "bright" }, { "  " .. (G.arrow_down + size_text(i["in"])) .. "/s  " .. (G.arrow_up + size_text(i.out)) .. "/s", "muted" } }
     end
     if #lines == 0 then lines[1] = faint(rates and "No active interface traffic" or unread()) end
     return lines
@@ -1271,7 +1272,7 @@ local event_list = ui.list{
   items = {}, center_empty = true, empty = { text = "Waiting for the first sample", short = "Measuring" },
   format = function(e)
     local ago = rates and math.max(0, rates.at - e.at) or 0
-    return { label = e.label or e.description, detail = ("%.0fs ago  ·  %s"):format(ago, e.clock), icon = "◆",
+    return { label = e.label or e.description, detail = ("%.0fs ago  ·  %s"):format(ago, e.clock), icon = tostring(G.lane_open),
       icon_style = e.pid > 0 and "danger" or "warning" }
   end,
   id_of = function(e) return e.at .. e.description end,
@@ -1315,8 +1316,8 @@ local function wall_labels()
   end
   for _, text in ipairs({
     percent_text(rates.cpu), "usr " .. percent_text(rates.user), "sys " .. percent_text(rates.sys),
-    "↓" .. size_text(rates.rx), "↑" .. size_text(rates.tx), count_text(rates.cycles) .. " cyc", ("IPC %.2f"):format(rates.ipc),
-    "↓", "↑", "→", "•", "∞", "±", "≥", "×", "÷", "%",
+    G.arrow_down .. size_text(rates.rx), G.arrow_up .. size_text(rates.tx), count_text(rates.cycles) .. " cyc", ("IPC %.2f"):format(rates.ipc),
+    tostring(G.arrow_down), tostring(G.arrow_up), "→", "•", "∞", "±", "≥", "×", "÷", "%",
   }) do out[#out + 1] = text end
   return out
 end
@@ -1361,8 +1362,8 @@ wall_legend.hidden = function() return not wall_state.legend end
 local wall_summary = ui.status{
   left = function()
     if not rates then return {} end
-    return faint(("CPU %s   ↓ %s/s  ↑ %s/s   %s cycles/s   IPC %.2f"):format(
-      percent_text(rates.cpu), size_text(rates.rx), size_text(rates.tx), count_text(rates.cycles), rates.ipc))
+    return faint(("CPU %s   %s/s  %s/s   %s cycles/s   IPC %.2f"):format(
+      percent_text(rates.cpu), G.arrow_down + size_text(rates.rx), G.arrow_up + size_text(rates.tx), count_text(rates.cycles), rates.ipc))
   end,
   right = function() return sampler.paused and { { "paused", "warning" } } or {} end,
 }
@@ -1577,7 +1578,7 @@ help = {
   { "Tab Shift+Tab", "Switch tabs" },
   { "Click", "Open a card or tab, or select a row", short = "Open or select" },
   { section = "Processes" },
-  { "↑ ↓", "Select a process. The list follows the busiest process until you move", short = "Select process" },
+  { G.arrow_up .. " " .. G.arrow_down, "Select a process. The list follows the busiest process until you move", short = "Select process" },
   { "Home", "Follow the busiest process again", short = "Follow busiest" },
   { "Enter", "Open live process details in a pane below", short = "Open details", alias = "Double-click" },
   { "Type", "Filter processes by name or PID", short = "Filter processes" },

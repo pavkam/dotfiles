@@ -113,7 +113,8 @@ end
 local kinds = { file = "File", directory = "Directory", link = "Symbolic link", other = "Special file" }
 
 local function properties(ui, loc, address, entry, icons, worktree_fields, files, files_style)
-  local function icon(nerd, fallback) return icons == false and fallback or nerd end
+  local G = ui.glyphs
+  local function icon(glyph, fallback) return icons == false and (fallback or glyph):text("unicode") or tostring(glyph) end
   local function identity(glyph, label, name, kind, id)
     local number = kind .. " " .. id
     return { icon = glyph, label = label, value = name or number, suffix = name and "(" .. number .. ")" }
@@ -129,33 +130,33 @@ local function properties(ui, loc, address, entry, icons, worktree_fields, files
     summary[#summary + 1] = { size < 1024 and exact or ui.file_size(size), "text" }
     if size >= 1024 then summary[#summary + 1] = { " (" .. exact .. ")", "muted" } end
   end
-  local location = { { icon = icon("", "⌂"), label = "Path", value = address } }
+  local location = { { icon = icon(G.folder_open, G.home), label = "Path", value = address } }
   if entry.target then
-    location[#location + 1] = { icon = icon("", "↗"), label = "Target", value = entry.target, style = "accent" }
+    location[#location + 1] = { icon = icon(G.link), label = "Target", value = entry.target, style = "accent" }
   end
   if files then
-    location[#location + 1] = { icon = icon("", "▤"), label = "Files", value = files, style = files_style }
+    location[#location + 1] = { icon = icon(G.files), label = "Files", value = files, style = files_style }
   end
   for _, field in ipairs(worktree_fields or {}) do location[#location + 1] = field end
   local dates = {}
   local function date(glyph, label, time)
     if time then
-      dates[#dates + 1] = { icon = icon(glyph, "◷"), label = label, value = ui.local_time(time) }
+      dates[#dates + 1] = { icon = icon(glyph, G.clock), label = label, value = ui.local_time(time) }
     end
   end
-  date("", "Modified", entry.mtime)
-  date("", "Created", entry.birthtime)
-  date("", "Accessed", entry.atime)
-  date("", "Changed", entry.ctime)
+  date(G.pencil, "Modified", entry.mtime)
+  date(G.plus_circle, "Created", entry.birthtime)
+  date(G.visible, "Accessed", entry.atime)
+  date(G.history, "Changed", entry.ctime)
   return ui.detail_document{
     title = name, byline = summary, fields = location,
     sections = {
       { title = "Timestamps", fields = dates },
       { title = "Permissions", fields = {
-        { icon = icon("", "◇"), label = "Mode", value = entry.mode, style = "accent",
+        { icon = icon(G.mode), label = "Mode", value = entry.mode, style = "accent",
           suffix = entry.octal and "(" .. entry.octal .. ")", suffix_style = "text" },
-        identity(icon("", "♙"), "Owner", entry.owner, "UID", entry.uid),
-        identity(icon("", "≡"), "Group", entry.group, "GID", entry.gid),
+        identity(icon(G.author), "Owner", entry.owner, "UID", entry.uid),
+        identity(icon(G.group), "Group", entry.group, "GID", entry.gid),
       } },
     },
   }

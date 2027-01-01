@@ -1,4 +1,5 @@
 local ui = ui or dofile(rex.args.ui_path)
+local G = ui.glyphs -- every symbol comes from the toolkit's table, never as a character in a string
 local viewer_panes = ui:viewer_panes(rex)
 local note_id = ui.reload_state and ui.reload_state.note_id or rex.args.note_id
 local is_editor = note_id ~= nil or rex.args.new_note == true
@@ -29,21 +30,21 @@ local hints = {
   { "Ctrl+E", "Rename note", short = "Rename", action = "rename", section = "Note" },
 }
 local edit_hints = {
-  { "↓", "Body", "accent" },
+  { tostring(G.arrow_down), "Body", "accent" },
   { "F2", "Save", "success", action = "save" },
   { "Esc", "Save & close", "accent" },
 }
 local shortcuts = is_editor and {
   title = "Note editor",
   { section = "Editing" },
-  { "↓", "Move from the title to the body, even when empty", short = "Go to body" },
-  { "↑", "Return to the title from the first body row", short = "Go to title" },
+  { tostring(G.arrow_down), "Move from the title to the body, even when empty", short = "Go to body" },
+  { tostring(G.arrow_up), "Return to the title from the first body row", short = "Go to title" },
   { "Click", "Place the cursor in the title or body", short = "Place cursor" },
   { "Enter", "Move to the body or insert a line break", short = "New line" },
   { "F2", "Save and keep editing", short = "Save", alias = "Ctrl+S" },
   { "Esc", "Save and close the editor pane", short = "Save and close" },
   { "Ctrl+X twice", "Discard edits when nothing is selected", short = "Discard edits", style = "danger" },
-  { "⌘V", "Insert clipboard text or replace the selection", short = "Paste" },
+  { G.key_command .. "V", "Insert clipboard text or replace the selection", short = "Paste" },
   { "Ctrl+R", "Refresh and keep unsaved edits", short = "Refresh note" },
 } or {
   title = "Notes",
@@ -57,7 +58,7 @@ local shortcuts = is_editor and {
   { "F8", "Confirm deletion of the selected note", short = "Delete note", alias = "Delete" },
   { "Ctrl+E", "Change the title and keep the body", short = "Rename note" },
   { section = "Navigation" },
-  { "↑ ↓", "Move between notes", short = "Move up / down" },
+  { G.arrow_up .. " " .. G.arrow_down, "Move between notes", short = "Move up / down" },
   { "PgUp PgDn", "Move one page" },
   { "Home End", "Go to the start or end of the list", short = "Start / end" },
   { "Wheel", "Move three rows" },
@@ -229,9 +230,10 @@ local function body_of(item)
   return body
 end
 local icons = rex.args.icons ~= false
-local note_icon = icons and "" or "◇"
-local calendar = icons and "" or "+"
-local pencil = icons and "" or "✎"
+local icon_set = icons and "nerd" or "unicode"
+local note_icon = G.note:text(icon_set)
+local calendar = G.calendar:text(icon_set)
+local pencil = G.note_pencil:text(icon_set)
 local function note_time(value)
   if type(value) == "number" and value >= 0 and value < 253402300800 then
     return value
@@ -361,7 +363,7 @@ local app = ui.app {
   body = draft and editing or is_editor and ui.label{ text = "", style = "muted" } or browser,
   focus = draft and editor or not is_editor and list or nil,
   keys = is_editor and edit_keys or keys,
-  footer_order = is_editor and ui.action_order{ open = false, "F2", "↓", "↑", "Enter" }
+  footer_order = is_editor and ui.action_order{ open = false, "F2", tostring(G.arrow_down), tostring(G.arrow_up), "Enter" }
     or ui.action_order{ refresh = false, "Ctrl+H", "Ctrl+R", "F8", "Ctrl+E" },
   option_strip = details and ui.option_strip{ details } or nil,
   selection_value = function()
@@ -374,7 +376,7 @@ local app = ui.app {
   counter = function(self)
     if not is_editor then return list:counter() end
     if not draft then return personal.error and "" or "Loading…" end
-    return (dirty() and "● " or "") .. editor:counter(self.width)
+    return (dirty() and G.dirty:pad() or "") .. editor:counter(self.width)
   end,
   hints = function()
     if not draft then
@@ -383,9 +385,9 @@ local app = ui.app {
       return hints
     end
     if editor.active == editor.title then
-      edit_hints[1] = { "↓", "Body", "accent" }
+      edit_hints[1] = { tostring(G.arrow_down), "Body", "accent" }
     elseif editor.body:at_first_row() then
-      edit_hints[1] = { "↑", "Title", "accent" }
+      edit_hints[1] = { tostring(G.arrow_up), "Title", "accent" }
     else
       edit_hints[1] = { "↵", "New line", "accent" }
     end

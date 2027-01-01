@@ -4,6 +4,7 @@ local args = rex.args
 -- viewer runs; on another Rex host it arrives with the bundle (ui.command).
 local backend = require("dot.backend")
 local icons = args.icons ~= false
+local G = ui.glyphs -- every symbol comes from the toolkit's table, never as a character in a string
 local app
 local history_key = { "browser", "history" }
 
@@ -187,26 +188,26 @@ local list = ui.grouped_list{
   end,
   format = function(item)
     if item.fallback then
-      return { label = item.label, icon = icons and "↗" or nil, icon_style = "success", detail = "↵", detail_style = "key" }
+      return { label = item.label, icon = icons and tostring(G.jump) or nil, icon_style = "success", detail = "↵", detail_style = "key" }
     end
     if item.listening then
       -- Pad ports to five digits so process names line up; a dash marks an owner we may not see.
       -- After a failed refresh the rows stay selectable but dim, without the live dot.
       return { label = ("%-5d"):format(item.port) .. "  " .. (item.name ~= "" and item.name or "—"),
-        icon = icons and (listen_error and "○" or "●") or nil, icon_style = listen_error and "faint" or "success",
+        icon = icons and tostring(listen_error and G.idle or G.running) or nil, icon_style = listen_error and "faint" or "success",
         style = (listen_error or item.name == "") and "faint" or nil,
         -- The port already names the address; compact panes give its room to the process.
         detail = not (app and app.size and ui.compact(app.size.width)) and item.url or nil, detail_style = "muted" }
     end
     return {
-      label = item.url, icon = icons and (item.pinned and "★" or "↗") or nil,
+      label = item.url, icon = icons and tostring(item.pinned and G.pinned or G.jump) or nil,
       icon_style = item.pinned and "warning" or "accent",
     }
   end,
 }
 
 local field = ui.search_field(list, {
-  prefix = "  › ", placeholder = "URL, port or filter…", select_first = true,
+  prefix = "  " .. G.prompt:pad(), placeholder = "URL, port or filter…", select_first = true,
 })
 local filter_changed = field.on_change
 local start_address -- waits for the first known host
@@ -290,8 +291,8 @@ app = ui.app {
     { "Enter", "Open a URL, domain or port (3000 opens localhost)", short = "Open address", alias = "F5" },
     { "SSH", "From a pane running ssh, localhost addresses open on that machine through an SSH forward", short = "Forward localhost" },
     { "Listening", "Servers listening on the work pane's machine, refreshed while the picker is open", short = "Live listeners" },
-    { "↓ / Tab", "Choose a filtered address, then Enter to open", short = "Select address" },
-    { "↑ ↓", "Move through history, or click an address to open", short = "Browse history" },
+    { G.arrow_down .. " / Tab", "Choose a filtered address, then Enter to open", short = "Select address" },
+    { G.arrow_up .. " " .. G.arrow_down, "Move through history, or click an address to open", short = "Browse history" },
     { "Ctrl+U", "Clear the address field", short = "Clear address" },
     { section = "History" },
     { "F2", "Pin or unpin the highlighted address", short = "Pin / unpin" },
@@ -623,7 +624,7 @@ local function listening_heading()
     if group.id == "listening" then
       local hidden = false
       for _, item in ipairs(listening_items) do hidden = hidden or item.name == "" end
-      group.title = listen_error and ("Listening  ⚠ " .. listen_error .. " · ⌃R Retry")
+      group.title = listen_error and ("Listening  " .. G.alert .. " " .. listen_error .. " · ⌃R Retry")
         or ("Listening" .. (hidden and "  · — another user's process" or ""))
       group.optional = not listen_error
       group.empty = listen_error and { title = "No listeners read yet" } or nil

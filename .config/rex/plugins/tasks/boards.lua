@@ -5,6 +5,8 @@
 --   root and computer, choose(root, computer), folder() to pick another folder, title.
 return function(ui, owner, opts)
   local dialog
+  -- Tasks draws its own geometric vocabulary, so it always takes the unicode icon set.
+  local function glyph(kind) return ui.glyphs[kind]:text("unicode") end
   -- The same repository can have a board on several computers.
   local function key(board) return (board.board or "") .. ":" .. board.repository end
   local function open(board)
@@ -26,7 +28,7 @@ return function(ui, owner, opts)
     columns = {
       { title = "Board", value = function(board) return board.name end, min = 10, weight = 2,
         format = function(name, board)
-          return { { open(board) and "● " or "  ", "success" }, { name, board.active and "text" or "muted" } }
+          return { { open(board) and glyph("running") .. " " or "  ", "success" }, { name, board.active and "text" or "muted" } }
         end },
       { title = "Projects", value = count, min = 9, fit = 12,
         style = function(board) return board.active and "accent" or "faint" end },

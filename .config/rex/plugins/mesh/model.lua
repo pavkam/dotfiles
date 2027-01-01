@@ -8,17 +8,6 @@ local uuid = "%-" .. hex .. hex .. "%-" .. hex .. "%-" .. hex .. "%-" .. hex .. 
 M.outdated = "Mesh still runs older code"
 M.stopped = "Mesh is not running"
 
-ui.register_icon("role_lead", 0xF005, "★", "*")
-ui.register_icon("role_review", 0xF002, "⌕", "?")
-ui.register_icon("role_test", 0xF0C3, "✓", "+")
-ui.register_icon("role_design", 0xF1FC, "✎", "~")
-ui.register_icon("role_build", 0xF0AD, "⚒", "T")
-ui.register_icon("capacity", 0xF0E4, "▤", "=")
-ui.register_icon("os_linux", 0xF17C, "L", "L")
-ui.register_icon("os_apple", 0xF179, "M", "M")
-ui.register_icon("os_windows", 0xF17A, "W", "W")
-ui.register_icon("os_phone", 0xF10B, "P", "P")
-
 -- From this width on an agent and its purpose share a row. Below it the purpose gets a row of its own.
 M.wide = 100
 

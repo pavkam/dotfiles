@@ -6,9 +6,6 @@ local styles = {
   running = "accent", ["in progress"] = "accent", pending = "warning", queued = "warning", manual = "warning",
 }
 local function style(state) return styles[state] or "muted" end
-local status_names = { success = "✓ Passed", passed = "✓ Passed", failed = "× Failed", failure = "× Failed", opened = "Open",
-  merged = "Merged", running = "▶ Running", ["in progress"] = "▶ Running", draft = "◇ Draft" }
-local function state_name(state) return status_names[state] or state:gsub("^%l", string.upper) end
 
 -- Only the explicit reference to this workflow moves into the breadcrumb.
 -- Bare issue numbers, release versions and other workflows remain in the title.
@@ -33,7 +30,15 @@ function M.new(ui, rex, target, place, owner_of)
   local backend = require("dot.backend")
   local host = { paged = 0 }
   local branch_glyph = ui.glyph("branch", "unicode")
-  status_names.merged = branch_glyph .. " Merged" -- registry glyph; ⑂ lacks font coverage
+  local G = ui.glyphs
+  local status_names = { opened = "Open", merged = branch_glyph .. " Merged" } -- registry glyph; ⑂ lacks font coverage
+  local status_marks = { success = { G.check, "Passed" }, passed = { G.check, "Passed" }, failed = { G.cross, "Failed" },
+    failure = { G.cross, "Failed" }, running = { G.play, "Running" }, ["in progress"] = { G.play, "Running" },
+    draft = { G.diamond, "Draft" } }
+  local function state_name(state)
+    local mark = status_marks[state]
+    return mark and mark[1] + mark[2] or status_names[state] or state:gsub("^%l", string.upper)
+  end
 
   -- A provider request as a function(exec), so the SSH check and an upload before
   -- it never hold up a frame either.
@@ -338,7 +343,7 @@ function M.new(ui, rex, target, place, owner_of)
     return {
       title = host.project.provider .. " · " .. names[section],
       more_label = "More matches",
-      open_label = function(row) return row.kind == "run" and "Open run" or "Details ↓" end,
+      open_label = function(row) return row.kind == "run" and "Open run" or "Details " .. G.arrow_down end,
       placeholder = "Search",
       open = open, copy = function(row) return row.url end,
       scope = project_scope,
@@ -370,8 +375,8 @@ function M.new(ui, rex, target, place, owner_of)
     local gh = self.project.provider == "GitHub"
     local specs = {
       { "reviews", gh and "Pull requests" or "Merge requests", branch_glyph, "special", gh and "/pulls" or "/-/merge_requests" },
-      { "issues", "Open issues", "◉", "success", gh and "/issues" or "/-/issues" },
-      { "runs", gh and "Workflow runs" or "Pipelines", "▶", "accent", gh and "/actions" or "/-/pipelines" },
+      { "issues", "Open issues", tostring(G.bullseye), "success", gh and "/issues" or "/-/issues" },
+      { "runs", gh and "Workflow runs" or "Pipelines", tostring(G.play), "accent", gh and "/actions" or "/-/pipelines" },
     }
     local show = { merged = true, closed = true }
     local function visible_rows(rows)
@@ -623,7 +628,7 @@ function M.new(ui, rex, target, place, owner_of)
       local wrap = ui.width(brand .. workflow .. number) + 2 > w and h >= 5
       header.segments = { { text = brand }, { text = workflow }, not wrap and { text = number } or nil }
       continuation.hidden = not wrap
-      continuation.left = { { "› ", "muted" }, { number, "title" } }
+      continuation.left = { { G.prompt + "", "muted" }, { number, "title" } }
 
       local name = workflow_title(run.title, id)
       local detail = workflow_title(run.display_title or "", id)
@@ -685,7 +690,7 @@ function M.new(ui, rex, target, place, owner_of)
     local function run(row)
       local meta = activity_meta(row)
       table.insert(meta, 1, { row.title .. "  ", "title" })
-      return { id = row.id, label = host:tag(row), label_style = "accent", icon = "▶",
+      return { id = row.id, label = host:tag(row), label_style = "accent", icon = tostring(G.play),
         value = meta,
         action = "Open run", copy = row.url, on_open = function() open(row) end }
     end
@@ -694,7 +699,7 @@ function M.new(ui, rex, target, place, owner_of)
       section("merged_runs", "Merge commit runs", "No runs for the merge commit", run)
     end
     section("commits", "Commits", "No commits", function(row)
-      return { id = row.id, label = row.id:sub(1, 8), label_style = "warning", icon = "●",
+      return { id = row.id, label = row.id:sub(1, 8), label_style = "warning", icon = tostring(G.dot),
         value = { { row.subject, "title" }, { "  " .. row.author, "accent" }, { "  " .. ui.timestamp(row.date), "muted" } },
         action = "Open commit", copy = row.id, on_open = function() git.commit(row, owner) end }
     end)
@@ -744,7 +749,7 @@ function M.new(ui, rex, target, place, owner_of)
           value = { branch, { " → ", "muted" }, target } }
       end
       if item.stage and item.stage ~= "" then
-        fields[#fields + 1] = { icon = "▤", label = "Stage", value = item.stage }
+        fields[#fields + 1] = { icon = tostring(G.stack), label = "Stage", value = item.stage }
       end
       local dates = { Started = true, Finished = true, Created = true, Updated = true }
       for _, field in ipairs(data.fields or {}) do
@@ -754,7 +759,7 @@ function M.new(ui, rex, target, place, owner_of)
           value, due = ui.timestamp(value, { now = now })
           if due and (not next_date or due < next_date) then next_date = due end
         end
-        fields[#fields + 1] = { icon = dates[name] and "◷" or name == "Reason" and "!" or "●",
+        fields[#fields + 1] = { icon = dates[name] and tostring(G.clock) or name == "Reason" and "!" or tostring(G.dot),
           label = name, value = value }
       end
       local checks, steps, paragraphs = {}, {}, {}
@@ -840,7 +845,7 @@ function M.new(ui, rex, target, place, owner_of)
     if item.section == "related" then
       view.source_search = {
         title = "Related activity · " .. (item.branch or item.sha:sub(1, 8)), placeholder = "Search", open = open,
-        open_label = function(row) return row.kind == "run" and "Open run" or "Details ↓" end, copy = function(row) return row.url end,
+        open_label = function(row) return row.kind == "run" and "Open run" or "Details " .. G.arrow_down end, copy = function(row) return row.url end,
         scope = project_scope,
         fetch = function(exec, query)
           local project = assert(rex.json.encode(host.project))
@@ -886,7 +891,7 @@ function M.new(ui, rex, target, place, owner_of)
     end
     local shortcuts = { title = label, { "Ctrl+R", "Refresh details" } }
     if self.project.provider == "GitHub" and (item.kind == "review" or item.kind == "revision") then
-      shortcuts[#shortcuts + 1] = { "↑ ↓", "Select an item" }
+      shortcuts[#shortcuts + 1] = { G.arrow_up .. " " .. G.arrow_down, "Select an item" }
       shortcuts[#shortcuts + 1] = { "Double-click / Enter", "Open the selected item", short = "Open" }
     end
     if list then shortcuts[#shortcuts + 1] = { "Esc", "Close this pane" } else ui.reader_shortcuts(shortcuts) end
@@ -901,7 +906,7 @@ function M.new(ui, rex, target, place, owner_of)
       actions = function()
         local row = current()
         if not row or not row.url or row.url == "" then return {} end
-        return { { label = "Web ↗ · " .. self:tag(row), key = "Ctrl+O", action = "web", section = "Link" },
+        return { { label = "Web " .. G.arrow_ne .. " · " .. self:tag(row), key = "Ctrl+O", action = "web", section = "Link" },
           { label = "Copy URL", section = "Link", run = function(owner)
             owner:copy_value(row.url, { label = "URL" })
           end } }
@@ -914,11 +919,11 @@ function M.new(ui, rex, target, place, owner_of)
         if entry then hints[#hints + 1] = { "↵", entry.action, "success", action = "open" } end
         if list and view:current() then
           local node = view:current()
-          local action = node.kind == "run" and "Open run" or "Details ↓"
+          local action = node.kind == "run" and "Open run" or "Details " .. G.arrow_down
           if is_run then action = node.children and (view:is_expanded(node) and "Collapse" or "Expand") or "Log" end
           hints[#hints + 1] = { "↵", action, "success", action = "open" }
         end
-        if row and row.url and row.url ~= "" then hints[#hints + 1] = { "⌃O", "Web ↗", "accent", action = "web" } end
+        if row and row.url and row.url ~= "" then hints[#hints + 1] = { "⌃O", "Web " .. G.arrow_ne, "accent", action = "web" } end
         return hints
       end,
       message = function() return message end,

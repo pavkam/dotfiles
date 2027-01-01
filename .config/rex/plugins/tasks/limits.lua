@@ -1,6 +1,8 @@
 -- How long a task may stay in progress, in review or blocked by an agent. The
 -- viewer shares the wording, and one card edits a project's or a lane's limits.
 return function(ui)
+  -- Tasks draws its own geometric vocabulary, so it always takes the unicode icon set.
+  local function glyph(kind) return ui.glyphs[kind]:text("unicode") end
   local limits = { default = 60, maximum = 525600, fields = {
     { key = "progress_minutes", label = "In progress" },
     { key = "review_minutes", label = "In review" },
@@ -227,7 +229,7 @@ return function(ui)
       local failed = page:observed("limits").error
       local problem = failed and failed .. " · ⌃R Retry" or invalid or refused
       for i, line in ipairs(problem and ui.wrap_words(ui.text(problem), math.max(1, width - 2)) or {}) do
-        feedback_lines[i] = { { (i == 1 and "⚠ " or "  ") .. line, "warning" } }
+        feedback_lines[i] = { { (i == 1 and glyph("alert") .. " " or "  ") .. line, "warning" } }
       end
       local room, fixed = h - (border and 2 or 0), #feedback_lines + (border and 1 or 2)
       local rows = 2 * #forms + fixed
