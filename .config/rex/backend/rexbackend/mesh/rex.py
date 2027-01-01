@@ -177,12 +177,12 @@ class Rex(Backend):
         for record in report.get("records") or []:
             app = record.get("effective_app") or record.get("app")
             pid = (record.get("owner") or {}).get("pid")
-            if app in ("codex", "claude-code") and pid:
+            if app in ("codex", "claude-code", "opencode") and pid:
                 if pid == foreground.get("pid") and foreground.get("name") == record["owner"].get("name"):
                     return f"{app}/{pid}", any(r.get("state") == "blocked" for r in report["records"])
                 if any(p.get("pid") == pid for p in process.get("ancestors") or []):
                     raise MeshError("The agent is running another program in this pane. Try again when it returns.")
-        raise Gone("No active Codex or Claude agent in this pane.")
+        raise Gone("No active coding agent in this pane.")
 
     @staticmethod
     def thread(caller):
@@ -191,7 +191,7 @@ class Rex(Backend):
         return matching(UUID, caller.claims.get("CODEX_THREAD_ID")) if caller.program == "codex" else ""
 
     def proves(self, owner, caller):
-        if owner.startswith("openclaw/"):
+        if owner.startswith(("openclaw/", "cockpit/")):
             return False
         pid, thread = re.fullmatch(r"[\w-]+/(\d+):?(.*)", owner).groups()
         return self.thread(caller) == thread if thread else int(pid) == caller.pid

@@ -7,8 +7,8 @@ import re
 import secrets
 import time
 
-from . import GENERAL, MAX_CHANNELS, UNKNOWN, MeshError, Refused, Unreachable, encode, message_text, name, new_id, text, token
-from . import fleet
+from . import GENERAL, MAX_CHANNELS, MAX_FRAME, UNKNOWN, MeshError, Refused, Unreachable, encode, message_text, name, new_id, text, token
+from . import fleet, content
 from .backend import Gone
 from .boards import PATIENCE, Boards
 from .dispatch import Dispatch
@@ -70,6 +70,7 @@ def entry(row):
     """One message as an agent reads it."""
     sent = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(row["created"]))
     return {"id": row["id"], "kind": row["kind"], "from": row["sender"], "channel": row["channel"], "sent": sent,
+            **({"content": json.loads(row["content"])} if row["content"] else {}),
             "message": row["message"], **({"acknowledged": bool(row["ack"])} if row["kind"] == "message" else {})}
 
 
@@ -114,6 +115,8 @@ class Directory:
         self.stopping = asyncio.Event()
         self.openclaw = openclaw or OpenClaw()
         self.openclaw.register(self)
+        self.subscribers = set()
+        self.cockpit = None
         self.network = Network(host, self)
         self.machines = Machines(self)
         self.dispatch = Dispatch(self)
@@ -121,7 +124,7 @@ class Directory:
     def local(self):
         # A machine's short hostname can change between daemon starts.
         return [self.validate(m, self.host) for m in self.store.roster()
-                if not standing(m) or m["id"] in self.openclaw.ids]
+                if not standing(m) or m["id"] in self.openclaw.ids or m["id"] in self.subscribers]
 
     @staticmethod
     def validate(row, host):
@@ -423,11 +426,13 @@ class Directory:
             return self.traffic.answer(doc["node"], doc["after"])
         if op == "text":
             return {"message": self.store.body(token(doc["id"]))}
+        if op == "board-answer":
+            return await self.boards.reply(origin, doc)
         if op == "board":
             return await self.boards.answer(origin, doc)
         if op == "notice":
             return self.boards.notice(origin, doc)
-        if op not in ("message", "ack", "delivery"):
+        if op not in ("message", "mail", "ack", "delivery"):
             raise MeshError(UNKNOWN)
         target = self.registered(doc["target"])
         if not target or target["host"] != self.host:
@@ -455,7 +460,15 @@ class Directory:
             raise MeshError("This sender takes no mail.")
         if channel is not None and name(channel, "channel") not in target["channels"]:
             raise MeshError(f"The recipient left {channel}.")
-        self.put(target, source, message_text(doc["message"]), ident, channel)
+        payload = content.validate(doc["content"]) if op == "mail" else {}
+        if payload.get("reply_channel") and payload["reply_channel"] not in source["channels"]:
+            raise MeshError("The sender is not in the reply channel.")
+        if doc.get("reply_to"):
+            payload = {**payload, "reply_to": token(doc["reply_to"])}
+        message = message_text(doc["message"])
+        if self.cockpit and target["id"] == self.cockpit.ident:
+            self.cockpit.check(message, payload)
+        self.put(target, source, message, ident, channel, payload)
         if channel not in (None, GENERAL):
             self.store.used(channel)
         return {"status": "received"}
@@ -495,9 +508,9 @@ class Directory:
                 "delivered": counts.get("received", 0) + counts.get("acknowledged", 0),
                 "pending": counts.get("pending", 0), "failed": counts.get("failed", 0)}
 
-    def put(self, target, source, message, ident, channel=None):
+    def put(self, target, source, message, ident, channel=None, payload=None):
         """Into the mailbox, and out to whoever watches it. Returns whether it is new."""
-        new = self.store.accept(target, source, message, ident=ident, channel=channel)
+        new = self.store.accept(target, source, message, ident=ident, channel=channel, content=payload)
         writers = self.watchers.get(target["id"])
         if new and writers:
             self.print([self.store.incoming(target["id"], ident)], writers)
@@ -533,8 +546,20 @@ class Directory:
             self.flushing[target] = asyncio.create_task(self.flush(target))
         return self.flushing[target]
 
+    def envelope(self, sender, target, message, payload=None, reply_to=None, **extra):
+        if payload or reply_to:
+            extra["content"] = content.validate(payload or {})
+            channel = extra["content"].get("reply_channel")
+            if channel and channel not in sender["channels"]:
+                raise MeshError("Join the reply channel first.")
+            if reply_to:
+                extra["reply_to"] = token(reply_to)
+        # A distinct protocol version prevents old peers silently dropping options or files.
+        op = "mail" if "content" in extra else "message"
+        return self.pair(sender, target, op, id=new_id(), message=message_text(message), **extra)
+
     async def send(self, sender, target, message, **extra):
-        doc = self.pair(sender, target, "message", id=new_id(), message=message_text(message), **extra)
+        doc = self.envelope(sender, target, message, **extra)
         wait = self.store.pace(sender["id"], target["id"])
         if wait:
             raise Refused(f"Not sent to {target['address']}. You sent it {BURST} messages in a short time. "
@@ -544,7 +569,12 @@ class Directory:
             await asyncio.wait_for(asyncio.shield(self.flushed(target["id"])), SEND_WAIT)
         return self.store.receipt(sender["id"], doc["id"])
 
-    async def post(self, sender, args):
+    def check_invitation(self, ident, channel):
+        original = self.registered(ident)
+        if not original or channel not in original["channels"]:
+            raise MeshError("The sender is no longer in the reply channel.")
+
+    async def post(self, sender, args, *, invited=False):
         """One message to everyone in a channel. A recipient that got too many lately does not stop the others."""
         message_text(args["message"])
         channel = args.get("channel")
@@ -553,14 +583,15 @@ class Directory:
             raise MeshError(f"Choose --channel. Yours: {own}. Use mesh send for one agent. "
                             f"--channel {GENERAL} interrupts every agent on every computer.")
         targets = [m for m in self.listed(args, missed=True) if m["id"] != sender["id"]]
-        if channel not in sender["channels"]:
+        if channel not in sender["channels"] and not invited:
             raise MeshError(f"Join {channel} before you post there. Use mesh channel join {channel}.")
         if channel != GENERAL:
             self.store.used(channel)
 
         async def one(target):
             try:
-                return await self.send(sender, target, args["message"], channel=channel)
+                return await self.send(sender, target, args["message"], channel=channel,
+                                       payload=args.get("content"), reply_to=args.get("reply_to"))
             except MeshError as error:
                 return {"id": "", "to": target["address"], "status": "failed", "error": str(error)}
 
@@ -588,7 +619,7 @@ class Directory:
         doc = json.loads(self.store.sent(sender["id"], ident)["document"])
         if result["status"] in ("received", "pending"):
             # Ask only for metadata, never retransmit the body to check a receipt.
-            del doc["message"]
+            doc = {key: doc[key] for key in ("id", "from", "source", "to", "target")}
             doc["op"] = "delivery"
             try:
                 details = await self.network.call(doc["to"].split("@")[1], doc)
@@ -647,6 +678,7 @@ class Directory:
         if op == "status":
             return {**self.network.status(), "agents": len(self.members), "local": len(self.local()),
                     "pending": self.store.pending_count(), "notice_if": True,
+                    **({"cockpit": self.cockpit.health} if self.cockpit else {}),
                     **({"openclaw": self.openclaw.status()} if self.openclaw.ids or self.openclaw.error else {})}
         # The user looks at their own mesh here. Only agents need to prove who they are.
         if op == "overview":
@@ -658,6 +690,8 @@ class Directory:
             return await self.boards.ask(name(args["host"], "host"), args["request"],
                                          min(PATIENCE, float(args.get("patience", PATIENCE))))
         if op == "notice":
+            if "to" in args:
+                return await self.boards.assign(args)
             return await self.boards.tell(name(args["host"], "host"), args["block"], args["message"], args["id"])
         if op == "notice_if":
             return self.boards.notice_if(args)
@@ -690,13 +724,41 @@ class Directory:
                 raise Refused(str(error)) from None
             if fleet.is_system(target):
                 raise MeshError("This sender takes no mail.")
-            return await self.send(sender, target, args["message"])
+            return await self.send(sender, target, args["message"], payload=args.get("content"))
+        if op == "attachment":
+            return {"data": self.store.attachment(sender["id"], token(args["id"]), args["name"])}
+        if op == "reply":
+            row = self.store.incoming(sender["id"], token(args["id"]))
+            if row["kind"] != "message":
+                raise MeshError("Only messages can be answered.")
+            offered = json.loads(row["content"] or "{}").get("reply_channel")
+            channel = args.get("channel") or offered
+            if channel:
+                if channel == offered:
+                    self.check_invitation(row["source"], channel)
+                return await self.post(sender, {"message": args["message"], "channel": channel,
+                                                "reply_to": row["id"], "content": args.get("content")},
+                                       invited=channel == offered)
+            if row["sender"].startswith("project@"):
+                return await self.boards.respond(sender, row, message_text(args["message"]))
+            target = self.registered(row["source"])
+            if not target or fleet.is_system(target):
+                raise MeshError("The original sender is no longer available.")
+            return await self.send(sender, target, args["message"], reply_to=row["id"], payload=args.get("content"))
         if op == "broadcast":
-            return await self.post(sender, args)
+            return await self.post(sender, {**args, "reply_to": None})
         if op == "inbox":
             rows = (self.store.inbox if args.get("all") else self.store.unread)(sender["id"], BATCH)
-            self.store.read(rows)
-            return [entry(row) for row in rows]
+            # Leave room for the response envelope. Never mark omitted messages read.
+            page, size = [], 0
+            for row in rows:
+                item = entry(row)
+                size += len(encode(item))
+                if size > MAX_FRAME - 1024:
+                    break
+                page.append(item)
+            self.store.read(rows[:len(page)])
+            return page
         if op == "ack":
             # Without an ID only what mesh inbox returned. Nobody can tell whether the output of a watch was read.
             ids = args.get("ids") or [r["id"] for r in self.store.unread(sender["id"]) if r["delivery"] == "read"]

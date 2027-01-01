@@ -24,15 +24,49 @@ def stamp(value):
     return tint(value, "muted")
 
 
+def listed(value):
+    """The objects in a list from a peer, whatever else it holds."""
+    return [one for one in value if isinstance(one, dict)] if isinstance(value, list) else []
+
+
+def rich(content):
+    """What a message carries besides its text. It comes from a peer, so every part can be missing or odd."""
+    if not isinstance(content, dict):
+        return ""
+    head = [tint(content[key]) for key in ("emoji", "type") if content.get(key)]
+    if content.get("value") is not None:
+        head.append(tint(f"{content['value']}%"))
+    if content.get("project"):
+        head.append(tag("project", content["project"]))
+    parts = ["  ".join(head)] if head else []
+    choices = content.get("choices")
+    for number, choice in enumerate(choices if isinstance(choices, list) else (), 1):
+        parts.append(f"{output.paint(f'{number}.', 'label')} {tint(choice)}")
+    if content.get("details"):
+        parts += [output.clean(line) for line in str(content["details"]).splitlines()]
+    parts += [tag(f"{output.clean(one.get('label', ''))}:", one.get("value", "")) for one in listed(content.get("facts"))]
+    parts += [" ".join(filter(None, (tag("link", one.get("url", "")), stamp(one.get("title", "")))))
+              for one in listed(content.get("links"))]
+    for one in listed(content.get("attachments")):
+        shown = (one.get("filename", ""), one.get("caption", ""))
+        parts.append("  ".join(filter(None, (tag(one.get("kind", "file"), one.get("name", "")), *map(stamp, shown)))))
+    if content.get("reply_to"):
+        parts.append(tag("reply to", content["reply_to"]))
+    if content.get("reply_channel"):
+        parts.append(tag("answer in", f"#{output.clean(content['reply_channel'])}"))
+    return "".join(f"\n    {part}" for part in parts)
+
+
 def message(row):
-    """One message of mail or a watch: when, who, where, ID, then the text."""
+    """One message of mail or a watch: when, who, where, ID, then the text and what came with it."""
     where = f" in #{output.clean(row['channel'])}" if row.get("channel") else ""
     if row.get("kind") not in (None, "message"):
         return f"{stamp(row.get('sent', ''))} {output.paint(row.get('kind', ''), 'muted')} {tint(row.get('from', ''))}{where}"
     mark = "" if row.get("acknowledged") is None else " " + (
         output.paint("acknowledged", "ok") if row["acknowledged"] else output.paint("unread", "warn"))
     head = f"{stamp(row.get('sent', ''))} {output.paint('from', 'label')} {tint(row.get('from', ''))}{where}"
-    return f"{head}{mark}\n{indent(row.get('message', ''))}\n{output.paint('id', 'muted')} {tint(row.get('id', ''), 'muted')}"
+    return (f"{head}{mark}\n{indent(row.get('message', ''))}{rich(row.get('content'))}\n"
+            f"{output.paint('id', 'muted')} {tint(row.get('id', ''), 'muted')}")
 
 
 def receipt(row):
@@ -134,7 +168,9 @@ def view(op, data):
         return lines(data, message, "No unread messages.")
     if op == "watch" and isinstance(data, dict):
         return message(data)
-    if op in ("send", "broadcast", "receipt"):
+    if op == "save" and isinstance(data, dict) and "saved" in data:
+        return f"{output.paint('Saved', 'ok')} {tint(data['saved'])} {stamp(str(data.get('bytes', 0)) + ' bytes')}"
+    if op in ("send", "broadcast", "reply", "receipt"):
         rows = data if isinstance(data, list) else [data]
         if all(isinstance(r, dict) for r in rows):
             return lines(rows, receipt, "Nobody else is in that channel.")

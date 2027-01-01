@@ -17,11 +17,11 @@ BELL = ("Mesh has unread agent mail. Use the fleet skill to read and acknowledge
         "within your existing authority. Avoid acknowledgement loops and external delivery. "
         "Finish this turn with NO_REPLY.")
 READ = {"list", "machines", "channels", "routes"}
-MEMBER = {"whoami", "channel", "send", "broadcast", "inbox", "ack", "receipt", "inspect", "spawn"}
+MEMBER = {"whoami", "channel", "send", "reply", "broadcast", "inbox", "ack", "receipt", "inspect", "spawn"}
 
 
 def standing(member):
-    return member["from"].startswith("openclaw:")
+    return member["from"].startswith(("openclaw:", "cockpit:"))
 
 
 def live_turn(pid):

@@ -11,7 +11,7 @@ import socket
 import uuid
 from pathlib import Path
 
-MAX_FRAME = 1024 * 1024
+MAX_FRAME = 16 * 1024 * 1024
 MAX_TEXT = 4096
 MAX_HOPS = 16
 MAX_CHANNELS = 16
@@ -71,7 +71,7 @@ def text(value, label, limit, empty=False):
 
 def message_text(value):
     if (not isinstance(value, str) or not value.strip() or len(value) > MAX_TEXT
-            or any(not c.isprintable() and c not in "\n\t" for c in value)):
+            or any(not c.isprintable() and c not in "\n\t\u200d" for c in value)):
         raise MeshError(f"Use up to {MAX_TEXT} characters of plain text for the message.")
     return value
 

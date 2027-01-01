@@ -16,9 +16,10 @@ import sys
 import time
 from pathlib import Path
 
-from . import BUILD, COMMAND, MAX_FRAME, MeshError, Refused, encode, hostname, read_frame
+from . import BUILD, COMMAND, MAX_FRAME, MeshError, Refused, encode, hostname, read_frame, setting
 from .backend import load
 from .directory import Directory
+from .cockpit import Cockpit
 from .identity import identify, peer_pid
 from .network import Link
 from .openclaw import OpenClaw
@@ -156,6 +157,8 @@ def request(args, each=None):
     with client:
         if op == "wake":
             return {"running": True}
+        if args.get("content") and outdated(path):
+            raise MeshError("Message options need the current daemon. " + RESTART)
         # A daemon from before channels ignores --channel and would post to every agent.
         if (op in ("channel", "channels", "fleet") or args.get("channel") is not None) and outdated(path):
             raise MeshError("Channels need the current daemon. " + RESTART)
@@ -194,6 +197,9 @@ async def serve(home, path, backend):
         shutil.rmtree(home / "mail", ignore_errors=True)
         backend.folder = Path(path).parent
         directory = Directory(hostname(), home / "mail.sqlite3", backend, OpenClaw.load())
+        subscriber = setting("MESH_COCKPIT")
+        if subscriber:
+            directory.cockpit = Cockpit(directory, subscriber)
         stopped = asyncio.Event()
         loop = asyncio.get_running_loop()
         for sig in (signal.SIGTERM, signal.SIGINT):
@@ -250,6 +256,8 @@ async def serve(home, path, backend):
         server = await asyncio.start_unix_server(handle, path, limit=MAX_FRAME)
         (home / "stopped").unlink(missing_ok=True)
         workers = (directory.maintain, directory.check_panes, directory.retry, directory.deliver, stopped.wait)
+        if directory.cockpit:
+            workers += (directory.cockpit.run, lambda: directory.cockpit.run(answers=True))
         tasks = [asyncio.create_task(f()) for f in workers]
         try:
             finished, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)

@@ -6,11 +6,22 @@ import sys
 from pathlib import Path
 
 from .. import _output as output
-from . import BUILD, MAX_TEXT, MeshError, hook, human, text
+from . import BUILD, MAX_TEXT, MeshError, content, hook, human, text
 from .service import RESTART, request
 from .workers import HARNESSES, ROLES
 
 SKILL = Path(__file__).resolve().parents[5] / ".agents/skills/mesh/SKILL.md"
+
+
+# What send and broadcast turn into the content of a message.
+CONTENT = ("type", "choice", "details", "attach", "fact", "link", "project", "emoji", "value", "reply_channel")
+
+
+class Attach(argparse.Action):
+    """--file and --chart share one list, so what is given first comes first."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        namespace.attach = [*(namespace.attach or []), (self.const, *values)]
 
 
 class Parser(argparse.ArgumentParser):
@@ -26,6 +37,9 @@ def parse(argv):
   mesh list
   mesh machines --project release
   mesh send release-review "Please check the notes"
+  mesh send release-review "Publish now?" --choice Yes --choice No --file page.png "The page"
+  mesh reply MESSAGE-ID "Yes, go ahead"
+  mesh save MESSAGE-ID page page.png
   mesh channels
   mesh channel create release "Use this channel to plan the release"
   mesh broadcast --channel release "The build is frozen"
@@ -92,6 +106,32 @@ Mesh links the computers in rex hosts. MESH_HOSTS limits it to some of them.""")
     for command in (roster, broadcast):
         command.add_argument("--workspace", help="match this workspace")
         command.add_argument("--role", help="match this role")
+    for command in (send, broadcast):
+        rich = command.add_argument_group("more than text", "Give the message before these options, or with --message.")
+        rich.add_argument("--type", choices=content.TYPES, metavar="TYPE", help=", ".join(content.TYPES))
+        rich.add_argument("--choice", action="append", help="an answer to offer, 2 to 6 times. Makes it a question")
+        rich.add_argument("--details", metavar="PATH", help="a Markdown file with the rest, or - for standard input")
+        for option, what in (("file", f"a picture, PDF, log or other file, up to {content.FILES} times and "
+                                      f"{content.FILES_SIZE // 2**20} MiB together"),
+                             ("chart", 'a chart as JSON, {"type": "BarChart", "props": {...}}, '
+                                       f"up to {content.CHARTS} times")):
+            rich.add_argument(f"--{option}", action=Attach, const=option, dest="attach", nargs="+",
+                              metavar=("[NAME=]PATH", "CAPTION"), help=what)
+        rich.add_argument("--fact", action="append", metavar="LABEL=VALUE", help=f"a key fact, up to {content.FACTS} times")
+        rich.add_argument("--link", action="append", nargs="+", metavar=("URL", "TITLE"),
+                          help=f"a page it is about, up to {content.LINKS} times")
+        rich.add_argument("--project", help="the project it is about")
+        rich.add_argument("--emoji", help="one emoji that says what it is about")
+        rich.add_argument("--value", type=int, help="percent done, for the type progress")
+        rich.add_argument("--reply-channel", metavar="NAME", help="the channel that answers go to, instead of you")
+    reply = sub("reply", "Answer a message. Goes to its sender, or to the channel you name.", True)
+    reply.add_argument("id", help="the ID of the message you answer")
+    reply.add_argument("message", help="message text or - to read standard input")
+    reply.add_argument("--channel", metavar="NAME", help="answer in this channel instead")
+    save = sub("save", "Save a file that came with a message.", True)
+    save.add_argument("id", help="message ID")
+    save.add_argument("name", help="the name of the attachment")
+    save.add_argument("dest", help="the new file to write. An existing file is never replaced")
     system = sub("fleet", "Tell every agent that a machine is under pressure, unreachable or healthy again. For services, not agents.")
     system.add_argument("--host", required=True, help="the machine this is about")
     system.add_argument("--state", required=True, help="warning or recovered")
@@ -165,10 +205,18 @@ Mesh links the computers in rex hosts. MESH_HOSTS limits it to some of them.""")
         if args["body"] is not None and args["message"] is not None:
             raise MeshError("Specify the message once, positionally or with --message.")
         args["message"] = args.pop("body") or args["message"]
+        options = {key: args.pop(key) for key in CONTENT}
+        if args["message"] == options["details"] == "-":
+            raise MeshError("Only one of the message and --details can read standard input.")
+        if args["message"] and (rich := content.read(options)):
+            args["content"] = rich
+    if args["op"] in ("send", "broadcast", "reply"):
         if args["message"] == "-":
             args["message"] = sys.stdin.read(MAX_TEXT + 1)
         if not args["message"]:
-            raise MeshError("Include a message with --message TEXT.")
+            raise MeshError("Include a message with --message TEXT." if args["op"] != "reply" else "Include a message.")
+    if args["op"] == "save":
+        args["dest"] = content.destination(args["dest"])
     return args, wanted
 
 
@@ -187,6 +235,9 @@ def main(argv):
         if op == "watch":
             # One line for each message, as it comes.
             data = request(args, lambda row: human.show("watch", row, wanted))
+        elif op == "save":
+            path = args.pop("dest")
+            data = content.save(request({**args, "op": "attachment"}), path)
         else:
             data = request(args)
         if data is None:
@@ -196,7 +247,7 @@ def main(argv):
         human.show(op, data, wanted)
         if op == "spawn" and data.get("status") in ("exited", "uncertain"):
             return 3
-        if op in ("send", "broadcast"):
+        if op in ("send", "broadcast", "reply"):
             results = data if isinstance(data, list) else [data]
             if any(r["status"] in ("failed", "pending") for r in results):
                 return 3

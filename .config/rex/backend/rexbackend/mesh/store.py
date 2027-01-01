@@ -36,6 +36,9 @@ class Store:
                 agent TEXT REFERENCES agents(id) ON DELETE CASCADE,
                 id TEXT, kind TEXT, sender TEXT, source TEXT, message TEXT, created REAL,
                 delivery TEXT, ack INTEGER DEFAULT 0, channel TEXT, noticed REAL, PRIMARY KEY(agent,id));
+            CREATE TABLE IF NOT EXISTS attachments(
+                agent TEXT, id TEXT, name TEXT, data TEXT, PRIMARY KEY(agent,id,name),
+                FOREIGN KEY(agent,id) REFERENCES inbox(agent,id) ON DELETE CASCADE);
             CREATE TABLE IF NOT EXISTS outbox(
                 id TEXT PRIMARY KEY, agent TEXT REFERENCES agents(id) ON DELETE CASCADE,
                 document TEXT, created REAL, status TEXT, error TEXT DEFAULT '');
@@ -48,7 +51,7 @@ class Store:
             CREATE INDEX IF NOT EXISTS messages_changed ON messages(changed);
             DROP TABLE IF EXISTS traffic;
         """)
-        for table, column in (("inbox", "channel TEXT"), ("inbox", "noticed REAL"), ("messages", "acked REAL")):
+        for table, column in (("inbox", "content TEXT"), ("inbox", "channel TEXT"), ("inbox", "noticed REAL"), ("messages", "acked REAL")):
             if column.split()[0] not in [row["name"] for row in self.db.execute(f"PRAGMA table_info({table})")]:
                 self.db.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
         with self.db:
@@ -156,24 +159,42 @@ class Store:
         row = self.db.execute("SELECT message FROM messages WHERE id=?", (ident,)).fetchone()
         return row[0] if row else None
 
-    def accept(self, member, sender, message, kind="message", ident=None, channel=None):
+    def accept(self, member, sender, message, kind="message", ident=None, channel=None, content=None):
         """Commit before replying. Returns whether this is new, because a replay is not told twice."""
         aid, ident = member["id"], ident or new_id()
         # An earlier version, after a rollback, types a line for everything that is pending.
+        files = {}
+        if content and content.get("attachments"):
+            content = {**content, "attachments": [dict(item) for item in content["attachments"]]}
+            for item in content["attachments"]:
+                if item["kind"] == "file":
+                    files[item["name"]] = item.pop("data")
+        metadata = json.dumps(content, sort_keys=True) if content else None
         delivery = "pending" if kind == "message" else "inbox"
         with self.db:
             inserted = self.db.execute("""
-                INSERT OR IGNORE INTO inbox(agent,id,kind,sender,source,message,created,delivery,channel)
-                VALUES(?,?,?,?,?,?,?,?,?)""", (aid, ident, kind, sender["address"], sender["id"], message,
-                                               time.time(), delivery, channel)).rowcount
+                INSERT OR IGNORE INTO inbox(agent,id,kind,sender,source,message,created,delivery,channel,content)
+                VALUES(?,?,?,?,?,?,?,?,?,?)""", (aid, ident, kind, sender["address"], sender["id"], message,
+                                               time.time(), delivery, channel, metadata)).rowcount
             if not inserted:
                 old = self.incoming(aid, ident)
+                if old["content"] != metadata or old["channel"] != channel:
+                    raise MeshError("This message ID is already in use.")
                 if old["source"] != sender["id"] or old["message"] != message or old["kind"] != kind:
                     raise MeshError("This message ID is already in use.")
             elif kind == "message":
+                self.db.executemany("INSERT INTO attachments VALUES(?,?,?,?)",
+                                    ((aid, ident, name, data) for name, data in files.items()))
                 self.track(ident, sender["address"], member["address"], channel, message, "received")
                 self.tracked(ident, "received")
         return bool(inserted)
+
+    def attachment(self, aid, ident, name):
+        row = self.db.execute("SELECT data FROM attachments WHERE agent=? AND id=? AND name=?",
+                              (aid, ident, name)).fetchone()
+        if not row:
+            raise MeshError("No such attachment in this agent’s inbox.")
+        return row[0]
 
     def incoming(self, aid, ident):
         row = self.db.execute("SELECT * FROM inbox WHERE agent=? AND id=?", (aid, ident)).fetchone()
@@ -266,11 +287,15 @@ class Store:
         """Queue a message for a recipient, unless an event with this ID is queued for it already. Returns whether
         it queued."""
         with self.db:
-            inserted = self.db.execute("INSERT OR IGNORE INTO outbox(id,agent,document,created,status) VALUES(?,?,?,?,'pending')",
-                                       (document["id"], document["source"], json.dumps(document), time.time())).rowcount
-            if inserted:
-                self.track(document["id"], document["from"], document["to"], document.get("channel"),
-                           document["message"], "pending")
+            return self.enqueue(document)
+
+    def enqueue(self, document):
+        """Use inside a transaction, including one that records the entire fan-out of an answer."""
+        inserted = self.db.execute("INSERT OR IGNORE INTO outbox(id,agent,document,created,status) VALUES(?,?,?,?,'pending')",
+                                   (document["id"], document["source"], json.dumps(document), time.time())).rowcount
+        if inserted:
+            self.track(document["id"], document["from"], document["to"], document.get("channel"),
+                       document["message"], "pending")
         return bool(inserted)
 
     def fleet_known(self, event, digest):
