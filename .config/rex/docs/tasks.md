@@ -19,12 +19,13 @@ The store package, one module per concern:
 
 | Module | Role |
 |---|---|
-| `__init__` | Entry point: requests, `--resolve`, `--digest`, `--stdio`, `--peer`, `--mesh`, `--mark-master`, the reminder clock |
+| `__init__` | Handles requests, `--resolve`, `--digest`, `--stdio`, `--peer`, `--mesh`, `--mesh-answer`, `--mark-master` and the reminder clock |
 | `engine`, `scheduling`, `coordination`, `timeline`, `values` | Board logic, one locked snapshot per request |
 | `files`, `jsonx` | The board on disk: `.tasks/` JSON documents in the exact bytes the earlier Lua store wrote, a redo journal, symlink-safe paths |
 | `repository` | Which board a directory uses, and the repository identity cross-host boards share |
 | `boards` | Which board a pane opens, and the boards offered to choose from (`--boards`) |
 | `remote` | Boards on other computers over mesh |
+| `assignment`, `inquiries` | Mesh task assignments, queued decision questions and verified replies |
 | `transport`, `discovery`, `peer` | Boards over SSH, master discovery, Codex peers |
 | `reminders` | Deadline clock, one per board, under a `flock` on `.clock-2` |
 | `timeouts` | Time limits of blocked, in progress and in review tasks: settings, timers, warnings and the return to todo |
@@ -95,7 +96,13 @@ sequenceDiagram
 - A long poll becomes several of 6 seconds, because one reply over mesh has 12.
 - The daemon replies `away` when nothing was sent and `lost` when a change may have happened.
 - A reply has to fit one mesh frame of 1 MiB.
-- Notices go the other way: `remote.notify` hands them to the local daemon, which puts them into the agent's mailbox as `project@<hub>`, at most 10 in five minutes for one agent. Without mesh, an agent on the hub gets `rex do task_message`.
+- `remote.notify` hands notices to the local daemon, which puts them into the agent's Mesh mailbox as `project@<hub>`, at most 10 in five minutes for one agent.
+
+### Task assignments and decisions
+
+The board resolves a Mesh target before acquiring its write lock. It stores the assignment on the task and one outstanding request in `.board.json`. The clock looks up a default recipient of `me` for an unaddressed decision, saves that registration under the lock and sends outside the lock. A retry uses the same message ID, mailbox ID and host. No command waits for a decision.
+
+The CLI inbox and Cockpit's retained notice route both identify the original board and message. Mesh verifies the replying registration and forwards `board-answer` to that host. The board finds the message in its own records, checks the assignee and host, and applies the answer under its lock. A decision must also match both the task version and the coordinator event. The normal decision handoff writes the comment and updates the task together. An ordinary assignment reply only adds a comment. A bounded list of receipts points to comments so a repeated answer can return its original result.
 
 ## Requests over SSH
 
@@ -132,7 +139,7 @@ sequenceDiagram
 
 ## Reminder clock
 
-A request that changes reminders, and any wait or poll, makes sure the board's clock runs: a detached `tasks --supervise <board>` takes a non-blocking `flock` on `.tasks/.clock-2` and exits when another clock holds it. The clock sleeps until the next deadline or a change of `.clock`, takes the due steps of [time limits](#time-limits), publishes due reminders to the inbox, then delivers them over mesh, or into the pane of an agent without it, and exits when no reminder work remains. Delivery state is committed before contacting a pane, so a lost reply never types twice. Only a confirmed draft hold, an unreachable computer or a missing receipt puts a delivery back, due 30 seconds later, up to 20 times. A notice keeps its ID, so a mailbox takes it only once.
+A request that changes reminders, and any wait or poll, makes sure the board's clock runs. A detached `tasks --supervise <board>` takes a non-blocking `flock` on `.tasks/.clock-2` and exits when another clock holds it. The clock sleeps until the next deadline or a change of `.clock`, takes the due steps of [time limits](#time-limits), publishes due reminders to the inbox and delivers notices and requests over Mesh. It exits when no work remains. It commits delivery state before sending and retries an unreachable mailbox or a missing receipt every 30 seconds up to 20 times for reminders. Assignment and decision requests use increasing intervals for about a day. Mesh deduplicates retries by ID.
 
 - **Older clocks** hold `.clock` and know no time limits. One can run beside the new clock until it has no work left. Both mark a delivery under the board lock before they send it, so nothing goes out twice.
 - **Updates:** before each tick the clock compares its code on disk with what it runs. After a change it ends and starts the new code.
@@ -154,6 +161,7 @@ A request that changes reminders, and any wait or poll, makes sure the board's c
 - `backend/tests/test_tasks_boards.py`: which board a pane opens and the list of boards.
 - `backend/tests/test_tasks_cli.py`: the `project` command with the real store and a real mesh daemon, behind a fake `rex`.
 - `backend/tests/test_tasks_mesh.py`: one board for agents on two computers, with two real daemons and clones, and what another computer cannot do.
+- `backend/tests/test_tasks_assignments.py` covers reservations, decision versions, mailbox identity, retries and phone replies after inbox expiry.
 - `backend/tests/test_tasks_timeouts.py`: every step of a time limit at a controlled time, settings and permissions, delivery, and real clocks beside an older one and after an update.
 - `backend/tests/test_tasks_*.py`: files and JSON bytes, the engine on historical boards, coordination and reminders (including the detached clock), discovery, repository location and identity.
 - `tests/tasks.py`, `tests/task_*.py`: the CLI end to end, with faked `ssh` and `rex` for transport and masters.

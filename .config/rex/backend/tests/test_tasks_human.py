@@ -85,6 +85,11 @@ class Decisions(Views):
             text = self.shown(op, data)
             self.assertIn("Waiting for the user", text, op)
             self.assertIn("Drop the old index? I recommend yes.", text, op)
+        assigned = dict(task, assignee="dev-12345678-0000-0000-0000-000000000001@lab")
+        for op, data in (("show", {"item": assigned}), ("escalate", assigned)):
+            text = self.shown(op, data)
+            self.assertIn("Waiting for dev@lab", text)
+            self.assertNotIn("12345678", text)
         project = {"kind": "project", "id": 1, "title": "Search", "effective_status": "open"}
         for op, data in (("show", {"item": project, "team": self.TEAM}), ("team", {"team": self.TEAM}),
                          ("wait", {"count": 0, "items": [], "team": self.TEAM})):

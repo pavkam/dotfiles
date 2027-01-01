@@ -111,7 +111,10 @@ project scope. The count includes folded work and tasks waiting on prerequisites
 Use **Enter**, **Ctrl+D** or click **Decide** on a question. **Ctrl+D** also
 opens the decision editor for blocked tasks and requests in Progress and Details.
 
-The editor shows the task, project, lane and where your answer will go.
+The board also sends a Mesh question to the assignee, by default `me`.
+You can answer on the phone or in the decision editor. The first accepted
+answer closes the request. The editor shows the task, project, lane and
+where your answer will go.
 Use **Tab** and **Shift+Tab** or click a question to move between them.
 Check marks show which questions have answers. Type an option's number, click
 it or use **↑/↓** and **Space**. For options 10 and up, type the digits
@@ -308,6 +311,29 @@ After a rename, refresh the registration with the same operation. Check
 Use block IDs for decisions and routing. Labels and the caller's `agent`
 string grant no privileges.
 
+### Assign a task
+
+`project assign TASK TARGET` reserves a task for one agent from `mesh list`.
+Use an unambiguous name, an address or `me`. On a managed team, only the
+lead assigns tasks. A Rex assignee must be the lead or a builder for the lane.
+
+```sh
+project task LANE "Build index" --assign search-dev --ready
+project assign TASK me
+project assign TASK --anyone
+project claim PROJECT --task TASK
+```
+
+Assignments go to the recipient's Mesh inbox without waiting for a reply.
+An assigned Rex agent still claims the task before editing. The same
+prerequisites, file conflicts and work limits apply. Return an active claim
+to todo before reassigning it. Use `--anyone` to release a reservation.
+
+Reply on the phone or with `mesh reply MESSAGE_ID "…"`. One reply adds a
+comment and tells the lead or the person who assigned the task. The task
+stays open for the normal completion or review steps. To request a decision
+and hand work back automatically, use **Needs decision**.
+
 ### Work, ask and review
 
 ```sh
@@ -426,23 +452,22 @@ handoff, the new lead gets checks for claims left by the previous lead. On ordin
 projects, a coordinator’s own work, including a task in review, stays quiet.
 
 In team mode, once the current submission has all required reviews, an
-unacknowledged review can prompt one final check. If a draft prevents
-delivery, the clock retries every 30 seconds up to 20 times while the
+unacknowledged review can prompt one final check. If Mesh is unavailable,
+the clock retries every 30 seconds up to 20 times while the
 same lead still has that review to read. Waiting after review,
 working alone, blocked tasks, requests for a user decision and backlog
 don’t trigger recurring checks by themselves. Checks resume when work
 becomes available, even with no viewer open. A missed interval never
 creates a backlog of pings. Check-ins leave claims and inboxes unchanged.
-Explicit reminders and user decisions are delivered separately. A reminder held
-by a draft is retried every 30 seconds up to 20 times, until it is delivered or
+Explicit reminders and user decisions are delivered separately. An undelivered
+reminder is retried every 30 seconds up to 20 times, until it is delivered or
 read in the inbox.
 
 On a user decision, read the comment and check the new assignment. The team
 brief lists pending `decisions` and the `lead_queue`. Verify the previous
 writer has stopped and preserve changes before resuming or redistributing.
-If a draft prevents delivery, the clock retries a decision notice every
-30 seconds for up to ten minutes. The decision stays on the board regardless
-of pane delivery.
+If Mesh is unavailable, the clock retries the lead's notice every 30 seconds
+for up to ten minutes. The decision stays on the board.
 
 Read the brief on startup, after handoffs and after each bounded wait. The
 `team.next` list suggests actions for the lead even on timeout. Resolve questions and
@@ -486,6 +511,9 @@ updated plugin everywhere and verify the actual work before release.
 Use `project escalate TASK --text PROMPT` for one written answer or
 `--questions` for a JSON array. Pass `-` to read from standard input.
 The same flags on `project task` create a task that starts in **Needs decision**.
+Both ask `me` by default, even on a task assigned to a builder. Use
+`--assign TARGET` to ask another agent, or `project assign TASK TARGET` to
+redirect a pending decision. Its previous notice can no longer be answered.
 
 ```sh
 project escalate 42 --questions - <<'JSON'
@@ -506,8 +534,16 @@ The board stores the pending form in `decision_questions` and a readable
 summary in `decision_request`. After saving, `project show TASK` includes
 a decision comment with `decision_answers` in question order. Each entry
 contains the prompt, type, and either `text` or the selected labels in
-`choices` and any write-in in `other`. A write-in can stand alone. Only
-the interactive viewer can submit answers.
+`choices` and any write-in in `other`. A write-in can stand alone.
+
+Mesh offers buttons for a single choice with two to six short options.
+Answer grouped questions in one written message. The board keeps the
+original text, message ID, sender registration, host and version in
+`mesh_reply` on the comment. A written answer that does not map to a
+single form entry is recorded as text without `decision_answers`.
+Only the original mailbox on its original host can answer the current
+version. Changes to the task or lead invalidate older decision requests.
+The clock retries delivery for about a day. The viewer remains available.
 
 ### Team operations
 
@@ -516,8 +552,9 @@ the interactive viewer can submit answers.
 | `team` | `project`, positive `wip`, optional project `version`. Start or resize the team without dropping below active usage. |
 | `join` | `project`. Register this block as pending or refresh its existing entry. |
 | `assign` | `project`, numeric `member`, `role=builder\|reviewer\|ux\|remove`, optional `lane` and project `version`. |
+| `give` | Task `id`, Mesh `assignee` (empty to clear), optional task `version`. Task creation also accepts `assignee`. |
 | `ask`, `answer` | Task ID for a question, question comment ID for its answer, both in `id`. Supply `description`. |
-| `request_decision` | Task `id`, current `version`, `questions` as a JSON array encoded in a string and optional open member question ID in `question`. Moves the task to Needs decision. |
+| `request_decision` | Task `id`, current `version`, `questions` as a JSON array encoded in a string, optional `assignee` and optional open member question ID in `question`. Moves the task to Needs decision. |
 | `ttl` | Task `id`, current `version` and positive integer `ttl` for the total return limit. The task reports remaining `ttl` and original `return_limit`. |
 | `review` | Task `id`, submitted task `version` and findings in `description`. Returns the review comment. |
 | `recover` | `project`, current project `version`, replacement reason in `description`. Returns the team snapshot. |
@@ -556,7 +593,7 @@ project tasks PROJECT --lane LANE --status todo
 | `join`, `ask`, `review` | The lead |
 | `submit` | The reviewers of the lane and the lead |
 | `answer` | Who asked |
-| `assign` | The member |
+| `assign PROJECT MEMBER ROLE` | The member |
 | `move` | The task's owner, when someone else moves it, except to integrating. The lead, when the owner blocks or returns it |
 | `finish` | Every member |
 
@@ -583,7 +620,7 @@ acknowledgements belong to the caller's block.
 | `show` | `id`. Returns `item` and the first 100 entries of each related list under `pages` in one board read. Lanes have comments, artifacts and tasks. Tasks have comments, artifacts, needs, paths and conflicts. `project show` fetches any remaining pages. |
 | `list` | Required `kind`, optional `project`, `lane`, `parent`, effective `status`, `limit` and `cursor`. The `needs decision` filter checks workflow status even with unmet prerequisites. |
 | `screen` with `tab=decisions` | Optional project `id` and paging. Returns the pending questions, their destinations and a total `decision_count`. |
-| `claim` | Required `project`, optional `lane`. Takes the highest-priority eligible todo task (oldest ID on a tie), sets it in progress and records its owner. Returns `claimed` and, on success, `task`. Returning a task to todo or backlog clears its claim. |
+| `claim` | Required `project`, optional `lane` and `task`. Takes the specified task assigned to this pane or the highest-priority eligible todo task (oldest ID on a tie), sets it in progress and records its owner. Returns `claimed` and, on success, `task`. Returning a task to todo or backlog clears its claim and assignment. |
 | `queue` | Required `project`, optional `lane`, `limit`, `cursor`, `revision`. Returns claimable tasks in claim order. Pass the first page’s revision on later pages for a consistent traversal. A revision mismatch asks the caller to restart. |
 | `prioritize` | Task `id`, signed 32-bit integer `priority`, optional `version`. The default is zero. |
 | `scope`, `unscope` | Task `id`, `repo`, `path`, optional `version`. Declare or remove a repo-relative path. Returns the task and its updated version. |
@@ -697,10 +734,11 @@ project claim 12@hub
 - **Access** covers every computer in your mesh. Each can read and change every board
   that it can name by a repository.
 - **Handoffs and notices** arrive as mesh messages on whichever computer the agent runs.
-  The board writes as `project@hub`, which takes no replies. An agent that never
-  joined mesh gets notices only in its pane on hub, or in its board inbox.
+  The board writes as `project@hub`. Reply directly to an assignment or question
+  using its message ID. Other notices point to the board. An agent outside
+  Mesh can still read its board inbox.
 - **An unreachable board** gives an error, and a change that was not sent says so. When
-  the reply was lost, check the board before you repeat a change. A notice is tried again for ten minutes.
+  the reply was lost, check the board before you repeat a change.
 - An earlier release of Mesh on either computer can't carry boards. The error names the computer to update.
 - An artifact path still refers to the computer or worktree where its author put it.
 - `--board hub` picks the computer for a command without an ID, such as `project --board hub create "Search"`.
@@ -728,7 +766,8 @@ development-team skill for which way each kind of team message goes.
 
 ### Rex delivery actions
 
-The board retains its own notification actions for system notices and older clients.
+Explicit Rex delivery actions remain available to older clients. The board
+clock sends its notices through Mesh.
 `agent_message` finds the pane by label on this host, or through the board's
 contacts on another host, and returns a receipt: `delivered`, `queued`, `held`
 or `failed`. It never types over a draft it can see, or into a pane without an agent. A held

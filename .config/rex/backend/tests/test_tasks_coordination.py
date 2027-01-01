@@ -41,7 +41,7 @@ class LeadClockTests(unittest.TestCase):
         untimed = patch.object(timeouts, "timed", return_value=False)
         untimed.start()
         self.addCleanup(untimed.stop)
-        self.calls = []
+        self.calls, self.questions = [], []
         self.project = self.action("create", kind="project", title="Delivery")["id"]
         self.lane = self.action("create", kind="lane", title="Main", parent=self.project)["id"]
 
@@ -62,7 +62,10 @@ class LeadClockTests(unittest.TestCase):
         return self.action("update", id=task, status="in review")["version"]
 
     def tick(self, seconds=reminders.LEAD_INTERVAL, send=None):
-        def deliver(block, message):
+        def deliver(block, message, payload=None):
+            if payload:
+                self.questions.append((message, payload))
+                return True
             self.calls.append((block, message))
             return send() if send else True
         self.now.return_value += seconds
@@ -229,6 +232,9 @@ class LeadClockTests(unittest.TestCase):
         self.action("request_decision", id=task, question=question["id"], questions=[{"type": "text", "prompt": "Please choose"}],
                     version=self.action("get", id=task)["version"])
         self.assertIsNone(self.tick(), "Only the user can answer the escalated question")
+        self.assertEqual(len(self.questions), 1)
+        self.assertEqual(self.questions[0][1]["type"], "question")
+        self.assertIn("Please choose", self.questions[0][0])
         other = self.action("ask", PEER, id=task, description="Which build?")
         self.assertIsNotNone(reminders.next_wake(self.path))
         self.action("answer", id=other["id"], description="The first")

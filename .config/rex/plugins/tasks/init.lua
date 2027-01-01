@@ -320,6 +320,7 @@ function tasks.setup(opts)
       hide_finished = "boolean?",
       due = "string?", delay = "integer?", location = "string?", artifact = "integer?", timeout = "integer?",
       wip = "integer?", member = "integer?", role = "string?", ttl = "integer?", question = "integer?", questions = "string?",
+      task = "integer?", assignee = "string?",
       priority = "integer?", repo = "string?", path = "string?", revision = "integer?",
       blocked_minutes = "integer?", progress_minutes = "integer?", review_minutes = "integer?",
     },

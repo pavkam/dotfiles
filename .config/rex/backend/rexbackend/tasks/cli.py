@@ -318,11 +318,18 @@ def plan(board, item, args):
 
 
 def task(board, args):
+    # Planning can change the decision version. Publish only the final question.
+    plan_first = args.questions and (args.path or args.needs or args.priority is not None)
     item = board.call("create", kind="task", parent=args.lane, title=args.title, description=args.description,
-                      status="needs decision" if args.questions else None, questions=args.questions)
+                      status="needs decision" if args.questions and not plan_first else None,
+                      questions=None if plan_first else args.questions, assignee=None if plan_first else args.assign)
 
     def finish():
         plan(board, item["id"], args)
+        if plan_first:
+            version = board.call("get", id=item["id"])["version"]
+            return board.call("request_decision", id=item["id"], version=version,
+                              questions=args.questions, assignee=args.assign)
         # Others can claim it from here on, so its paths and prerequisites come first.
         return board.call("update", id=item["id"], status="todo") if args.ready else board.call("get", id=item["id"])
     return after(item, finish)
@@ -360,7 +367,7 @@ def queue(board, args):
 
 
 def claim(board, args):
-    return board.call("claim", project=args.project, lane=args.lane)
+    return board.call("claim", project=args.project, lane=args.lane, task=args.task)
 
 
 def comment(board, args):
@@ -388,7 +395,8 @@ def answer(board, args):
 
 def escalate(board, args):
     version = args.version or board.call("get", id=args.task)["version"]
-    return board.call("request_decision", id=args.task, version=version, questions=args.questions, question=args.question)
+    return board.call("request_decision", id=args.task, version=version, questions=args.questions,
+                      question=args.question, assignee=args.assign)
 
 
 def submit(board, args):
@@ -435,9 +443,17 @@ def join(board, args):
 
 
 def assign(board, args):
+    if not args.role:
+        if bool(args.member) == args.anyone or args.lane:
+            raise Failure("Use project assign TASK TARGET, project assign TASK --anyone, or project assign PROJECT MEMBER ROLE.")
+        return board.call("give", id=args.project, assignee=args.member or "", version=args.version)
+    if args.anyone or not args.member or not args.member.isdecimal() or not int(args.member):
+        raise Failure("Use project assign PROJECT MEMBER ROLE with a positive member number.")
+    args.member = int(args.member)
     member = next((m for m in rows((board.brief(args.project).get("team") or {}).get("members"))
                    if m["member"] == args.member), None)
-    row = board.call("assign", project=args.project, member=args.member, role=args.role, lane=args.lane)
+    row = board.call("assign", project=args.project, member=args.member, role=args.role, lane=args.lane,
+                     version=args.version)
 
     def tell():
         item = board.call("get", id=args.project)
@@ -537,6 +553,8 @@ def parser():
   project task 13 "Build index" --path search:src/index --ready
   project edit 13 --progress-minutes 120
   project claim 12
+  project assign 14 search-dev
+  project assign 15 me
   project escalate 14 --questions '[{"type":"single","prompt":"Where should the index live?","options":["Memory","Disk"]}]'
   project comment 14 "Approach: rebuild in place"
   project submit 14 1a2b3c4 --evidence "Index tests passed"
@@ -582,6 +600,7 @@ A TEXT, --description, --evidence, --text or --questions of - is read from stand
                                help="manually blocked by an agent" if state == "blocked" else state)
 
     def decision(command, required):
+        command.add_argument("--assign", metavar="TARGET", help="a Mesh agent or address. Decisions default to me")
         group = command.add_mutually_exclusive_group(required=required)
         group.add_argument("--text", metavar="PROMPT", help="request one written answer. Use - for stdin")
         group.add_argument("--questions", metavar="JSON",
@@ -621,11 +640,14 @@ A TEXT, --description, --evidence, --text or --questions of - is read from stand
     command.add_argument("status", help=", ".join(STATUSES))
     command.add_argument("--version", type=positive, help="refuse if somebody changed it since this version")
     for run, text in ((queue, "Show what you can claim now, in order."), (claim, "Take the next task you can work on.")):
-        sub(run, text, "project").add_argument("--lane", type=item_id)
+        command = sub(run, text, "project")
+        command.add_argument("--lane", type=item_id)
+        if run is claim:
+            command.add_argument("--task", type=item_id, help="claim this task assigned to you")
     sub(comment, "Add to the work log of a task, lane or project.", "id").add_argument("text")
     sub(ask, "Ask the lead about a task. Tells the lead.", "task").add_argument("text")
     sub(answer, "Answer a question as the lead. Tells who asked.", "question").add_argument("text")
-    command = sub(escalate, "Ask the user for a decision. The task waits for all answers.", "task")
+    command = sub(escalate, "Ask for a decision through Mesh and the board. The task waits for an answer.", "task")
     decision(command, True)
     command.add_argument("--question", type=item_id, help="the member's question it answers")
     command.add_argument("--version", type=positive, help="refuse if somebody changed it since this version")
@@ -637,9 +659,13 @@ A TEXT, --description, --evidence, --text or --questions of - is read from stand
     sub(team, "Start a team that you lead, or change its size.", "project").add_argument(
         "--wip", type=positive, required=True, help="how many tasks may be in progress at once")
     sub(join, "Join the team of a project. Tells the lead.", "project")
-    command = sub(assign, "Give a member a role as the lead. Tells the member.", "project", "member")
-    command.add_argument("role", choices=ROLES)
-    command.add_argument("--lane", type=item_id, help="only for this lane")
+    command = sub(assign, "Assign a task to a Mesh agent, including me, or give a team member a role.")
+    command.add_argument("project", type=item_id, metavar="ID", help="task ID, or project ID for a team role")
+    command.add_argument("member", nargs="?", metavar="TARGET", help="Mesh name or address, or a member number with ROLE")
+    command.add_argument("role", nargs="?", choices=ROLES)
+    command.add_argument("--lane", type=item_id, help="restrict a team role to this lane")
+    command.add_argument("--anyone", action="store_true", help="clear a task assignment")
+    command.add_argument("--version", type=positive, help="refuse if somebody changed it since this version")
     sub(finish, "Release the lead and the team of a finished project. Tells the members.", "project")
     sub(wait, "Wait for unread changes of a project. Run it in the background.", "project").add_argument(
         "--timeout", type=float, metavar="SECONDS", help="stop waiting after this time. The default is never")

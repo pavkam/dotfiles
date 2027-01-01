@@ -3,7 +3,7 @@ import re
 from collections import deque
 from itertools import islice
 
-from . import coordination, decisions, scheduling, system, team, timeline, timeouts
+from . import assignment, coordination, decisions, scheduling, system, team, timeline, timeouts
 from .values import (DEFAULTS, add_event, assign, clean, copy, event_record, events, fail, first, is_int,
                      item_record, lua_string, next_id, number, ordered, page_size, pair, prefix, same, trim,
                      casefold, version)
@@ -25,7 +25,7 @@ FIELDS = "title description color icon status superseded_by " + " ".join(timeout
 EDITABLE = words(FIELDS)
 PAGING = "limit cursor"
 OPTIONS = {
-    "create": "kind parent ttl questions request_id request_since " + FIELDS, "update": "id version " + FIELDS,
+    "create": "kind parent ttl questions assignee request_id request_since " + FIELDS, "update": "id version " + FIELDS,
     "delete": "id version", "cancel": "id version",
     "depend": "id requires", "undepend": "id requires", "get": "id", "show": "id",
     "list": "kind parent project lane status " + PAGING,
@@ -33,7 +33,8 @@ OPTIONS = {
     "timeline": "id actor_event " + PAGING, "search": "id tab actor_event query hide_finished " + PAGING,
     "screen": "id tab since since_watch folded actor_event timeout hide_finished " + PAGING,
     "revision": "id since timeout",
-    "claim": "project lane", "queue": "project lane revision " + PAGING, "prioritize": "id priority version",
+    "give": "id assignee version",
+    "claim": "project lane task", "queue": "project lane revision " + PAGING, "prioritize": "id priority version",
     "scope": "id repo path version", "unscope": "id repo path version", "scopes": "id " + PAGING,
     "conflicts": "id " + PAGING,
     "watch": "id since", "unwatch": "id", "watches": PAGING, "inbox": "project " + PAGING, "wait": "timeout project " + PAGING,
@@ -47,7 +48,7 @@ OPTIONS.update(team.OPTIONS)
 OPTIONS.update(decisions.OPTIONS)
 OPTIONS.update(timeouts.OPTIONS)
 OPTIONS = {op: words(keys) for op, keys in OPTIONS.items()}
-WRITES = words("create update delete cancel depend undepend claim prioritize scope unscope watch unwatch ack "
+WRITES = words("create update delete cancel depend undepend give claim prioritize scope unscope watch unwatch ack "
                "attach detach coordinate uncoordinate remind cancel_reminder") | (
                    set(team.OPTIONS) | set(decisions.OPTIONS) | set(timeouts.OPTIONS))
 SCHEDULED = words("claim queue prioritize scope unscope scopes conflicts")
@@ -174,7 +175,7 @@ def recompute(t, item, links):
 SEARCH_KEYS = ("title", "description", "kind", "id", "effective_status", "agent", "owner_agent",
                "pane_name", "owner_pane_name", "at", "block_id", "action", "changes", "summary", "detail",
                "subject_title", "category", "notification", "path", "repo", "location", "relation",
-               "decision_request", "project_title")
+               "decision_request", "project_title", "assignee")
 
 
 def contains(text, needle):
@@ -236,6 +237,7 @@ class Tracker:
 
     def __init__(self, db, block, agent, pane_name, pane_program=""):
         self.pane_program = pane_program
+        self.registration = None
         self.db, self.block, self.agent, self.pane_name = db, block, agent, pane_name
 
     def item(self, item_id, allowed=None, archived=False):
@@ -426,13 +428,15 @@ class Tracker:
             if item_id in affected:
                 recompute(self, self.db.items[item_id], edges[item_id])
 
-    def create(self, args, *, decision_answers=None):
+    def create(self, args, *, decision_answers=None, mesh_reply=None):
         kind = args.get("kind")
         if kind not in KINDS:
             fail("Choose project, lane, task or comment")
         row = copy(DEFAULTS)
         row["kind"], row["block_id"], row["agent"] = kind, self.block, self.agent
-        # Only the viewer's decision handoff can add verified answers to a comment.
+        # These come from a verified handoff, never from a create request.
+        if mesh_reply is not None:
+            row["mesh_reply"] = mesh_reply
         if decision_answers is not None:
             row["decision_answers"] = decision_answers
         if kind == "project":
@@ -465,6 +469,8 @@ class Tracker:
         for key, value in self.fields(args, row).items():
             assign(row, key, value)
         decisions.initialize(self, row, args)
+        if "assignee" in args:
+            row.update(assignment.fields(self, row, args["assignee"]))
         if kind == "task" and row["status"] in ACTIVE:
             row["owner_block"], row["owner_agent"], row["owner_pane_name"] = self.block, self.agent, self.pane_name
             row["owner_program"] = self.pane_program
@@ -531,7 +537,8 @@ class Tracker:
         db.state["dependencies"] = links
         for name, field in (("watches", "item"), ("task_scopes", "task"), ("artifacts", "item"),
                             ("coordinators", "project"), ("project_read_positions", "project"),
-                            ("reminders", "project"), ("teams", "project"), ("comment_requests", "comment")):
+                            ("reminders", "project"), ("teams", "project"), ("comment_requests", "comment"),
+                            ("inquiry_receipts", "comment")):
             rows = db.state.get(name) or []
             if name == "reminders" and rows:
                 db.state["reminder_floor"] = max(db.state.get("reminder_floor", 0), max(r["id"] for r in rows))
@@ -561,10 +568,16 @@ class Tracker:
         values = self.fields(args, item)
         if item["kind"] == "task":
             decisions.transition(item, values, action == timeouts.RESET)
+            # A returned claim reopens the queue. Exhausted returns go to the user.
+            state = values.get("status")
+            if (state in CLOSED or (state == decisions.PENDING and item["status"] != decisions.PENDING)
+                    or (state in ("todo", "backlog") and scheduling.holding(item))):
+                values.update(assignment.CLEAR)
         state = values.get("status")
         if state in ("todo", "backlog") or (state == "blocked" and item.get("status") in CLOSED):
             values["owner_block"], values["owner_agent"], values["owner_pane_name"] = "", "", ""
         elif state in ACTIVE and (item.get("owner_block") == "" or item.get("status") in CLOSED):
+            assignment.check(self, item)
             values["owner_block"], values["owner_agent"], values["owner_pane_name"] = (
                 self.block, self.agent, self.pane_name)
         if self.change(item, values, action) and (args.get("status") is not None
@@ -615,6 +628,8 @@ class Tracker:
             self.cancel(item)
         elif op == "update":
             self.update(item, args)
+        elif op == "give":
+            assignment.give(self, item, args)
         else:
             self.dependency(item, op, args)
         return timeouts.annotate(self.db, self.item(item["id"]))
@@ -861,7 +876,8 @@ class Tracker:
                         and visible(subject or {}, args)):
                     text = " ".join(lua_string(part) for part in (
                         row["kind"], "#%d" % row["id"], row.get("title"), row.get("description"),
-                        row.get("effective_status"), row.get("decision_request"), row.get("agent"), row.get("owner_agent"),
+                        row.get("effective_status"), row.get("decision_request"), row.get("assignee"),
+                        assignment.name(row.get("assignee")), row.get("agent"), row.get("owner_agent"),
                         row.get("pane_name"), row.get("owner_pane_name")))
                     if contains(text, needle):
                         rows.append(row)
@@ -885,7 +901,7 @@ class Tracker:
                             not isinstance(value, bool) and isinstance(value, (int, float)) and value == 0):
                         continue
                     text = search_literal(value) if isinstance(value, (list, dict)) else lua_string(value)
-                    if contains(text, needle):
+                    if contains(text, needle) or key == "assignee" and contains(assignment.name(text), needle):
                         hits.append(row)
                         break
             if hits or data.get("next_cursor") is None:

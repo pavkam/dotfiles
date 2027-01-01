@@ -85,9 +85,12 @@ def priority_event(event):
         or (event.get("action") == "updated" and (event.get("changes") or {}).get("priority") is not None))
 
 
-def ready_rows(t, args, limit, public=False):
-    from . import team
+def ready_rows(t, args, limit, public=False, given=False):
+    """What can be claimed now. Tasks given to others count only with given, which the viewer shows."""
+    from . import assignment, team
     filters = {"effective_status": "todo"}
+    if args.get("task") is not None:
+        filters["id"] = args["task"]
     for key in ("project", "lane"):
         if args.get(key) is not None:
             filters[key] = t.item(args[key], {key})["id"]
@@ -111,6 +114,8 @@ def ready_rows(t, args, limit, public=False):
             eligibility[key] = not group or not team.capacity(t, group, row["lane"], public)
         if not eligibility[key]:
             continue
+        if row.get("assignee") and not given and not assignment.mine(t, row, public=public):
+            continue
         if row.get("lead_only"):
             from .coordination import coordinator
             lead = coordinator(t, row["project"])
@@ -132,7 +137,7 @@ def ready_page(t, args, public=True):
     limit, revision = page_size(args), t.db.revision
     if args.get("revision") is not None and (not is_int(args["revision"]) or args["revision"] != revision):
         fail("Queue revision changed. Restart at the first page")
-    rows = ready_rows(t, args, limit + 1, public)
+    rows = ready_rows(t, args, limit + 1, public, given=public)
     page = {"items": rows, "count": min(limit, len(rows)), "revision": revision}
     if len(rows) > limit:
         rows.pop()
@@ -172,7 +177,9 @@ def run(t, op, args):
     if op in ("queue", "claim"):
         if args.get("project") is None:
             fail("Specify the project")
-        from . import team
+        from . import assignment, team
+        if args.get("task") is not None and not assignment.mine(t, t.item(args["task"], {"task"})):
+            fail("Task #%d is not given to you. Claim without it for the next task" % args["task"])
         found = ready_page(t, args, False) if op == "queue" else {"items": ready_rows(t, args, 1)}
         group = team.policy(t, args["project"])
         if not found["items"] and group:
@@ -181,7 +188,9 @@ def run(t, op, args):
         if op == "queue":
             return found
         if not found["items"]:
-            return {"claimed": False, **({"reason": found["reason"]} if group else {})}
+            if args.get("task") is not None:
+                found.setdefault("reason", "Task #%d is not ready. Check its status, prerequisites and file conflicts" % args["task"])
+            return {"claimed": False, **({"reason": found["reason"]} if "reason" in found else {})}
         task = found["items"][0]
         t.change(task, {"status": "in progress", "owner_block": t.block, "owner_agent": t.agent,
                         "owner_pane_name": t.pane_name, "lead_only": None}, "claimed")

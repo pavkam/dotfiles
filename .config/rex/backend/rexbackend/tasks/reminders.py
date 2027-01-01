@@ -13,7 +13,7 @@ import re
 import sys
 import time
 
-from . import coordination, jsonx, scheduling, system, team, timeouts
+from . import coordination, inquiries, jsonx, scheduling, system, team, timeouts
 from .values import fail, first, is_int, number, trim
 
 LEAD_INTERVAL = 600
@@ -71,7 +71,7 @@ def schedule_leads(db):
     leads = db.state.get("coordinators") or []
     if not leads and not db.state.get("lead_notices"):
         return
-    tasks = {row["project"]: {} for row in leads}
+    tasks = {row["project"]: {} for row in leads + (db.state.get("lead_notices") or [])}
     for item in db.items.values():
         if item.get("kind") == "task" and not item.get("deleted") and item["project"] in tasks:
             tasks[item["project"]][item["id"]] = item
@@ -89,7 +89,9 @@ def schedule_leads(db):
         # A user answer still needs delivery when the lead is busy or is working alone.
         db.state["lead_notices"] = [
             n for n in db.state["lead_notices"] if n["project"] in tasks
-            and tasks[n["project"]].get(n["task"], {}).get("status") in ("todo", "in progress")]
+            and (n.get("block_id") or lookup(leads, "project", n["project"]))
+            and (tasks[n["project"]].get(n["task"], {}).get("status") in ("todo", "in progress")
+                 or n.get("reply") and n["task"] in tasks[n["project"]])]
 
 
 def lead_notice(db):
@@ -100,13 +102,15 @@ def lead_notice(db):
     for note in pending:
         if note.get("due", 0) > now:
             continue
-        lead = lookup(leads, "project", note["project"])
-        if lead:
+        lead = lookup(leads, "project", note["project"]) or note
+        if lead.get("block_id"):
             pending.remove(note)
             return {"block_id": lead["block_id"], "note": note, "key": ["decision", note["comment"]],
-                    "message": "[Tasks · project #%d] User decision on task #%d. Read comment #%d, "
-                               "check the handoff and resume when ready." % (
-                                   note["project"], note["task"], note["comment"])}
+                    "message": "[Tasks · project #%d] %s on task #%d. Read comment #%d, %s" % (
+                        note["project"], note.get("title", "User decision"), note["task"], note["comment"],
+                        "then check the task." if note.get("reply") else
+                        "then claim the task again to go on." if lead is note else
+                        "check the handoff and resume when ready.")}
     for row in leads:
         due = row.get("check_at") is not None and row["check_at"] <= now
         retry = row.get("review_retry")
@@ -336,7 +340,8 @@ def claim(db):
     # File edits can change the next recipient's work while the previous send runs.
     schedule_leads(db)
     timeouts.schedule(db)
-    notice = lead_notice(db) or timeouts.claim(db)
+    inquiries.schedule(db)
+    notice = lead_notice(db) or timeouts.claim(db) or inquiries.claim(db)
     if notice:
         return notice
     rows, deliveries = records(db)
@@ -375,7 +380,7 @@ def lead_deadlines(state):
 
 def deadlines(state):
     """Everything that a request can reschedule."""
-    return lead_deadlines(state) + timeouts.deadlines(state)
+    return lead_deadlines(state) + timeouts.deadlines(state) + inquiries.deadlines(state)
 
 
 def next_wake(path):
@@ -423,7 +428,10 @@ def tick(boardpath, send=None):
         if not delivery:
             break
         try:
-            if send is None:
+            if "inquiry" in delivery:
+                queued = inquiries.send(path, delivery) if send is None else send(
+                    delivery["inquiry"], delivery["message"], delivery["payload"])
+            elif send is None:
                 from .remote import notify
                 queued = notify(delivery["block_id"], delivery["message"], [path, delivery["block_id"], delivery["key"]])
             else:
@@ -433,7 +441,10 @@ def tick(boardpath, send=None):
             ok, queued = False, None
 
         def settle(db, delivery=delivery, ok=ok, queued=queued, attempt=attempt):
-            # Only a confirmed draft hold guarantees that no paste was attempted.
+            if "inquiry" in delivery:
+                inquiries.settle(db, delivery, queued if ok else None)
+                return claim(db) if attempt < 4 else None
+            # A missing receipt is retried using the same Mesh message ID.
             note = delivery.get("note") or delivery.get("handoff")
             if queued == "held" and note and note.get("attempts", 0) < HOLD_RETRIES:
                 note.update(due=int(time.time()) + HOLD_INTERVAL, attempts=note.get("attempts", 0) + 1)
