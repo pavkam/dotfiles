@@ -41,15 +41,19 @@ local function agent_for(row)
   return folder and folder_agents[folder] or last_agent
 end
 local agent_styles = { shell = "success", claude = "yellow", codex = "accent", opencode = "green", cursor = "magenta" }
+-- The icon of a harness is the toolkit's, as in every other view: by the program that runs, not by the
+-- name the settings give it.
 local function agent_icon(name)
   for _, agent in ipairs(data.agents) do
-    if agent.name == name and agent.icon ~= "" and icons then return agent.icon end
+    if agent.name == name then return ui.identity_glyph(agent.program or name) end
   end
-  return ui.glyph(ui.icons[name] and name or "agent")
+  return ui.identity_glyph(name)
 end
 local function agent_style(name) return agent_styles[name] or "info" end
 -- What starts here is the harness itself, with the icon the menu's settings give it.
-local function agent_span(name) return { agent_icon(name) .. " " .. name, agent_style(name) } end
+-- Nerd Font glyphs overhang their cell, so text after one needs a second space to clear it.
+local function spaced(glyph) return icons and glyph .. " " or glyph end
+local function agent_span(name) return { spaced(agent_icon(name)) .. " " .. name, agent_style(name) } end
 
 local function agent_tabs()
   local result, used = {}, {}
@@ -185,6 +189,7 @@ local function format(row)
         .. (command.run ~= "" and command.run ~= command.name and command.run or tilde(command.cwd)), "muted" }
     end
   end
+  line.icon = spaced(line.icon)
   return line
 end
 
@@ -243,7 +248,7 @@ if data ~= empty then list:set_items(rows("")) end -- until then it says "Loadin
 local function commits(repo, lines, count)
   for i = 1, math.min(count, #repo.commits) do
     local commit = repo.commits[i]
-    lines[#lines + 1] = { left = { { ui.icon("commit"), "muted" }, { commit[2] } }, right = { age(commit[1]) } }
+    lines[#lines + 1] = { left = { { ui.padded_icon("commit"), "muted" }, { commit[2] } }, right = { age(commit[1]) } }
   end
 end
 
@@ -257,7 +262,7 @@ local function detail_lines(row, width)
   end
   if row.repo then
     local repo = row.repo
-    lines[1] = { left = { { ui.icon("branch"), "accent" }, { repo.branch }, { sync(repo) .. "  ", "accent" },
+    lines[1] = { left = { { ui.padded_icon("branch"), "accent" }, { repo.branch }, { sync(repo) .. "  ", "accent" },
       repo.dirty > 0 and { repo.dirty .. " changed", "warning" } or { "clean", "success" } } }
     commits(repo, lines, #repo.files > 0 and 3 or 4)
     if #repo.files > 0 then
@@ -271,8 +276,8 @@ local function detail_lines(row, width)
     end
   elseif row.session then
     local session = row.session
-    lines[1] = { left = { { ui.icon("folder"), "accent" }, { tilde(session.cwd) },
-      { session.branch ~= "" and "  " .. ui.icon("branch") .. session.branch or "", "muted" } },
+    lines[1] = { left = { { ui.padded_icon("folder"), "accent" }, { tilde(session.cwd) },
+      { session.branch ~= "" and "  " .. ui.padded_icon("branch") .. session.branch or "", "muted" } },
       right = { age(session.time) } }
     if session.prompt ~= "" then text("› " .. session.prompt, "muted", 4) end
   else
@@ -280,12 +285,12 @@ local function detail_lines(row, width)
     if command.description ~= "" then text(command.description, "text", 2) end
     if command.run ~= "" then lines[#lines + 1] = { left = { { "$ ", "accent" }, { command.run } } } end
     if command.cwd ~= "" then
-      lines[#lines + 1] = { left = { { ui.icon("folder"), "accent" }, { tilde(command.cwd) },
+      lines[#lines + 1] = { left = { { ui.padded_icon("folder"), "accent" }, { tilde(command.cwd) },
         { info and "  " .. count(info.dirs, "folder", "folders") .. " · " .. count(info.files, "file", "files") or "", "muted" } } }
     end
     for _, entry in ipairs(info and info.recent or {}) do
       if #lines >= card_height - 2 then break end
-      lines[#lines + 1] = { left = { { ui.icon(entry[3] and "folder" or "file"), "muted" }, { entry[2], "muted" } },
+      lines[#lines + 1] = { left = { { ui.padded_icon(entry[3] and "folder" or "file"), "muted" }, { entry[2], "muted" } },
         right = { age(entry[1]) } }
     end
   end

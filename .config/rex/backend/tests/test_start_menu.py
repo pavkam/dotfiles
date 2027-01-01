@@ -26,7 +26,6 @@ repositories:
 agents:
   - name: claude
     run: sh -c true
-    icon: X
 items:
   - name: home
     cwd: {self.home}/
@@ -87,7 +86,7 @@ groups:
         shortcut = before["groups"][0]["items"][0]
         self.assertEqual((shortcut["description"], shortcut["icon"], shortcut["color"], shortcut["tag"]),
                          ("Files here", "folder", 75, "ls"))
-        self.assertEqual(before["agents"], [{"name": "shell", "icon": ""}, {"name": "claude", "icon": "X"}])
+        self.assertEqual(before["agents"], [{"name": "shell", "program": "shell"}, {"name": "claude", "program": "sh"}])
         self.assertEqual(before["agent"], "claude")
 
         for data in (self.view("scan"), self.view("list")):
@@ -203,6 +202,26 @@ groups:
         ui.agent = 0
         ui.move(2)
         self.assertEqual((ui.current()["id"][1], ui.agent), ("/a", 0))    # picked by hand: wins over the remembered one
+
+    def test_an_agent_is_drawn_by_the_program_it_runs(self):
+        sys.path.insert(0, str(BACKEND))
+        from rexbackend.start_menu import program_of
+        self.assertEqual([program_of("claude --model x"), program_of("/opt/bin/codex --full-auto"), program_of("cursor-agent"),
+                          program_of("", "shell")], ["claude", "codex", "cursor", "shell"])
+
+    def test_icon_glyphs_are_the_toolkits(self):
+        """One icon per kind everywhere: the terminal menu and this backend copy the registry in lib/ui/theme.lua."""
+        import re
+        from rexbackend.start_menu import ICON_NAMES
+        registry = (BACKEND.parent / "lib/ui/theme.lua").read_text()
+        viewer = (BACKEND.parent / "plugins/start_menu/viewer.lua").read_text()
+        toolkit = {}
+        for name, code in re.findall(r"\[?\"?(\w+)\"?\]? = \{ (0x[0-9A-Fa-f]+|\"[^\"]+\"),", registry):
+            toolkit[name] = chr(int(code, 16)) if code.startswith("0x") else code.strip('"')
+        toolkit["rocket"] = chr(int(re.search(r'register_icon\("rocket", (0x[0-9A-Fa-f]+)', viewer).group(1), 16))
+        for name, (glyph, _) in ICON_NAMES.items():
+            with self.subTest(icon=name):
+                self.assertEqual(glyph, toolkit.get(name), f"{name} differs from lib/ui/theme.lua")
 
     def test_groups_are_checked(self):
         for text, message in (

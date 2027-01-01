@@ -1,11 +1,11 @@
 local ui = ...
 local terminal = "com.superlogical.terminal"
 local agents = { codex = true, claude = true, opencode = true, gemini = true, aider = true,
-  copilot = true, crush = true, pi = true, vibe = true }
+  copilot = true, crush = true, pi = true, vibe = true, cursor = true }
 local shells = { sh = true, bash = true, zsh = true, fish = true, dash = true, nu = true, pwsh = true }
 local aliases = { ["claude-code"] = "claude", ["claude code"] = "claude", ["codex-cli"] = "codex",
   ["gemini-cli"] = "gemini", ["github-copilot"] = "copilot", ["copilot-cli"] = "copilot",
-  ["mistral-vibe"] = "vibe", ["opencode-cli"] = "opencode", terminal = "shell" }
+  ["mistral-vibe"] = "vibe", ["cursor-agent"] = "cursor", ["opencode-cli"] = "opencode", terminal = "shell" }
 
 -- Names belong to the user. Keep the program type separate so a custom
 -- pane label, wrapper process or remote task author keeps its real icon.

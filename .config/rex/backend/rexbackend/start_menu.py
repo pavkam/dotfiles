@@ -58,6 +58,15 @@ ICON_NAMES = {
     "codex": ("\uf121", "C"), "opencode": ("\uf1b2", "O"), "cursor": ("\uf245", ">"), "shell": ("\uf489", ">"),
     "agent": ("\uf007", "@"), "pi": ("\u03c0", "p"),
 }
+# Agents are drawn by their program, as everywhere in Rex (ui.program_kind): claude-max that runs claude
+# shows the claude icon. The glyphs are the toolkit's registry (lib/ui/theme.lua) and a test keeps them equal.
+PROGRAM_ALIASES = {"cursor-agent": "cursor", "claude-code": "claude", "codex-cli": "codex"}
+
+def program_of(run, name=""):
+    words = str(run or "").split()
+    program = os.path.basename(words[0]).lower() if words else name
+    return PROGRAM_ALIASES.get(program, program) or "shell"
+
 POSITIONS = ("top", "bottom")
 SHORTCUTS = "Shortcuts"
 
@@ -132,12 +141,12 @@ def load_config():
         if not isinstance(a, dict) or not a.get("run"):
             raise ConfigError(f"{CONFIG}: agents[{i}] needs a 'run' value")
         if installed(str(a["run"])):
-            agents.append({"name": str(a.get("name") or a["run"]), "run": str(a["run"]), "icon": str(a.get("icon") or ""),
-                           "resume": str(a.get("resume") or "")})
+            agents.append({"name": str(a.get("name") or a["run"]), "run": str(a["run"]),
+                           "program": program_of(a.get("program") or a["run"]), "resume": str(a.get("resume") or "")})
     legacy = repos.get("command")         # older configs: repositories.command
     if legacy and not any(a["run"] == legacy for a in agents):
-        agents.insert(0, {"name": str(legacy).split()[0], "run": str(legacy)})
-    agents.insert(0, {"name": "shell", "run": ""})
+        agents.insert(0, {"name": str(legacy).split()[0], "run": str(legacy), "program": program_of(legacy)})
+    agents.insert(0, {"name": "shell", "run": "", "program": "shell"})
     sessions, hide = cfg.get("sessions", "auto"), []
     if isinstance(sessions, dict):
         try:
@@ -697,7 +706,7 @@ def view(cfg, repos, sessions, state, scanned):
         "title": cfg["title"], "icons": cfg["icons"], "home": HOME, "scanned": scanned,
         # Used last, and per repository or folder.
         "agent": agent_for(cfg, state), "folder_agents": {f: agent_for(cfg, state, f) for f in folder_agents(state)},
-        "agents": [{"name": a["name"], "icon": a.get("icon", "")} for a in cfg["agents"]],
+        "agents": [{"name": a["name"], "program": a["program"]} for a in cfg["agents"]],
         # Fewest and most rows before a search: auto grows with the pane, a number stays as it is.
         "limits": {"repos": [AUTO_BASE, AUTO_MAX] if cfg["count"] == "auto" else [cfg["count"]] * 2,
                    "sessions": [SESS_BASE, SESS_MAX] if cfg["sessions"] == "auto" else [cfg["sessions"]] * 2},

@@ -361,6 +361,19 @@ describe("start menu pane", function()
     assert.equal("htop", rows[1].item.name)
   end)
 
+  it("draws an agent with the toolkit's icon for its program and keeps a space clear of the glyph", function()
+    local app = launch()
+    pass(app)
+    local menu = view({ icons = true })
+    menu.agents = { { name = "shell", program = "shell" }, { name = "claude-max", program = "claude" } }
+    local text = reply(app, "list", menu)
+    local codex = utf8.char(0xF121)
+    has(text, codex .. "  Tidy up")
+    has(text, utf8.char(0xF069) .. "  Fix the login page")
+    assert.equal(ui.glyph("claude"), ui.identity_glyph("claude"))
+    assert.equal(ui.glyph("cursor"), ui.identity_glyph("cursor-agent"))
+  end)
+
   -- As on a Mac, where no file tells the name.
   describe("without the name of this machine", function()
     before_each(function() known_name = nil end)

@@ -134,11 +134,15 @@ function ui.tabs(opts)
         if mode == 6 and i ~= self.index then
           label, at = collapsed_tab(label, at, icon)
         elseif icon and mode == 6 then
-          label, at = icon .. " " .. label, at and at + #icon + 1
+          -- A Nerd Font glyph overhangs its cell, so it needs a second space to clear the label.
+          local gap = ui.icon_set() == "nerd" and "  " or " "
+          label, at = icon .. gap .. label, at and at + #icon + #gap
         elseif icon and (mode == 1 or mode == 3) then
           label, at = icon .. "  " .. label, at and at + #icon + 2
         elseif icon and mode == 4 then
-          label, at = icon .. " " .. label, at and at + #icon + 1
+          -- A Nerd Font glyph overhangs its cell, so it needs a second space to clear the label.
+          local gap = ui.icon_set() == "nerd" and "  " or " "
+          label, at = icon .. gap .. label, at and at + #icon + #gap
         end
         names[i], positions[i] = label, at
         total = total + ui.width(label)
