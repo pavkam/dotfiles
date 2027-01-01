@@ -220,7 +220,7 @@ function ui.agent(identity, opts)
   local agent = read(identity)
   local name = ui.display(tostring(ui.resolve(agent.name) or ""))
   local kind = name ~= "" and ui.agent_harness(agent)
-  local icon = kind and ui.identity_glyph(kind, agent.icons) .. " " or ""
+  local icon = kind and ui.identity_icon(kind, agent.icons) or ""
   local suffix = name ~= "" and opts.suffix or ""
   if opts.width then
     -- The name matters most: the suffix goes first, then the icon.

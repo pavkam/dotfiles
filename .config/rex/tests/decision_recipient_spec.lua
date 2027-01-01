@@ -247,7 +247,7 @@ describe("Decision recipient", function()
       for width = 12, 60 do
         local screen = frame(width, 20)
         local mark = destination == "lead" and "→ " or "≡ "
-        assert.truthy(screen:find(ui.glyph("codex") .. " sea", 1, true), width .. "\n" .. screen)
+        assert.truthy(screen:find(ui.identity_icon("codex") .. "sea", 1, true), width .. "\n" .. screen)
         assert.truthy(screen:find(mark, 1, true), width .. "\n" .. screen)
       end
     end

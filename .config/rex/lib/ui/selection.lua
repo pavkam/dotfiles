@@ -22,9 +22,15 @@ function ui.identity_glyph(program, icons)
   return ui.glyph(ui.program_kind(program) or "agent", set)
 end
 
+-- The harness glyph and the room it needs, for text after it.
+function ui.identity_icon(program, icons)
+  local set = icons == false and "unicode" or nil
+  return ui.Glyph(ui.program_kind(program) or "agent"):pad(set)
+end
+
 function ui.identity(name, program, icons)
   if not name or name == "" then return "" end
-  return ui.identity_glyph(program or name, icons) .. " " .. ui.display(name)
+  return ui.identity_icon(program or name, icons) .. ui.display(name)
 end
 
 -- A process table mixes shells and agents with ordinary executables.

@@ -333,18 +333,21 @@ local function encode(code)
 end
 local icon_sets = { nerd = 1, unicode = 2, ascii = 3 }
 ui.icons = {}
--- kind = { nerd, unicode, ascii }; a number is a Nerd Font codepoint.
-function ui.register_icon(kind, nerd, unicode, ascii)
+-- Extra cells a Nerd Font glyph needs after it, because it is drawn wider than its cell. See ui.Glyph.
+ui.icon_room = {}
+-- kind = { nerd, unicode, ascii, room = n }; a number is a Nerd Font codepoint.
+function ui.register_icon(kind, nerd, unicode, ascii, room)
   local glyphs = { type(nerd) == "number" and encode(nerd) or nerd, unicode, ascii }
   for _, glyph in ipairs(glyphs) do assert(ui.width(glyph) == 1, "Icon " .. kind .. " must be one cell wide") end
   ui.icons[kind] = glyphs
+  ui.icon_room[kind] = room or 0
 end
 for kind, glyphs in pairs({
-  codex = { 0xF121, "⌘", "C" }, claude = { 0xF069, "✳", "*" }, shell = { 0xF489, "›", ">" },
-  gemini = { 0xF0E7, "✦", "G" }, copilot = { 0xF4B8, "◉", "P" }, opencode = { 0xF1B2, "▣", "O" },
-  cursor = { 0xF245, "➤", ">" }, key = { 0xF084, "⚿", "K" }, subscription = { 0xF09D, "▤", "$" },
-  aider = { 0xF0D0, "✧", "A" }, crush = { 0xF004, "♥", "H" }, pi = { "π", "π", "p" },
-  vibe = { 0xF001, "♫", "V" }, agent = { 0xF007, "♙", "@" },
+  codex = { 0xF121, "⌘", "C", room = 1 }, claude = { 0xF069, "✳", "*", room = 1 }, shell = { 0xF489, "›", ">" },
+  gemini = { 0xF0E7, "✦", "G", room = 1 }, copilot = { 0xF4B8, "◉", "P", room = 1 }, opencode = { 0xF1B2, "▣", "O", room = 1 },
+  cursor = { 0xF245, "➤", ">", room = 1 }, key = { 0xF084, "⚿", "K" }, subscription = { 0xF09D, "▤", "$" },
+  aider = { 0xF0D0, "✧", "A", room = 1 }, crush = { 0xF004, "♥", "H", room = 1 }, pi = { "π", "π", "p" },
+  vibe = { 0xF001, "♫", "V", room = 1 }, agent = { 0xF007, "♙", "@", room = 1 },
   project = { 0xF503, "◈", "#" }, lane = { 0xF0DB, "◇", "=" }, task = { 0xF0AE, "▪", "-" },
   comment = { 0xF075, "›", ">" }, progress = { 0xF0E8, "⊞", "+" }, repo = { 0xF401, "⊟", "R" },
   home = { 0xF015, "⌂", "~" }, git = { 0xF1D3, "⋎", "G" },
@@ -361,7 +364,11 @@ for kind, glyphs in pairs({
   success = { 0xF00C, "✓", "+" }, warning = { 0xF071, "▲", "!" }, error = { 0xF057, "✗", "x" },
   info = { 0xF05A, "◉", "i" }, refresh = { 0xF021, "↻", "r" }, close = { 0xF00D, "×", "x" },
   search = { 0xF002, "⌕", "/" }, help = { 0xF059, "?", "?" },
-}) do ui.register_icon(kind, glyphs[1], glyphs[2], glyphs[3]) end
+  rocket = { 0xF135, "↑", "^" },
+  -- Marks that stand in text: "● 3", "↑2", "└ name". Their glyphs are the same in every set but the plain one.
+  dirty = { "●", "*", "*" }, running = { "●", "●", "*" }, ahead = { "↑", "↑", "^" }, behind = { "↓", "↓", "v" },
+  tree_mid = { "├", "├", "|" }, tree_last = { "└", "└", "`" }, prompt = { "›", "›", ">" },
+}) do ui.register_icon(kind, glyphs[1], glyphs[2], glyphs[3], glyphs.room) end
 
 local icon_set
 -- "nerd", "unicode" or "ascii". A plugin's boolean icons option maps true to

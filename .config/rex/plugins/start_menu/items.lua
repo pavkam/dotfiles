@@ -15,9 +15,9 @@ local function session_row(session)
   return { kind = "session", group = "sessions", id = "session:" .. session.agent .. ":" .. session.id,
     name = session.title, session = session }
 end
-local function worktree_row(tree, parent, guide)
+local function worktree_row(tree, parent, last)
   return { kind = "worktree", group = "folders", id = "repo:" .. tree.path, name = tree.name, repo = tree,
-    parent = parent, guide = guide }
+    parent = parent, last = last }
 end
 
 -- 1-9 open the first rows; worktrees have no number.
@@ -109,7 +109,7 @@ function M.recent(data, plan)
         rows[#rows + 1] = repo_row(repo)
         local shown = math.min(#repo.worktrees, plan.trees)
         for j = 1, shown do
-          local row = worktree_row(repo.worktrees[j], repo, j == shown and "└ " or "├ ")
+          local row = worktree_row(repo.worktrees[j], repo, j == shown)
           if j == shown and #repo.worktrees > shown then row.more = #repo.worktrees - shown end
           rows[#rows + 1] = row
         end

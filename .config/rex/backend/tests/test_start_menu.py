@@ -214,11 +214,9 @@ groups:
         import re
         from rexbackend.start_menu import ICON_NAMES
         registry = (BACKEND.parent / "lib/ui/theme.lua").read_text()
-        viewer = (BACKEND.parent / "plugins/start_menu/viewer.lua").read_text()
         toolkit = {}
         for name, code in re.findall(r"\[?\"?(\w+)\"?\]? = \{ (0x[0-9A-Fa-f]+|\"[^\"]+\"),", registry):
             toolkit[name] = chr(int(code, 16)) if code.startswith("0x") else code.strip('"')
-        toolkit["rocket"] = chr(int(re.search(r'register_icon\("rocket", (0x[0-9A-Fa-f]+)', viewer).group(1), 16))
         for name, (glyph, _) in ICON_NAMES.items():
             with self.subTest(icon=name):
                 self.assertEqual(glyph, toolkit.get(name), f"{name} differs from lib/ui/theme.lua")

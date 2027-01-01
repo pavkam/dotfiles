@@ -3,7 +3,7 @@ local launch_bundle = type(bundled) == "table" and rex.args
 local ui = { remote = not not launch_bundle }
 -- The same manifest drives local loading and remote source bundling.
 local modules = {
-  "theme", "motion", "text", "compose", "effects", "refresh", "query", "controls", "footer",
+  "theme", "glyph", "motion", "text", "compose", "effects", "refresh", "query", "controls", "footer",
   "preferences", "collection", "navigation", "editor", "search", "document", "files", "help",
   "selection", "agent", "notify", "panes", "split", "app", "charts", "host", "forms",
   "operation", "folders",

@@ -366,7 +366,9 @@ describe("start menu pane", function()
     pass(app)
     local menu = view({ icons = true })
     menu.agents = { { name = "shell", program = "shell" }, { name = "claude-max", program = "claude" } }
+    menu.repos[1].dirty = 3
     local text = reply(app, "list", menu)
+    has(text, "● 3") -- a bullet and its number are apart
     local codex = utf8.char(0xF121)
     has(text, codex .. "  Tidy up")
     has(text, utf8.char(0xF069) .. "  Fix the login page")

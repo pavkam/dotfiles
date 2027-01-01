@@ -23,9 +23,6 @@ local data = ui.reload_state and ui.reload_state.data or empty
 local icons = data.icons
 ui.set_icons(icons)
 
--- The menu's own entries can name these as their icon, next to the toolkit's.
-if not ui.icons.rocket then ui.register_icon("rocket", 0xF135, "↑", "^") end
-
 local app, list, tabs
 local card_height = 7
 
@@ -40,20 +37,20 @@ local function agent_for(row)
   local folder = row and items.folder(row)
   return folder and folder_agents[folder] or last_agent
 end
+local G = ui.glyphs -- every symbol comes from the toolkit's table, never as a character in a string
 local agent_styles = { shell = "success", claude = "yellow", codex = "accent", opencode = "green", cursor = "magenta" }
 -- The icon of a harness is the toolkit's, as in every other view: by the program that runs, not by the
 -- name the settings give it.
-local function agent_icon(name)
+local function agent_glyph(name)
+  local program = name
   for _, agent in ipairs(data.agents) do
-    if agent.name == name then return ui.identity_glyph(agent.program or name) end
+    if agent.name == name then program = agent.program or name end
   end
-  return ui.identity_glyph(name)
+  return ui.Glyph(ui.program_kind(program) or "agent")
 end
 local function agent_style(name) return agent_styles[name] or "info" end
--- What starts here is the harness itself, with the icon the menu's settings give it.
--- Nerd Font glyphs overhang their cell, so text after one needs a second space to clear it.
-local function spaced(glyph) return icons and glyph .. " " or glyph end
-local function agent_span(name) return { spaced(agent_icon(name)) .. " " .. name, agent_style(name) } end
+-- What starts here is the harness itself.
+local function agent_span(name) return { agent_glyph(name) + name, agent_style(name) } end
 
 local function agent_tabs()
   local result, used = {}, {}
@@ -68,7 +65,7 @@ local function agent_tabs()
         break
       end
     end
-    result[i] = { label = label, icon = agent_icon(agent.name) }
+    result[i] = { label = label, icon = tostring(agent_glyph(agent.name)) }
   end
   return result
 end
@@ -103,12 +100,12 @@ end
 -- A name from the toolkit's icons, or a glyph to show as it is. Plain icon sets take the toolkit's own.
 local function glyph_of(name, default)
   if type(name) ~= "string" or name == "" then return default end
-  if ui.icons[name] then return ui.glyph(name) end
+  if ui.icons[name] then return tostring(G[name]) end
   return icons and ui.fit_head(name, 2) or default
 end
 
 local function sync(repo)
-  return (repo.ahead > 0 and " ↑" .. repo.ahead or "") .. (repo.behind > 0 and " ↓" .. repo.behind or "")
+  return (repo.ahead > 0 and " " .. G.ahead .. repo.ahead or "") .. (repo.behind > 0 and " " .. G.behind .. repo.behind or "")
 end
 
 local function repo_detail(repo, more)
@@ -119,11 +116,11 @@ local function repo_detail(repo, more)
     spans[#spans + 1] = { ui.fit_head(repo.branch, width >= 84 and 28 or 16), "muted" }
     spans[#spans + 1] = { sync(repo), "accent" }
   end
-  if repo.dirty > 0 then spans[#spans + 1] = { "  " .. (icons and "●" or "*") .. repo.dirty, "warning" } end
+  if repo.dirty > 0 then spans[#spans + 1] = { "  " .. (G.dirty + repo.dirty), "warning" } end
   -- An agent session newer than the last change in git shows whose it was.
   local session = repo.session
   local by_agent = session and session.time > repo.time
-  spans[#spans + 1] = { "  " .. (by_agent and wide and agent_icon(session.agent) or " ") .. " ",
+  spans[#spans + 1] = { "  " .. (by_agent and wide and agent_glyph(session.agent):pad() or "  "),
     by_agent and agent_style(session.agent) or "muted" }
   spans[#spans + 1] = age(by_agent and session.time or repo.time, 8)
   return spans
@@ -158,14 +155,14 @@ local function format(row)
     line.icon, line.icon_style = row.repo.icon, ui.style{ fg = row.repo.color }
     line.detail = repo_detail(row.repo)
   elseif row.kind == "worktree" then
-    line.label = (row.guide or row.parent.name .. " › ") .. row.name
-    line.icon, line.icon_style = ui.glyph("worktree"), "muted"
+    line.label = (row.last ~= nil and (row.last and G.tree_last or G.tree_mid) + "" or row.parent.name .. " " .. (G.prompt + "")) .. row.name
+    line.icon, line.icon_style = tostring(G.worktree), "muted"
     line.detail = repo_detail(row.repo, row.more)
   elseif row.kind == "session" then
     local session = row.session
-    line.icon, line.icon_style = agent_icon(session.agent), agent_style(session.agent)
+    line.icon, line.icon_style = agent_glyph(session.agent):lead(), agent_style(session.agent)
     line.detail = {}
-    if session.live then line.detail[1] = { column_width() >= 60 and "● running" or "●", "success" } end
+    if session.live then line.detail[1] = { column_width() >= 60 and G.running + "running" or tostring(G.running), "success" } end
     if column_width() >= 60 then
       line.detail[#line.detail + 1] = { "  " .. ui.fit_head(session.cwd:match("([^/]*)$"), 20), "muted" }
     end
@@ -174,7 +171,7 @@ local function format(row)
   else
     local command = row.command
     line.icon = glyph_of(command.icon,
-      ui.glyph(command.run ~= "" and "run" or command.cwd == data.home and "home" or "folder"))
+      tostring(G[command.run ~= "" and "run" or command.cwd == data.home and "home" or "folder"]))
     if command.color then line.icon_style = ui.style{ fg = command.color } end
     if command.description ~= "" then
       local pad = row.section and name_width(row.section) - ui.width(row.name) or 0
@@ -189,7 +186,6 @@ local function format(row)
         .. (command.run ~= "" and command.run ~= command.name and command.run or tilde(command.cwd)), "muted" }
     end
   end
-  line.icon = spaced(line.icon)
   return line
 end
 
@@ -248,7 +244,7 @@ if data ~= empty then list:set_items(rows("")) end -- until then it says "Loadin
 local function commits(repo, lines, count)
   for i = 1, math.min(count, #repo.commits) do
     local commit = repo.commits[i]
-    lines[#lines + 1] = { left = { { ui.padded_icon("commit"), "muted" }, { commit[2] } }, right = { age(commit[1]) } }
+    lines[#lines + 1] = { left = { { ui.icon("commit"), "muted" }, { commit[2] } }, right = { age(commit[1]) } }
   end
 end
 
@@ -262,7 +258,7 @@ local function detail_lines(row, width)
   end
   if row.repo then
     local repo = row.repo
-    lines[1] = { left = { { ui.padded_icon("branch"), "accent" }, { repo.branch }, { sync(repo) .. "  ", "accent" },
+    lines[1] = { left = { { ui.icon("branch"), "accent" }, { repo.branch }, { sync(repo) .. "  ", "accent" },
       repo.dirty > 0 and { repo.dirty .. " changed", "warning" } or { "clean", "success" } } }
     commits(repo, lines, #repo.files > 0 and 3 or 4)
     if #repo.files > 0 then
@@ -276,21 +272,21 @@ local function detail_lines(row, width)
     end
   elseif row.session then
     local session = row.session
-    lines[1] = { left = { { ui.padded_icon("folder"), "accent" }, { tilde(session.cwd) },
-      { session.branch ~= "" and "  " .. ui.padded_icon("branch") .. session.branch or "", "muted" } },
+    lines[1] = { left = { { ui.icon("folder"), "accent" }, { tilde(session.cwd) },
+      { session.branch ~= "" and "  " .. ui.icon("branch") .. session.branch or "", "muted" } },
       right = { age(session.time) } }
-    if session.prompt ~= "" then text("› " .. session.prompt, "muted", 4) end
+    if session.prompt ~= "" then text(G.prompt + session.prompt, "muted", 4) end
   else
     local command, info = row.command, row.command.info
     if command.description ~= "" then text(command.description, "text", 2) end
     if command.run ~= "" then lines[#lines + 1] = { left = { { "$ ", "accent" }, { command.run } } } end
     if command.cwd ~= "" then
-      lines[#lines + 1] = { left = { { ui.padded_icon("folder"), "accent" }, { tilde(command.cwd) },
+      lines[#lines + 1] = { left = { { ui.icon("folder"), "accent" }, { tilde(command.cwd) },
         { info and "  " .. count(info.dirs, "folder", "folders") .. " · " .. count(info.files, "file", "files") or "", "muted" } } }
     end
     for _, entry in ipairs(info and info.recent or {}) do
       if #lines >= card_height - 2 then break end
-      lines[#lines + 1] = { left = { { ui.padded_icon(entry[3] and "folder" or "file"), "muted" }, { entry[2], "muted" } },
+      lines[#lines + 1] = { left = { { ui.icon(entry[3] and "folder" or "file"), "muted" }, { entry[2], "muted" } },
         right = { age(entry[1]) } }
     end
   end
