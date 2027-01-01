@@ -142,7 +142,7 @@ def load_config():
             raise ConfigError(f"{CONFIG}: agents[{i}] needs a 'run' value")
         if installed(str(a["run"])):
             agents.append({"name": str(a.get("name") or a["run"]), "run": str(a["run"]),
-                           "program": program_of(a["run"]), "resume": str(a.get("resume") or "")})
+                           "program": program_of(a.get("program") or a["run"]), "resume": str(a.get("resume") or "")})
     legacy = repos.get("command")         # older configs: repositories.command
     if legacy and not any(a["run"] == legacy for a in agents):
         agents.insert(0, {"name": str(legacy).split()[0], "run": str(legacy), "program": program_of(legacy)})

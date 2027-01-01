@@ -27,6 +27,9 @@ menu:
   #     run: claude
   #   - name: codex
   #     run: codex --full-auto
+  #   - name: claude-work       # a wrapper whose program name doesn't say which harness it is:
+  #     run: claude-work
+  #     program: claude         # the icon follows this
 
   # Recent Claude Code and Codex sessions; pick one to resume it in its folder.
   sessions:
