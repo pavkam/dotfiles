@@ -567,7 +567,7 @@ class Identity(Cluster):
         self.assertIn("Run this from an agent in a Rex pane", self.run_mesh("b", "join", "--role", "x", "--description", "Check the release", error=True)["error"])
         self.assertIn("full UUID", self.join("b", "lost", "--from", "inbox", error=True)["error"])
         self.pane("b", "lost").change(app="vim")
-        self.assertIn("No active Codex or Claude", self.join("b", "lost", error=True)["error"])
+        self.assertIn("No active coding agent", self.join("b", "lost", error=True)["error"])
 
 
 class Delivery(Cluster):
