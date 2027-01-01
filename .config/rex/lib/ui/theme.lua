@@ -438,6 +438,7 @@ for kind, glyphs in pairs({
   powerline_right = { 0xE0B0, "›", ">", before = 0, after = 0 }, powerline_left = { 0xE0B2, "‹", "<", before = 0, after = 0 },
   chevron_left = { "‹", "‹", "<" }, chevron_right = { "›", "›", ">" }, paste = { 0xF0EA, "⎘", "p" },
   info_mark = { "ℹ", "ℹ", "i" }, cross_mark = { "✗", "✗", "x" }, triangle_up = { "▲", "▲", "!" }, rex_host = { 0xF0E7, "ϟ", "!" },
+  image = { 0xF03E, "▨", "I" },
 }) do ui.register_icon(kind, glyphs[1], glyphs[2], glyphs[3], glyphs) end
 
 local icon_set

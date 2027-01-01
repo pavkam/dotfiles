@@ -11,6 +11,7 @@ The originating pane supplies an optional `pane_program` alongside its agent and
 | `plugins/tasks/init.lua` | Rex | Actions (`open_tasks`, `task_tracker`, `agent_message`, `task_master`…), board resolution, opening panes |
 | `plugins/tasks/viewer.lua`, `messages.lua` | Rex | The live board viewer (Progress, History and Ready), record details and agent messages |
 | `plugins/tasks/limits.lua` | Rex | The card that edits time limits, and how durations are read and written |
+| `plugins/tasks/images.lua` | Rex | Pictures in the viewer: what the clipboard or a pasted path gives, the `attach_image` and `attachment` requests, and the cached copy that Leaf opens (`dot.tools.clipboard` reads the clipboard) |
 | `plugins/tasks/store.lua` | Rex | Request deadlines and error messages shared by the viewer and the Tasks API |
 | `plugins/tasks/project` | Python | The command that agents run, linked to `~/.local/bin/project` |
 | `backend/rexbackend/tasks/` | [Python backend](backend.md) | The store, run as `python3 <backend> tasks …` where the board lives |
@@ -23,6 +24,7 @@ The store package, one module per concern:
 | `engine`, `scheduling`, `coordination`, `timeline`, `values` | Board logic, one locked snapshot per request |
 | `restructure` | Merging projects and lanes and compacting a project: items change parent with their IDs, a lane or project is replaced by a structural marker, and events are rewritten or purged |
 | `files`, `jsonx` | The board on disk: `.tasks/` JSON documents in the exact bytes the earlier Lua store wrote, a redo journal, symlink-safe paths |
+| `attachments`, `clipboard` | Images as artifacts: validation by content, the files in `.tasks/.attachments/`, parts for a link with small requests, and the image on the clipboard of the computer that runs `project attach --clipboard` |
 | `repository` | Which board a directory uses, and the repository identity cross-host boards share |
 | `boards` | Which board a pane opens, and the boards offered to choose from (`--boards`) |
 | `remote` | Boards on other computers over mesh |
@@ -96,7 +98,7 @@ sequenceDiagram
 - A request has an ID. When a reply is lost, the daemon asks again with the same ID and the hub returns the first result. A daemon that stops first finishes the requests it has. Only one that is killed can forget a request, and then a change can happen twice. The caller gives up after 14 seconds.
 - A long poll becomes several of 6 seconds, because one reply over mesh has 12.
 - The daemon replies `away` when nothing was sent and `lost` when a change may have happened.
-- A reply has to fit one mesh frame of 1 MiB.
+- A reply has to fit one mesh frame of 1 MiB. Images go in parts, see [Attached images](#attached-images).
 - `remote.notify` hands notices to the local daemon, which puts them into the agent's Mesh mailbox as `project@<hub>`, at most 10 in five minutes for one agent.
 
 ### Task assignments and decisions
@@ -138,6 +140,14 @@ sequenceDiagram
 - **A lost reply:** a write is sent again only when it surely never ran: ssh is not installed or had no session, by its own log (`ssh -E`, which the other computer can't write to), or the far side named a missing python3 or backend before it ran anything. An exit code alone, such as 75, 127 or 255, proves nothing. After any other end without a whole reply it fails with "Check the board before you repeat a change" and goes nowhere else. The comment editor sends a request ID, so that repeating it by hand makes one comment. The board remembers the last 200 of these.
 - A shipped store ships itself onward (a request from an SSH host to the master), so the zipapp carries `boot.py`.
 
+## Attached images
+
+An image is an ordinary artifact of kind `image` with the location `attachment:<stored name>`, and its bytes live outside the journaled documents in `.tasks/.attachments/<16 hex of the SHA-256>-<name>` on the board host. `attach_image` runs under the board lock like every write: it checks the item and version, the magic bytes (PNG, JPEG, GIF, WebP, BMP, TIFF, HEIC; an SVG and the rest are refused), the 20 MiB per image and 200 MiB per board limits, writes the file, and only then adds the artifact, removing a new file when that fails. `files.classify` knows `.attachments` as a directory that is neither an item nor an error, and the scanner refuses it when it is a link. A new board's `.gitignore` of `*` covers it, and the folder has its own.
+
+Files that lose their last reference are named in `Board.swept` by `detach`, `delete` and `compact` and removed after the change has been published (`files.transaction`), so a failed request never loses an image. A compaction also clears files no artifact names and stale uploads older than an hour. Merges only move artifacts. Readers never see the bytes in lists: `artifacts` and `screen` rows carry `attachment: {name, size, mime}`. The `attachment` read returns the bytes, whole or as a slice with `offset` and `length`.
+
+Big images and small links. Over SSH (plain panes and the master) an image is one request in, and one reply out, with `transport.ssh_timeout` growing with its size. One mesh frame and one Rex action (1 MiB of arguments) are smaller than the 28 MB of a 20 MiB image, so `attachments.parts` cuts such a request into `attachment_part` pieces that the board appends to `.attachments/.incoming-<upload>` (a piece may be repeated, one out of order is refused), then finishes with `attach_image` naming the `upload`. `remote.forward` does this for boards on other computers and reassembles a read from slices, and `project attach` and `project attachment` do it toward Rex.
+
 ## Restructuring a board
 
 `merge_projects`, `merge_lanes` and `compact` change the shape of a board in one transaction, so they use the same lock, journal and forwarding as any write. Three pieces of the store exist for them:
@@ -176,6 +186,7 @@ A request that changes reminders, and any wait or poll, makes sure the board's c
 - `backend/tests/test_tasks_mesh.py`: one board for agents on two computers, with two real daemons and clones, and what another computer cannot do.
 - `backend/tests/test_tasks_assignments.py` covers reservations, decision versions, mailbox identity, retries and phone replies after inbox expiry.
 - `backend/tests/test_tasks_timeouts.py`: every step of a time limit at a controlled time, settings and permissions, delivery, and real clocks beside an older one and after an update.
+- `backend/tests/test_tasks_attachments.py`: image storage, formats, limits, housekeeping on detach, delete, compact and merge, parts, and the clipboard tools (fakes).
 - `backend/tests/test_tasks_restructure.py`: merging, compacting and lane leads on real boards, including the files they leave.
 - `backend/tests/test_tasks_*.py`: files and JSON bytes, the engine on historical boards, coordination and reminders (including the detached clock), discovery, repository location and identity.
 - `tests/tasks.py`, `tests/task_*.py`: the CLI end to end, with faked `ssh` and `rex` for transport and masters.

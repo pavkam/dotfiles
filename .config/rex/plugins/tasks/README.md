@@ -103,6 +103,36 @@ or **Ctrl+S** saves and **Esc** cancels. If someone else changed the record in t
 meantime, press **Ctrl+R** to load it. The card keeps what you typed.
 [Time limits](#time-limits) says what happens when one passes.
 
+### Images
+
+Attach a picture to a project, lane or task as an artifact of kind `image`. Select the record
+in Progress, open its Details or its **Artifacts** tab, then do either:
+
+- **Ctrl+P → Attach image from clipboard.** The viewer reads the picture on the clipboard
+  (PNG, or anything else the clipboard offers, such as JPEG or a screenshot's TIFF), sends it to the
+  board and says `Attached image (1.2 MB, 800x600) to task #12`. On the Artifacts tab the new
+  artifact is selected. It reads the clipboard of the computer that the viewer runs on,
+  which for a bundled viewer on another Rex host is that host, and needs `osascript` on a Mac,
+  `wl-paste` on Wayland or `xclip` on X11. A clipboard without a picture, a picture over 20 MiB
+  and a board that refuses it (not an image, 200 MiB of pictures on the board) each give a
+  notice, and nothing is attached.
+- **Paste or drop a file.** A paste in the list or in Details whose text is the path of a
+  picture file attaches that file: a plain path, a quoted or backslash-escaped path, a
+  `file://` URL, or several of them on separate lines, as Finder and terminals produce when you
+  drop files. Any other paste is text and filters the list. Comments are edited in their own
+  pane, where a pasted path stays text.
+
+**Artifacts** shows a picture with the image icon and its size, dimensions and type in place of a
+location. **Enter** opens the artifact; there **Enter** or **O** opens the picture beside the viewer
+with Leaf (`leaf open`), so Leaf has to be installed. The picture comes
+from `.tasks/.attachments/` when the board is on this computer, and otherwise from the board host
+into `~/.cache/rex/tasks-attachments/` (or `$XDG_CACHE_HOME/rex/tasks-attachments/`), where it
+stays for the next time. Without Leaf the notice names the saved file.
+
+The bytes of a picture are stored on the board host, see [Repository storage](#repository-storage).
+A picture travels with the request as base64, so the viewer gives `attach_image` and `attachment` 90
+seconds instead of 20.
+
 ### Questions for you
 
 Press **F9** in Progress or choose **Tasks: Decisions** in Rex. A separate pane
@@ -679,7 +709,18 @@ project tasks PROJECT --lane LANE --status todo
 | `move` | The task's owner, when someone else moves it, except to integrating. The lead of the lane, or the project lead, when the owner returns it. Both leads, when the owner blocks it |
 | `finish` | Every member |
 
-`merge`, `merge-lanes` and `compact` tell nobody. `show` adds the mesh address of the lead, the members and whoever asked a question, and lists each lane with its lead. `project --help` lists all commands.
+`merge`, `merge-lanes`, `compact`, `attach` and `attachment` tell nobody. `show` adds the mesh address of the lead, the members and whoever asked a question, and lists each lane with its lead. `project --help` lists all commands.
+
+### Images
+
+```sh
+project attach ID FILE [FILE …] [--title T] [--description D]   # image files of a project, lane or task
+project attach ID --clipboard                                   # the image on this computer's clipboard
+project attach ID - [--name NAME]                               # image bytes on standard input, NAME defaults to stdin.png
+project attachment ARTIFACT [--output PATH]                     # save an attached image, print its path
+```
+
+`attach` uploads the images to the board (see [Attached images](#attached-images)) and prints the artifact with its `attachment` details. Several files print `{attached: […]}`, and all are checked before the first is sent. A file that is not an image is refused with a hint to attach it by location (`project submit` or `project api attach … location=…`). `--clipboard` reads the computer the command runs on: `pngpaste` or the macOS pasteboard (a TIFF becomes a PNG), `wl-paste` on Wayland or `xclip` on X11. Without an image there it fails with a clear error. `attachment` saves the image to `PATH` (a file, or a folder; the default is the stored name in the current folder), so that an agent can look at it. Artifact IDs are in `project show`, where each image has its name and size.
 
 ### Operations
 
@@ -716,7 +757,10 @@ acknowledgements belong to the caller's block.
 | `reminders`, `cancel_reminder` | List by `project` with optional paging. Each row includes its status, recipient count and confirmed agent delivery count. Cancel a scheduled reminder by its reminder `id`. |
 | `ack` | `cursor` is the last processed inbox event ID. Marks matching events through that ID as read for this block. Supply `project` to acknowledge only that project. Retrying is safe. |
 | `attach` | Item `id`, `location`, optional `title`, `kind`, `description`, `version`. The same item and location identify an artifact. Identical writes keep its ID, author and version. Changed metadata records an attributed edit. |
-| `artifacts`, `detach` | List with `id` and optional paging. Detach with the owning item’s `id`, the `artifact` ID and optional item `version`. The audit history retains the reference. |
+| `artifacts`, `detach` | List with `id` and optional paging. Detach with the owning item’s `id`, the `artifact` ID and optional item `version`. The audit history retains the reference. Image artifacts carry `attachment: {name, size, mime}` (no bytes, and `missing` when the file is not on this board). Detaching removes the image file once no artifact names it. A location that starts with `attachment:` belongs to images, and `attach` refuses it. |
+| `attach_image` | Item `id` (project, lane or task), `name` (the original file name), `data` (the image as base64), optional `title` (default `name`), `description` and `version`. Creates the artifact `kind=image`, `location=attachment:<stored name>` and stores the bytes on the board’s computer under [`.attachments/`](#attached-images). Returns the artifact and `attachment: {name, size, mime, width, height}` (the pixels only for PNG, JPEG and GIF). An image of the same bytes on the same item is the same artifact. Team rules for `attach` apply. Instead of `data`, a large image can name an `upload` that `attachment_part` filled. |
+| `attachment` | Image artifact ID in `artifact` and optionally its item in `id`. Returns `{name, size, mime, data}` with the image as base64, for a viewer on another computer. With `offset` and `length` (bytes) it returns that slice with its `offset`, and `size` stays the whole size. An artifact that is not an attached image is an error. |
+| `attachment_part` | `upload` (16 to 80 letters, digits or hyphens that you choose), `offset` and `data` (base64, at most 1 MiB decoded). Adds the next part of an image that is too big for one request, and answers `{upload, size}`. A part can be sent again, and a part out of order is refused. Finish with `attach_image` and the same `upload`. Unfinished uploads go after an hour. |
 | `depend`, `undepend` | `id` is the waiting item. `requires` is its prerequisite. Link two tasks or two projects. Adding or removing the same edge twice is safe. |
 | `dependencies` | `id`, optional `limit`, `cursor`. Lists direct and inherited prerequisites with their satisfaction and current state. |
 | `history` | Optional `id`, `limit`, `cursor`. Project and lane histories include their descendants. A task history includes its comments. Omit the ID for changes across all remaining projects. |
@@ -932,6 +976,7 @@ reads, claims and writes. The Rex client receives the results.
   12/17/lane.json
   12/17/23/task.json
   12/17/23/comments/24.md
+  .attachments/0123456789abcdef-shot.png
 ```
 
 Directory names and comment filename stems are positive integer IDs unique
@@ -947,10 +992,19 @@ and projects removed directly on disk are excluded from the viewer and event
 queries. Reading a board does not purge those archives.
 
 To copy or version a board, include its numbered directories, `.board.json`
-(coordination state, time limits, links and cursors) and `.history/` (audit events). The tracker
+(coordination state, time limits, links and cursors), `.history/` (audit events) and `.attachments/` (the images that artifacts name; a copy without it shows them as missing). The tracker
 locks the board during a request and finishes an interrupted file transaction
 on the next access. Keep `.lock`, `.clock`, `.clock-2` and `.pending.json` local. Newly
-created boards are Git-ignored by default.
+created boards are Git-ignored by default, and `.attachments/` has a `.gitignore` of its own, because its files are binary.
+
+### Attached images
+
+An image is an ordinary artifact of kind `image` whose location is `attachment:<stored name>`. The bytes live only on the board’s computer, in `.tasks/.attachments/<first 16 hex of the SHA-256>-<name>`. The name is the original one cut to at most 60 characters of `A-Za-z0-9._-`, with the extension of what the bytes are. The same bytes are one file, however often and under whichever name they are attached. The board writes the file before it saves the artifact, outside its journal, and never leaves one behind when the request is refused.
+
+- **Accepted** by content, whatever the name says: PNG, JPEG, GIF, WebP, BMP, TIFF and HEIC, up to 20 MiB each and 200 MiB for all images of a board. An SVG is refused, because it can hold scripts, and so is anything else (`Not an image`).
+- **Removed** when no artifact names the file any more: by `detach`, by `delete` of the project, and by `compact`, which also clears files that nothing names. `merge_projects` and `merge_lanes` keep the files, because the artifacts move with their items.
+- **Read** with the `attachment` operation, also from another computer, or `project attachment`. Every list of artifacts (`show`, the screen tab, history, search) shows an image with its name, size and type and never sends the bytes.
+- **Over the wire.** Over SSH and the Tasks master an image is one request of up to 28 MB, and the waiting time grows with its size. A mesh frame is smaller, so the store sends an image to a board on another computer in parts of 384 KiB (`attachment_part`, then `attach_image`) and reads it back the same way. `rex do` takes 1 MiB of arguments at most, so `project attach` and `project attachment` work in such parts too. A board can only be read and written by a backend that knows these operations.
 
 ## Development
 

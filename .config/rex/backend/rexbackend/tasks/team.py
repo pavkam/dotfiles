@@ -350,7 +350,7 @@ def transition(t, group, item, args, is_lead, delegated=False):
 
 def guard(t, op, args):
     """Apply team rules also to ordinary tracker writes, including bulk operations."""
-    if op in ("watch", "unwatch", "ack", "claim"):
+    if op in ("watch", "unwatch", "ack", "claim", "attachment_part"):
         return
     if op == "create":
         if args.get("kind") == "project":
@@ -384,7 +384,7 @@ def guard(t, op, args):
             fail("Team comments are append-only. Post a follow-up")
         if item["kind"] == "task":
             return transition(t, group, item, args, is_lead, delegated)
-    if op in ("attach", "detach") and item["kind"] == "task":
+    if op in ("attach", "detach", "attach_image") and item["kind"] == "task":
         if item["status"] not in ("in progress", "blocked") or not item["owner_block"]:
             fail("Return work to in progress before changing deliverables")
         if item["owner_block"] == t.block and member(t, group).get("role") == "builder":

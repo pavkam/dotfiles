@@ -1,12 +1,16 @@
 """The project command as agents run it: real panes, the real board store and a real mesh daemon. Only rex is fake."""
 import json
+import os
+import subprocess
 import sys
 import time
+import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from mesh_rig import BACKEND, REPO, REX, Cluster  # noqa: E402
+from test_tasks_attachments import png  # noqa: E402
 
 PROJECT = REPO / ".config/rex/plugins/tasks/project"
 # The Tasks action, as init.lua runs it: the store with the label of the target pane. The rest is the Rex of the mesh tests.
@@ -20,7 +24,13 @@ block, action = args[args.index("-b") + 1], args[args.index("-b") + 2]
 assert args[args.index("-s") + 1] == block and action == "task_tracker", args
 if "--args" in args:
     assert args[-1] == "-"
-    request = json.load(sys.stdin)
+    raw = sys.stdin.read()
+    # The real Rex takes 1 MiB of arguments at most.
+    if len(raw) > 1024 * 1024:
+        sys.exit("Error: the arguments are too large to send: the request is %d KiB, and the server accepts at most 1024 KiB" % (len(raw) // 1024))
+    request = json.loads(raw)
+    with (Path(os.environ["HOME"]) / "operations").open("a") as log:
+        print(request["op"], file=log)
 else:
     pairs = [a.split("=", 1) for a in args[args.index("--json") + 1:]]
     request = {k: int(v) if v.isdigit() else v for k, v in pairs}
@@ -386,7 +396,151 @@ class ProjectCommand(Cluster):
         self.assertNotIn("comments", self.project(lead, "show", moved))
         self.assertEqual(len(self.project(lead, "tasks", target)), 3)
 
+    def test_images_are_attached_from_files_standard_input_and_the_clipboard(self):
+        self.join("a", "agent-lead")
+        lead = "agent-lead"
+        task = self.task(lead)
+        shot = self.root / "shot.png"
+        shot.write_bytes(png(6, 4))
+        row = self.project(lead, "attach", task, shot, "--description", "The error")
+        self.assertEqual((row["kind"], row["title"], row["description"], row["item"]), ("image", "shot.png", "The error", task))
+        self.assertEqual({k: row["attachment"][k] for k in ("size", "mime", "width", "height")},
+                         {"size": len(png(6, 4)), "mime": "image/png", "width": 6, "height": 4})
+        again = self.project(lead, "attach", task, shot)
+        self.assertEqual(again["id"], row["id"])
+        other = self.root / "other.png"
+        other.write_bytes(png(9, 9))
+        many = self.project(lead, "attach", task, other, shot, "--description", "Both")
+        self.assertEqual([r["title"] for r in many["attached"]], ["other.png", "shot.png"])
+        self.assertIn("--title names one image", self.project(lead, "attach", task, other, shot, "--title", "x", error=True))
+        self.assertEqual(self.project(lead, "attach", task, other, "--title", "Renamed")["title"], "Renamed")
+
+        shown = self.project(lead, "show", task)["artifacts"]
+        self.assertEqual(sorted(a["attachment"]["size"] for a in shown), sorted([len(png(6, 4)), len(png(9, 9))]))
+        self.assertTrue(all(set(a["attachment"]) == {"name", "size", "mime"} for a in shown))
+        human = self.pane("a", lead).run([sys.executable, PROJECT, "--repository", self.repo, "show", task, "--human"],
+                                         self.env("a", REX_BLOCK=self.pane("a", lead).block, STORE=str(BACKEND)))
+        self.assertIn(shown[0]["attachment"]["name"] + " (", human.stdout)
+
+    def run_project(self, agent, *args, data=None, cwd=None, **env):
+        """The command run outside the pane, for what has to carry bytes."""
+        pane = self.pane("a", agent)
+        return subprocess.run([sys.executable, PROJECT, "--repository", self.repo, *map(str, args)], input=data,
+                              capture_output=True, cwd=cwd or self.root,
+                              env={**self.env("a", REX_BLOCK=pane.block, STORE=str(BACKEND)), **env})
+
+    def task(self, agent):
+        project = self.project(agent, "create", "Shots")["id"]
+        lane = self.project(agent, "lane", project, "Ui")["id"]
+        return self.project(agent, "task", lane, "Fix")["id"]
+
+    def test_image_bytes_come_from_standard_input_and_go_to_a_file(self):
+        self.join("a", "agent-lead")
+        task = self.task("agent-lead")
+        data = png(11, 3)
+        done = self.run_project("agent-lead", "attach", task, "-", "--name", "pasted.png", "--title", "Pasted", data=data)
+        row = json.loads(done.stdout)
+        self.assertEqual((done.returncode, row["title"], row["attachment"]["width"]), (0, "Pasted", 11))
+        self.assertTrue(row["attachment"]["name"].endswith("-pasted.png"))
+        self.assertEqual(json.loads(self.run_project("agent-lead", "attach", task, "-", data=png(2, 2)).stdout)["title"], "stdin.png")
+        bad = self.run_project("agent-lead", "attach", task, "-", data=b"plain text")
+        self.assertEqual((bad.returncode, "Not an image" in json.loads(bad.stdout)["error"]), (2, True))
+        both = self.run_project("agent-lead", "attach", task, "-", "--description", "-", data=b"x")
+        self.assertIn("Only one argument can read from stdin", json.loads(both.stdout)["error"])
+
+        work = self.root / "work"
+        work.mkdir()
+        saved = json.loads(self.run_project("agent-lead", "attachment", row["id"], cwd=work).stdout)
+        self.assertEqual((saved["path"], saved["size"], saved["mime"]), (str(work / row["attachment"]["name"]), len(data), "image/png"))
+        self.assertEqual(Path(saved["path"]).read_bytes(), data)
+        target = self.root / "seen.png"
+        self.assertEqual(json.loads(self.run_project("agent-lead", "attachment", row["id"], "--output", target).stdout)["path"],
+                         str(target))
+        self.assertEqual(target.read_bytes(), data)
+        self.assertEqual(json.loads(self.run_project("agent-lead", "attachment", row["id"], "--output", work / "x.png").stdout)["name"],
+                         row["attachment"]["name"])
+        self.assertEqual((work / "x.png").read_bytes(), data)
+        human = self.run_project("agent-lead", "attachment", row["id"], "--output", target, "--human")
+        self.assertIn("saved", human.stdout.decode())
+        missing = json.loads(self.run_project("agent-lead", "attachment", 999, "--output", target).stdout)
+        self.assertEqual(missing["error"], "No matching artifact")
+        link = self.project("agent-lead", "api", "attach", f"id={task}", "location=notes.txt")
+        self.assertIn("not an attached image", self.project("agent-lead", "attachment", link["id"], error=True))
+
+    def test_a_big_image_is_sent_in_parts_that_rex_accepts(self):
+        self.join("a", "agent-lead")
+        task = self.task("agent-lead")
+        operations = self.root / "operations"
+        before = operations.read_text().split()
+        small = self.root / "small.png"
+        small.write_bytes(png(5, 5))
+        self.project("agent-lead", "attach", task, small)
+        self.assertEqual(operations.read_text().split()[len(before):], ["attach_image"])
+        big = self.root / "big.png"
+        data = png(extra=os.urandom(1_200_000))
+        big.write_bytes(data)
+        count = len(operations.read_text().split())
+        row = self.project("agent-lead", "attach", task, big)
+        self.assertEqual(row["attachment"]["size"], len(data))
+        made = operations.read_text().split()[count:]
+        self.assertEqual(made, ["attachment_part"] * 4 + ["attach_image"])
+        count = len(operations.read_text().split())
+        saved = self.root / "back.png"
+        self.project("agent-lead", "attachment", row["id"], "--output", saved)
+        self.assertEqual(saved.read_bytes(), data)
+        self.assertEqual(operations.read_text().split()[count:], ["attachment"] * 4)
+        stored = self.repo / ".tasks/.attachments"
+        self.assertEqual([p.name for p in stored.iterdir() if p.name.startswith(".incoming")], [])
+
+    def test_only_images_are_uploaded_and_problems_are_named_before_anything_is_sent(self):
+        self.join("a", "agent-lead")
+        task = self.task("agent-lead")
+        good = self.root / "good.png"
+        good.write_bytes(png())
+        notes = self.root / "notes.txt"
+        notes.write_text("hello")
+        message = self.project("agent-lead", "attach", task, good, notes, error=True)
+        self.assertTrue(message.startswith(f"{notes}: Not an image."), message)
+        self.assertIn("project submit TASK LOCATION --evidence TEXT", message)
+        self.assertEqual(self.project("agent-lead", "show", task).get("artifacts"), None)
+        svg = self.root / "a.svg"
+        svg.write_text("<svg></svg>")
+        self.assertIn("SVG is not accepted", self.project("agent-lead", "attach", task, svg, error=True))
+        self.assertIn("No such file", self.project("agent-lead", "attach", task, self.root / "none.png", error=True))
+        self.assertIn("Give image files", self.project("agent-lead", "attach", task, error=True))
+        self.assertIn("Give image files", self.project("agent-lead", "attach", task, good, "--clipboard", error=True))
+        self.assertIn("No matching item #999", self.project("agent-lead", "attach", 999, good, error=True))
+        huge = self.root / "huge.png"
+        with huge.open("wb") as handle:
+            handle.truncate(21 * 2 ** 20)
+        self.assertIn("larger than 20 MiB", self.project("agent-lead", "attach", task, huge, error=True))
+        self.assertFalse((self.repo / ".tasks/.attachments").exists())
+
+    @unittest.skipIf(sys.platform == "darwin", "the fake clipboard tool is for X11")
+    def test_the_clipboard_image_of_this_computer_is_attached(self):
+        self.join("a", "agent-lead")
+        task = self.task("agent-lead")
+        self.executable("xclip", r"""
+import os, sys
+from pathlib import Path
+home = Path(os.environ["HOME"])
+held = (home / "clipboard").read_bytes() if (home / "clipboard").exists() else b""
+if "TARGETS" in sys.argv:
+    sys.stdout.write("TARGETS\nUTF8_STRING\n" + ("image/png\n" if held else ""))
+elif held and "image/png" in sys.argv:
+    sys.stdout.buffer.write(held)
+else:
+    sys.exit(1)
+""")
+        env = {"DISPLAY": ":0"}
+        message = self.project("agent-lead", "attach", task, "--clipboard", error=True, **env)
+        self.assertIn("holds no image", message)
+        (self.root / "clipboard").write_bytes(png(8, 8))
+        row = self.project("agent-lead", "attach", task, "--clipboard", "--title", "Paste", **env)
+        self.assertEqual((row["title"], row["attachment"]["width"], row["attachment"]["mime"]), ("Paste", 8, "image/png"))
+        self.assertTrue(row["attachment"]["name"].endswith("-clipboard.png"))
+        self.assertIn("no clipboard tool", self.project("agent-lead", "attach", task, "--clipboard", error=True))
+
 
 if __name__ == "__main__":
-    import unittest
     unittest.main()

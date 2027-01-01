@@ -121,6 +121,26 @@ describe("Tasks palette actions", function()
     assert.has_error(get, "Task board unavailable")
   end)
 
+  it("passes a picture to the board like any other write, with time to send it", function()
+    local fake = client({})
+    local action = fake.actions.task_tracker
+    assert.are.same({ "string?", "string?", "integer?" }, { action.args.name, action.args.data, action.args.artifact })
+    local ctx = { block_id = fake.pane.block_id }
+    fake.tracker = function() return { ok = true, stdout = json.encode({ id = 41, kind = "image" }) } end
+    action.run(ctx, { op = "attach_image", id = 8, name = "plan.png", data = "iVBORw0KGgo=", title = "Plan",
+      description = "Bed plan", version = 7 })
+    assert.are.same({ "attach_image", 8, "plan.png", "iVBORw0KGgo=", "Plan", "Bed plan", 7 },
+      { fake.request.op, fake.request.id, fake.request.name, fake.request.data, fake.request.title,
+        fake.request.description, fake.request.version })
+    -- The ceiling of 28 seconds for an action does not cut a picture short.
+    assert.is_true(fake.timeout > 28)
+    action.run(ctx, { op = "attachment", artifact = 31, id = 8 })
+    assert.are.same({ "attachment", 31, 8 }, { fake.request.op, fake.request.artifact, fake.request.id })
+    assert.is_true(fake.timeout > 28)
+    action.run(ctx, { op = "attach", id = 8, location = "/tmp/x" })
+    assert.is_true(fake.timeout <= 28)
+  end)
+
   it("passes the merge, compact and lane lead operations to the board like any other write", function()
     local fake = client({})
     local action = fake.actions.task_tracker

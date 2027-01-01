@@ -1,5 +1,5 @@
 """Per-block subscriptions and read positions, project coordinators, and artifacts."""
-from . import timeline
+from . import attachments, timeline
 from .values import copy, event_record, events, fail, first, has_control, is_int, item_record, next_id, number, \
     pair, trim, version
 
@@ -249,7 +249,9 @@ def artifact(t, op, args):
     items = rows(t.db, "artifacts")
     if op == "artifacts":
         shown = [artifact_record(row) for row in items if row.get("item") == item["id"] and not removed(row)]
-        return t.page(shown, args)
+        page = t.page(shown, args)
+        attachments.decorate(t, page["items"])
+        return page
     version(item, args)
     if op == "detach":
         aid = number(args.get("artifact"), "artifact")
@@ -260,8 +262,13 @@ def artifact(t, op, args):
             row["pane_program"] = t.pane_program
             row["removed"], row["agent"], row["block_id"], row["pane_name"] = 1, t.agent, t.block, first(t.pane_name, "")
             t.log(item, "detached", {"artifact": pair(aid, None), "location": pair(row.get("location"), None)})
+            if attachments.named(row.get("location")):
+                t.db.swept.add(attachments.named(row["location"]))
         return {"id": aid, "item": item["id"], "removed": True}
     location = text_field(args.get("location"), "location")
+    if location.startswith(attachments.LOCATION) and not args.get("_image"):
+        fail("Locations that start with %s belong to attached images. Attach an image with attach_image"
+             % attachments.LOCATION)
     old, index = find(items, "location", location, "item", item["id"])
     if old is not None:
         old = artifact_record(old)

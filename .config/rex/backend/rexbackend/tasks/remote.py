@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from ..mesh import MAX_TEXT, MeshError, encode, hostname, service
 from ..mesh.boards import LIMIT
-from . import repository, system, transport
+from . import attachments, repository, system, transport
 from .values import Failure
 
 # One reply over mesh has a few seconds, so a longer wait asks again.
@@ -117,6 +117,10 @@ def forward(board, block, agent, request, viewer, pane):
         left = max(0, round(deadline - time.monotonic()))
         if request.get("timeout") is not None or request.get("op") == "wait":
             request["timeout"] = min(left, SLICE)
+        if attachments.needs_parts(request):
+            # One mesh frame is smaller than a big image. Each part is its own exchange, and a repeat of a part is safe.
+            result = attachments.parts(request, lambda part: exchange(host, {**envelope, "request": part}))
+            break
         result = exchange(host, envelope)
         if left <= SLICE or settled(request, result):
             break

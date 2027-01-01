@@ -6,13 +6,14 @@
     .tasks/<p>/<lane>/lane.json        lane and task; comments are Markdown with
     .tasks/<p>/<l>/<task>/task.json    JSON-scalar front matter
     .tasks/<p>/…/comments/<id>.md
+    .tasks/.attachments/<hash>-<name>  image bytes of image artifacts, outside the journal (attachments.py)
 """
 import errno
 import os
 import re
 import stat as stat_module
 
-from . import jsonx, system
+from . import attachments, jsonx, system
 from .values import DEFAULTS, ITEM_NULLABLE, Events, Failure, assign as _assign, fail, same as _same, trim
 
 AUXILIARY = (
@@ -34,6 +35,9 @@ class Board:
         # Items whose file moved to another directory, and events edited in place. Both must reach the disk.
         self.moved = set()
         self.rewritten = set()
+        # Stored images to remove, when no artifact names them once this request has been published.
+        self.swept = set()
+        self.sweep_all = False
         self.state = {key: [] for key in AUXILIARY}
         self.revision = 0
         self.previous_revision = 0
@@ -222,7 +226,7 @@ def classify(name):
     interpreted; links are never followed."""
     if name in (".board.json", ".pending.json", ".gitignore"):
         return "file", None
-    if name == ".history":
+    if name in (".history", attachments.DIR):
         return "dir", None
     if re.fullmatch(r"\.history/[^/]*\.json", name, re.S):
         return "history", None
@@ -627,6 +631,7 @@ def transaction(boardpath, write, fn):
                 validate(current, changes, disk.entries)
                 system.atomic(path + "/.pending.json", encode(changes))
                 publish(path, changes)
+            attachments.sweep(db, db.sweep_all)
         return result
 
     try:

@@ -1,4 +1,5 @@
 local ui = ui or dofile(rex.args.ui_path)
+local H = {} -- helpers used once, kept off the top level: Rex compiles a viewer as one function with a limit on locals
 local viewer_panes = ui:viewer_panes(rex)
 -- The store is the backend's tasks module on this machine: the checkout here,
 -- or the bundle's copy on another Rex host (ui points dot.backend at it). It
@@ -6,6 +7,7 @@ local viewer_panes = ui:viewer_panes(rex)
 local backend = require("dot.backend")
 local store = assert(loadfile(ui.plugin_dir() .. "store.lua"))(ui)
 local limits = dofile(ui.plugin_dir() .. "limits.lua")(ui)
+local images = dofile(ui.plugin_dir() .. "images.lua")(ui)
 store.read_pages = dofile(ui.plugin_dir() .. "pages.lua")
 local app, state
 -- Redirect detached resource views left open across a live reload.
@@ -97,19 +99,19 @@ local function pane_of(block)
   return { block = block, host = host, here = route.origin }
 end
 -- A generic agent ("shell") can be named by its pane label instead of a long title.
-local function block_label(block)
+function H.block_label(block)
   if block and block ~= "" then return ui.agent_pane(pane_of(block)) end
 end
 local generic_roles = { [""] = true, shell = true, agent = true, terminal = true }
 -- A short name for a person or agent: its agent label, else its pane label, else
 -- a pane name of at most 20 cells. The full pane name stays in record details.
-local function pane_actor(agent, name, block)
+function H.pane_actor(agent, name, block)
   local role = (agent or ""):gsub(" %(board%)$", "")
   if not generic_roles[role] then
     if named_pane(name) and name ~= role and ui.width(name) <= 20 then return name + G.sep + role end
     return role
   end
-  local label = block_label(block)
+  local label = H.block_label(block)
   if named_pane(label) and not generic_roles[label] then return label end
   if not named_pane(name) then return agent end
   if ui.width(name) <= 20 then return name end
@@ -130,7 +132,7 @@ end
 -- The plain name, for search, sorting and copying.
 local function actor_name(item, held)
   local agent, pane, block = contact_fields(item, held)
-  return pane_actor(agent, pane, block) or ""
+  return H.pane_actor(agent, pane, block) or ""
 end
 -- The agent as a view shows it. Options are those of ui.agent; `place` adds the
 -- computer that holds its pane.
@@ -145,7 +147,7 @@ local function agent_span(item, held, opts)
 end
 local function author_name(item) return actor_name(item) .. machine_suffix(item.block_id) end
 -- A block ID identifies a contact whose pane has no name of its own.
-local function contact_block(item)
+function H.contact_block(item)
   return not named_pane(item.pane_name) and { "  " .. G.sep .. "  " .. item.block_id, "muted" } or nil
 end
 
@@ -183,7 +185,7 @@ local feed_short = {
   ["Needs decision after the time limit"] = "Needs decision",
   ["Time limit notice not delivered"] = "Alert not delivered",
 }
-local function feed_line(e, w)
+function H.feed_line(e, w)
   local mark = feed_styles[e.category] or { glyph("lane"), "accent" }
   local who = agent_span(e, false, { style = "title", width = math.min(22, math.floor(w / 4)) })
   local clock = w >= 66 and ui.local_time(e.at, "%H:%M:%S")
@@ -201,7 +203,7 @@ local function feed_line(e, w)
 end
 
 local feed = ui.activity_feed{
-  hidden = true, render = feed_line, heading_height = ui.section_height,
+  hidden = true, render = H.feed_line, heading_height = ui.section_height,
   heading = function(self, w)
     return { title = "Activity" + G.sep + ui.fit_head(self.title, w - 13), style = "accent" }
   end,
@@ -310,7 +312,7 @@ end
 local function reader_body(reader)
   return ui.column{ ui.rule{ segments = board_location, icons = rex.args.icons }, reader }
 end
-local function layout_reader(self, _, height)
+function H.layout_reader(self, _, height)
   self.body[1].hidden = height < 3 or (not remote and not route.origin)
 end
 
@@ -345,7 +347,7 @@ local structure = dofile(ui.plugin_dir() .. "structure.lua")(ui, rex)
 local function assignee(item) return structure.short(item.assignee) end
 local function row_detail(item, style, width)
   if item.kind == "comment" then
-    return { agent_span(item, false, { place = true, style = style, width = width }), contact_block(item) }
+    return { agent_span(item, false, { place = true, style = style, width = width }), H.contact_block(item) }
   end
   local spans = { { summary(item), style } }
   if item.kind == "task" and item.owner_agent ~= "" then
@@ -542,7 +544,7 @@ end
 -- Compact (phone) rows: one line each, shallow indents instead of guides,
 -- and no number, byline or meter. The mark and its colour carry the status;
 -- Enter opens the full record. Only an overdue task adds a line for its next step.
-local function compact_tree_row(item, width, flat)
+function H.compact_tree_row(item, width, flat)
   local first = {}
   if not flat then
     first[1] = { item.kind == "lane" and "  " or item.kind == "task" and "      " or "", "divider" }
@@ -603,13 +605,13 @@ local function compact_tree_row(item, width, flat)
 end
 
 -- Where a row's fold arrow sits, counting the two-cell selection gutter.
-local function fold_arrow_column(item)
+function H.fold_arrow_column(item)
   if item.kind ~= "lane" then return 3 end
   return ui.compact() and 5 or 6
 end
 
 local function tree_row(item, width, flat)
-  if ui.compact() then return compact_tree_row(item, width, flat) end
+  if ui.compact() then return H.compact_tree_row(item, width, flat) end
   local branch = (item.last_child and glyph("tree_last") or glyph("tree_mid")) .. "─ "
   local guide = ""
   if not flat then
@@ -864,12 +866,12 @@ local history_actions = {
   ["time limit warning"] = { glyph("time"), "warning" }, ["time limit notice missed"] = { glyph("notification"), "danger" },
   ["time limit reset"] = { glyph("refresh"), "warning" },
 }
-local function history_subject(label, event, width)
+function H.history_subject(label, event, width)
   local symbol = history_kinds[event.kind] or glyph("task")
   if ui.width(symbol .. " " .. label) > width then label = "#" .. event.item end
   return symbol .. " " .. label
 end
-local function history_change(label, event)
+function H.history_change(label, event)
   local entry = history_actions[event.action]
   local status = event.changes.effective_status or event.changes.status
   if status and (event.action == "state" or event.action == "updated") then
@@ -885,8 +887,8 @@ local function title_case(text) return (text:gsub("^%l", string.upper)) end
 local history = ui.table{
   highlight_changes = true, wheel_select = true, center_empty = true, empty = "No history",
   columns = {
-    { title = "Item", value = event_item, min = 8, fit = 22, weight = 1, style = "accent", format = history_subject },
-    { title = "Change", value = event_change, min = 8, fit = 32, weight = 1, format = history_change },
+    { title = "Item", value = event_item, min = 8, fit = 22, weight = 1, style = "accent", format = H.history_subject },
+    { title = "Change", value = event_change, min = 8, fit = 32, weight = 1, format = H.history_change },
     { title = "When", key = "at", min = 8, fit = 23, weight = 1,
       format = function(at, _, width) return event_time(at, { width = width }) end },
     { title = "Agent", value = function(e) return actor_name(e) end, min = 11, min_columns = 60, fit = 32,
@@ -928,12 +930,23 @@ local scopes = ui.table{
     { title = "Repository", key = "repo", min = 10, tail = true, style = "accent" },
   },
 }
+-- A picture shows its size and type where a reference shows its location.
+function images.artifact_title(e)
+  return images.is_image(e) and glyph("image") .. " " .. e.title or e.title
+end
+function images.artifact_location(e)
+  if not images.is_image(e) then return e.location end
+  local attachment = type(e.attachment) == "table" and e.attachment or nil
+  local detail = attachment and images.detail_text(attachment) or ""
+  local kind = attachment and images.type_text(attachment.mime)
+  return kind and detail ~= "" and (detail + G.sep + kind) or detail ~= "" and detail or kind or e.location
+end
 local artifacts = ui.table{
   wheel_select = true, center_empty = true, empty = "No artifacts attached",
   columns = {
-    { title = "Artifact", key = "title", min = 10, weight = 2 },
+    { title = "Artifact", value = images.artifact_title, min = 10, weight = 2 },
     { title = "Kind", key = "kind", min = 7, style = "accent" },
-    { title = "Location", key = "location", min = 12, weight = 3, tail = true },
+    { title = "Location", value = images.artifact_location, min = 12, weight = 3, tail = true },
     { title = "Added by", value = author_name, min = 8,
       format = function(_, e, width) return { agent_span(e, false, { place = true, width = width }) } end },
   },
@@ -987,7 +1000,7 @@ local function command(request, viewer, source_label)
     (source_label or rex.args.source_label or "Agent Tasks") .. " (board)" }
   if viewer then args[#args + 1] = "--viewer" end
   return backend.command({ exec = rex.exec }, "tasks", args),
-    store.options(assert(rex.json.encode(request)), remote, request.timeout)
+    store.options(assert(rex.json.encode(request)), remote, request.timeout, request.op)
 end
 
 local function home_path(path)
@@ -1009,7 +1022,7 @@ end
 
 local decode
 -- Lane totals are independent of the screen and its long poll.
-local function poll_lane_totals()
+function H.poll_lane_totals()
   -- Remote boards would pay an SSH round trip per revision; they keep lane counts.
   local on_ready = state.tab == "ready"
   if remote or not (tree_active() or on_ready) or state.id or not state.revision or lane_totals_revision == state.revision then return false end
@@ -1081,7 +1094,8 @@ local function write_command(request)
       break
     end
   end
-  return command(request, request.op == "block" or request.op == "decide" or request.op == "set_limits", label)
+  return command(request, request.op == "block" or request.op == "decide" or request.op == "set_limits"
+    or request.op == "attach_image", label)
 end
 
 structure.env.command, structure.env.write_command, structure.env.decode = command, write_command, decode
@@ -1400,7 +1414,7 @@ local function event_value(key, value)
   local format = event_values[key] and event_values[key][2]
   return format and type(value) == "number" and format(value) or value
 end
-local function event_document(event, pane)
+function H.event_document(event, pane)
   local changes = event.changes
   -- The two sides of a handover, each with the harness its own event recorded.
   -- An older event has none, and what holds the task now says nothing about it.
@@ -1480,12 +1494,12 @@ if rex.args.event_id then
   local function render()
     next_time_change = math.huge
     local rows
-    rows, message = event_document(current, pane)
+    rows, message = H.event_document(current, pane)
     body:set_content(rows, true)
     return true
   end
   local event_view = ui.app{
-    body = reader_body(body), focus = body, on_layout = layout_reader,
+    body = reader_body(body), focus = body, on_layout = H.layout_reader,
     selection_value = function() return message or (body.value ~= "" and body:plain_text()) end,
     shortcuts = ui.reader_shortcuts{ title = "History" },
     on_tick = function(_, now)
@@ -1510,12 +1524,27 @@ local function open_entry(_, item)
   local artifact = tab == "artifacts"
   local label = (artifact and "Artifact #" or "File scope #") .. id
   local body = ui.rich_text{ word_wrap = true, max_width = 96 }
-  local location
+  local location, picture
   local function show(entry)
     location = entry and entry.id == id and (artifact and entry.location or entry.path)
+    picture = location and artifact and images.is_image(entry) and entry or nil
     local document
     if not location then
       document = { byline = artifact and "Artifact no longer attached" or "File scope no longer declared" }
+    elseif picture then
+      local attachment = type(entry.attachment) == "table" and entry.attachment or {}
+      local fields = { { icon = glyph("image"), label = "Size", value = images.size_text(attachment.size) } }
+      if attachment.width and attachment.height then
+        fields[#fields + 1] = { icon = glyph("total"), label = "Dimensions", value = attachment.width .. " x " .. attachment.height }
+      end
+      fields[#fields + 1] = { icon = glyph("log"), label = "Type",
+        value = images.type_text(attachment.mime) and (images.type_text(attachment.mime) + G.sep + attachment.mime)
+          or attachment.mime or "Image" }
+      fields[#fields + 1] = pane_field(entry)
+      document = { title = entry.title, byline = { { entry.kind, "accent" }, { "  " .. G.sep .. "  ", "info" },
+        agent_span(entry, false, { place = true }) }, fields = fields,
+        sections = { { title = "Description", paragraphs = entry.description ~= "" and { entry.description } or nil },
+          { paragraphs = { { { "Enter or O", "accent" }, { ": open image", "text" } } } } } }
     elseif artifact then
       document = { title = entry.title, byline = { { entry.kind, "accent" }, { "  " .. G.sep .. "  ", "info" },
         agent_span(entry, false, { place = true }) },
@@ -1536,8 +1565,52 @@ local function open_entry(_, item)
       self.body[2].hidden = height < 4 or (not remote and not route.origin)
     end,
     shortcuts = ui.reader_shortcuts{ title = label },
-    hints = { { "Esc", "Back", "muted", action = "quit" }, ui.refresh_hint },
+    hints = function()
+      local hints = { { "Esc", "Back", "muted", action = "quit" }, ui.refresh_hint }
+      if picture then table.insert(hints, 1, { "Enter", "Open image", "success", action = "open" }) end
+      return hints
+    end,
+    on_key = function(self, key, y)
+      if picture and (key == "open" or (key == "text" and (y == "o" or y == "O"))) then
+        if not self.viewing.pending then
+          self:notify("Opening image…", "progress")
+          self.viewing:run{ artifact = picture, parent = parent }
+        end
+        return true
+      end
+      return false
+    end,
     on_tick = function(_, now) return expire_notice(now) end,
+  }
+  -- The file, from the board's disk when the board is on this computer, else from the board
+  -- over the same route as every other request. The picture opens beside the viewer with Leaf.
+  entry_view.viewing = entry_view:mutation{
+    scope = "tasks-images",
+    run = function(exec, input)
+      local attachment = type(input.artifact.attachment) == "table" and input.artifact.attachment or {}
+      if not remote then
+        local path = images.local_file(board_folder, images.stored_name(input.artifact), attachment.size)
+        if path then return { path = path } end
+      end
+      local path, problem = images.fetch(exec, function(request)
+        local answer, why = decode(exec(command(request, true)))
+        if type(answer) == "table" and answer.error then return nil, ui.readable_error(answer.error) end
+        return answer, why
+      end, input.artifact, input.parent, attachment.size)
+      if not path then return nil, problem end
+      return { path = path }
+    end,
+    on_success = function(found)
+      if not ui.here():which("leaf") then
+        entry_view:notify("Leaf is not installed" + G.sep + ("Image saved to " .. home_path(found.path)), "warning")
+        return
+      end
+      local result, err = ui.open_pane(rex, { position = "right", ratio = 0.5, label = "media-image",
+        command = { "leaf", "open", found.path } })
+      if result then entry_view:notify(nil)
+      else entry_view:notify("Cannot open the image: " .. tostring(err) + G.sep + home_path(found.path), "warning") end
+    end,
+    on_error = function(problem) entry_view:notify("Cannot open the image: " .. problem, "warning") end,
   }
   local function request()
     return { op = "screen", tab = tab, id = parent, limit = 1, cursor = id > 1 and id - 1 or nil }
@@ -1549,7 +1622,7 @@ local function open_entry(_, item)
 end
 scopes.on_open, artifacts.on_open = open_entry, open_entry
 
-local function field_text(value, placeholder)
+function H.field_text(value, placeholder)
   if not value or value == "" then return { placeholder, "muted" } end
   return { value, "text" }
 end
@@ -1557,7 +1630,7 @@ end
 local edit_limits -- Defined with the record actions.
 -- The three limits in force for a project or lane, and where each comes from.
 -- Older board hosts send none.
-local function limit_section(item)
+function H.limit_section(item)
   if type(item.time_limits) ~= "table" then return end
   local entries = {}
   for _, field in ipairs(limits.fields) do
@@ -1671,7 +1744,7 @@ local function open_pane(label, options)
   return result and result.block_ids and result.block_ids[1]
 end
 
-local function relation_label(row)
+function H.relation_label(row)
   if row.relation == "conflict" then return "Conflicts with", "warning", glyph("blocked") end
   if row.relation == "replacement" then return "Superseded by", "muted", glyph("superseded") end
   if row.relation == "replaces" then return "Supersedes", "muted", glyph("returns") end
@@ -1684,7 +1757,7 @@ local function relation_label(row)
 end
 
 -- Older hosts only previewed a few prerequisites and file conflicts.
-local function relation_preview(item)
+function H.relation_preview(item)
   local preview, rows = item.related or {}, {}
   for _, link in ipairs(preview.dependencies and preview.dependencies.items or {}) do
     rows[#rows + 1] = { id = link.id, title = link.title, kind = link.kind, relation = link.relation,
@@ -1701,8 +1774,8 @@ end
 
 local function relations(item, compact)
   local entries = {}
-  for _, row in ipairs(item.relations or relation_preview(item)) do
-    local label, style, mark = relation_label(row)
+  for _, row in ipairs(item.relations or H.relation_preview(item)) do
+    local label, style, mark = H.relation_label(row)
     local title = (row.kind == "project" and "Project " or "") .. "#" .. row.id .. " " .. ui.text(row.title)
     local value = { { title, "text" } }
     if row.relation == "conflict" then
@@ -1730,7 +1803,7 @@ local details = ui.rich_text{ word_wrap = true, scroll_to_items = true }
 local function describe(item, keep_position, compact)
   if compact ~= nil then details.compact = compact end
   details.as_of = details:selection() and details.as_of or os.time()
-  local body = field_text(item.description, item.kind == "comment" and "Empty comment" or "No description")
+  local body = H.field_text(item.description, item.kind == "comment" and "Empty comment" or "No description")
   if item.kind == "comment" then
     local parent = parent_label(item)
     local latest = (item.recent_history or {})[1]
@@ -1750,7 +1823,7 @@ local function describe(item, keep_position, compact)
   if item.decision_request then
     table.insert(sections, 1, { title = "Needs decision", paragraphs = { item.decision_request } })
   end
-  if item.kind == "project" or item.kind == "lane" then sections[#sections + 1] = limit_section(item) end
+  if item.kind == "project" or item.kind == "lane" then sections[#sections + 1] = H.limit_section(item) end
   if item.kind == "task" or item.kind == "project" then sections[#sections + 1] = relations(item, details.compact) end
   sections[#sections + 1] = recent_activity(item, details.as_of)
   details:set_content(ui.detail_document{ sections = sections }, keep_position)
@@ -1931,7 +2004,7 @@ local function board_request(folded, cursor, limit)
 end
 
 -- A plain SSH pane finds its repository once, for all tabs.
-local function find_board()
+function H.find_board()
   local argv = ui.command(ui.plugin_dir() .. "resolve.lua", {
     source_block = rex.args.source_block, ssh = rex.args.ssh, repository = rex.args.repository,
   })
@@ -2085,7 +2158,7 @@ function load_page(options)
   app:cancel_named("tab")
   if rex.args.ssh then
     state.first_row = options.after
-    find_board()
+    H.find_board()
     return true
   end
   if project_tab() and not scope_id() then
@@ -2413,6 +2486,20 @@ local function structure_target()
   elseif state.id or project_tab() then item = state.item end
   if item and (item.kind == "project" or item.kind == "lane") and item.version then return item end
 end
+-- The project, lane or task that a picture goes to: as for a comment, the selected row or the open record.
+function images.image_target()
+  if collection_title or waiting_for_page() or unavailable_board() or app.source or route.read_only then return end
+  local item
+  if lists_work() or state.tab == "ready" then item = list:current()
+  elseif state.id or project_tab() then item = state.item end
+  if item and (item.kind == "project" or item.kind == "lane" or item.kind == "task") then return item end
+end
+-- Sources are { clipboard = true }, or { path, name } for a file. The write reads them, so the screen stays free.
+function images.attach_images(target, sources)
+  if app.board_write.pending then app.edit_notice = "Wait for the last change to be saved" return end
+  app:notify("Attaching…", "progress")
+  app.board_write:run{ op = "attach_image", id = target.id, kind = target.kind, images = sources }
+end
 local function can_cancel(item)
   return not collection_title and item and not closed_statuses[item.kind == "task" and item.status or item.effective_status]
 end
@@ -2441,6 +2528,12 @@ app = ui.app{
         section = title_case(limited.kind), run = function() edit_limits(limited) end }
     end
     actions[#actions + 1] = reply_action()
+    local picture = images.image_target()
+    if picture then
+      actions[#actions + 1] = { label = "Attach image from clipboard", short = "Image", section = "Records",
+        description = "Attach the picture on the clipboard to this " .. picture.kind,
+        run = function() images.attach_images(picture, { { clipboard = true } }) end }
+    end
     if can_block(target) then
       actions[#actions + 1] = { label = "Block task", short = "Block", key = "Ctrl+B", action = "block", section = "Status" }
     end
@@ -2481,7 +2574,7 @@ app = ui.app{
   on_tick = function(self, now)
     self:follow_handoff(now)
     local fetched = expire_notice(now)
-    fetched = poll_lane_totals() or fetched
+    fetched = H.poll_lane_totals() or fetched
     if now < next_time_change then return fetched end
     local reader = state.tab == "details" and details
     if reader and reader:selection() then return fetched end
@@ -2789,7 +2882,7 @@ function records:on_row_click(item, y, x)
   if not tree_active() or not has_children(item) or self.preview_hits[y - 1] == self.index then
     return false
   end
-  local arrow = fold_arrow_column(item)
+  local arrow = H.fold_arrow_column(item)
   if x >= arrow and x <= arrow + 1 then
     return move_in_tree((state.fold_request or state.folded)[item.id] and "right" or "left")
   end
@@ -2802,6 +2895,14 @@ app.board_write = app:mutation{
   -- The reason names the item, since another page or board may be on screen
   -- by then. It is a notice, because the next read replaces the board's own problem.
   run = function(exec, request)
+    -- Pictures are read and sent here, one op each, and the answer says what went where.
+    if request.images then
+      return images.attach(exec, request, function(payload)
+        local answer, why = decode(exec(write_command(payload)))
+        if type(answer) == "table" and answer.error then return nil, ui.readable_error(answer.error) end
+        return answer, why
+      end)
+    end
     local data, problem = decode(exec(write_command(request)))
     if type(data) == "table" and data.error then data, problem = nil, data.error end
     if data then return data end
@@ -2809,6 +2910,19 @@ app.board_write = app:mutation{
     return nil, ("%s #%d: %s"):format(name, id, problem or "No answer")
   end,
   on_success = function(data, request)
+    if request.images then
+      local text, kind = images.notice(data)
+      local last = data.attached[#data.attached]
+      if last then
+        local after
+        if state.tab == "artifacts" then
+          after = function() if last.id then list:select_id(last.id) end end
+        end
+        load_page{ keep_content = true, fold = state.fold_request, after = after }
+      end
+      app:notify(text, kind)
+      return
+    end
     if request.op == "delete" or structure.ops[request.op] then forget_deleted_project() end
     local after
     if request.op == "merge_projects" or request.op == "merge_lanes" then
@@ -2821,6 +2935,26 @@ app.board_write = app:mutation{
     if text then app:notify(text, "success") end
   end,
 }
+-- A pasted or dropped picture file goes to the selected record. Any other paste stays
+-- text, and so does every paste in an editor, which is a page of its own.
+images.handle = app.handle
+function app:handle(key, y, x)
+  if key == "insert" and #self.pages == 0 and not self.source then
+    local files = images.parse_paths(y)
+    if files then
+      local target = images.image_target()
+      if target then
+        local sources = {}
+        for i, file in ipairs(files) do sources[i] = { path = file.path, name = file.name } end
+        images.attach_images(target, sources)
+      else
+        self.edit_notice = read_only_message() or "Select a project, lane or task to attach the image to"
+      end
+      return true
+    end
+  end
+  return images.handle(self, key, y, x)
+end
 function app:on_key(key)
   if collection_title and (key == "tab" or key == "backtab" or key == "delete") then return true end
   if key == "decisions" then

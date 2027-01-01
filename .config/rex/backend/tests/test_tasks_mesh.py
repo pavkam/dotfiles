@@ -1,5 +1,6 @@
 """One board for agents on two computers: real daemons, clones and stores. Only rex is fake."""
 import asyncio
+import base64
 import json
 import os
 import subprocess
@@ -129,6 +130,45 @@ class TwoComputers(Cluster):
         self.assertEqual((opened["items"][0]["title"], opened["route"]), ("Search", {"origin": "b", "host": "a", "mesh": True}))
         rows = store("--boards", clone_b)["items"]
         self.assertEqual([(row.get("board"), row["projects"]) for row in rows], [("a", 1), (None, 0)])
+
+    def test_an_image_travels_between_computers_in_small_frames_and_comes_back_whole(self):
+        def lead(*args, **options):
+            return self.project("a", "agent-lead", *args, **options)
+
+        def builder(*args, **options):
+            return self.project("b", "agent-builder", *args, **options)
+
+        number = lead("create", "Shots")["id"]
+        lane = lead("lane", number, "Ui")["id"]
+        task = lead("task", lane, "Fix")["id"]
+        # From the file of another computer: the command sends it in parts, each of which is a request of its own.
+        data = b"\x89PNG\r\n\x1a\n" + os.urandom(1_300_000)
+        picture = self.root / "shot.png"
+        picture.write_bytes(data)
+        row = builder("attach", f"{task}@a", str(picture), "--description", "The error")
+        self.assertEqual((row["kind"], row["attachment"]["size"], row["item"]), ("image", len(data), f"{task}@a"))
+        shown = lead("show", task)["artifacts"]
+        self.assertEqual([a["attachment"]["name"] for a in shown], [row["attachment"]["name"]])
+        saved = builder("attachment", row["id"], "--output", str(self.root / "copy.png"))
+        self.assertEqual((saved["size"], (self.root / "copy.png").read_bytes()), (len(data), data))
+        stored = self.clones["a"] / ".tasks/.attachments" / row["attachment"]["name"]
+        self.assertEqual(stored.read_bytes(), data)
+        self.assertFalse((self.clones["b"] / ".tasks").exists())
+        self.assertEqual([p.name for p in stored.parent.iterdir() if p.name.startswith(".incoming")], [])
+
+        # The viewer sends one request with the whole image, and the store cuts it up for mesh.
+        def viewer(request):
+            run = subprocess.run([sys.executable, "-B", str(BACKEND), "tasks", BLOCK, "Board", "--viewer"], env=self.env("b"),
+                                 input=json.dumps(dict(request, board="a", directory=str(self.clones["b"].resolve()))),
+                                 capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            return json.loads(run.stdout)
+        big = b"\x89PNG\r\n\x1a\n" + os.urandom(5_000_000)
+        row = viewer({"op": "attach_image", "id": task, "name": "big.png", "data": base64.b64encode(big).decode()})
+        self.assertEqual((row["attachment"]["size"], row["route"]["mesh"]), (len(big), True))
+        back = viewer({"op": "attachment", "artifact": row["id"]})
+        self.assertEqual((base64.b64decode(back["data"]), back["size"]), (big, len(big)))
+        self.assertEqual(len(viewer({"op": "artifacts", "id": task})["items"]), 2)
 
     def test_assignment_claim_and_decision_replies_return_to_the_original_board(self):
         def lead(*args, **options):
@@ -439,6 +479,27 @@ class Holder(unittest.TestCase):
         args = cli.parser().parse_args(["--board", "b", "api", "ack", "project=1@b", "cursor=34@b", "description=5@c"])
         self.assertEqual(cli.holders(args), {"b"})
         self.assertEqual(args.fields, ["project=1", "cursor=34", "description=5@c"])
+
+    def test_a_big_image_is_asked_in_parts_that_each_fit_a_frame(self):
+        sent = []
+
+        def exchange(host, envelope):
+            request = envelope["request"]
+            sent.append((request["op"], len(json.dumps(envelope))))
+            if request["op"] == "attachment":
+                return {"name": "n.png", "size": 1_000_000, "mime": "image/png", "data": "QUJD" * 100_000}
+            return {"id": 1, "size": 0}
+        with mock.patch.object(remote, "exchange", exchange):
+            remote.forward("b", BLOCK, "Me", {"op": "attach_image", "id": 3, "name": "a.png", "data": "QUJD" * 500_000,
+                                              "directory": str(self.repo)}, True, "")
+            asked = list(sent)
+            sent.clear()
+            result = remote.forward("b", BLOCK, "Me", {"op": "attachment", "artifact": 5, "directory": str(self.repo)}, True, "")
+        self.assertEqual([op for op, _ in asked], ["attachment_part"] * 4 + ["attach_image"])
+        self.assertEqual([op for op, _ in sent], ["attachment"] * 3)
+        self.assertLess(max(size for _, size in asked + sent), 600_000)
+        self.assertEqual(result["size"], 1_000_000)
+        self.assertEqual(len(result["data"]), 1_200_000)
 
     def test_a_long_wait_asks_again_until_something_changes(self):
         replies = iter([{"count": 0}, {"count": 0}, {"count": 1, "items": [{"block_id": BLOCK}]}])

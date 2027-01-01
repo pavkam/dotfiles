@@ -169,11 +169,32 @@ def detail(reply):
     out.append(section("Paths", [f"{p.get('repo', '')}:{p.get('path', '')}" if isinstance(p, dict) else p
                                  for p in reply.get("paths") or []], tint))
     out.append(section("Conflicts", reply.get("conflicts"), lambda c: item(c) if is_item(c) else tint(str(c))))
-    out.append(section("Artifacts", reply.get("artifacts"), lambda a: f"{output.paint(a.get('kind', ''), 'label')} {tint(a.get('location', ''))}"
+    out.append(section("Artifacts", reply.get("artifacts"), lambda a: f"{output.paint(a.get('kind', ''), 'label')} "
+                       + (f"{tint(a.get('title', ''))} {output.clean(picture(a))} #{a['id']}" if a.get("attachment")
+                          else tint(a.get('location', '')))
                        + (f"  {output.clean(a['description'])}" if a.get("description") else "")))
     out.append(people(reply))
     out.append(section("Comments", reply.get("comments"), comment))
     return "\n".join(p for p in out if p)
+
+
+def size(count):
+    """Bytes as people read them."""
+    if count < 1024:
+        return f"{count} bytes"
+    return f"{count / 1024:.1f} KiB" if count < 1024 ** 2 else f"{count / 1024 ** 2:.1f} MiB"
+
+
+def picture(row):
+    """What an image artifact is: its stored name, size and, when known, its pixels."""
+    info = row.get("attachment") or {}
+    pixels = f", {info['width']}x{info['height']}" if info.get("width") else ""
+    return f"{info.get('name', '')} ({size(info.get('size', 0))}{pixels})" + (" MISSING" if info.get("missing") else "")
+
+
+def attached(rows):
+    return "\n".join(f"{output.paint('attached', 'ok')} image #{r['id']} {tint(r.get('title', ''))} to #{r['item']}: "
+                     f"{output.clean(picture(r))}" for r in rows)
 
 
 def merged(data):
@@ -210,6 +231,10 @@ def view(op, data):
         # A computer that could not answer comes with its problem.
         return "\n".join(item(r) if is_item(r) else f"{output.paint('board', 'label')} {tint(r.get('board', ''))} "
                          f"{output.paint(r['error'], 'error')}" for r in data) if data else output.paint("Nothing to show.", "muted")
+    if op == "attach" and isinstance(data, dict) and (data.get("attachment") or "attached" in data):
+        return attached(data.get("attached") or [data])
+    if op == "attachment" and isinstance(data, dict) and "path" in data:
+        return f"{output.paint('saved', 'ok')} {output.clean(data['path'])} ({size(data['size'])}, {output.clean(data['mime'])})"
     if op in ("merge", "merge-lanes") and isinstance(data, dict) and "merged" in data:
         return merged(data)
     if op == "compact" and isinstance(data, dict) and "compacted" in data:

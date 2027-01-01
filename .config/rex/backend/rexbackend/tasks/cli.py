@@ -1,6 +1,7 @@
 """project: the Rex task board for agents. Plan work, claim it, ask, submit, review and hand over."""
 import argparse
 import asyncio
+import base64
 import json
 import math
 import os
@@ -13,7 +14,7 @@ from pathlib import Path
 
 from .. import _output as output
 from ..mesh import MeshError, hostname, identity, service
-from . import assignment, human, jsonx, questions, remote, timeouts
+from . import assignment, attachments, clipboard, human, jsonx, questions, remote, timeouts
 from .engine import show_lists
 from .values import Failure
 
@@ -457,6 +458,76 @@ def review(board, args):
         f"Read it with project show {cmd(args.task)}. No reply needed.")))
 
 
+def image_sources(args):
+    """(label, bytes) of every image to attach. All of them are read and checked before the first is sent."""
+    if args.clipboard == bool(args.files):
+        raise Failure("Give image files, - for standard input, or --clipboard.")
+    if args.clipboard:
+        sources = [("the clipboard", clipboard.image(), args.name or "clipboard.png")]
+    elif args.files == ["-"]:
+        sources = [("standard input", sys.stdin.buffer.read(attachments.MAX_IMAGE + 1), args.name or "stdin.png")]
+    else:
+        sources = []
+        for path in args.files:
+            try:
+                with open(path, "rb") as handle:
+                    sources.append((path, handle.read(attachments.MAX_IMAGE + 1), os.path.basename(path)))
+            except OSError as error:
+                raise Failure(f"{path}: {error.strerror}") from None
+    if args.title and len(sources) > 1:
+        raise Failure("--title names one image. Attach several without it.")
+    for label, data, _ in sources:
+        if len(data) > attachments.MAX_IMAGE:
+            raise Failure(f"{label}: the image is larger than {attachments.MAX_IMAGE // 2 ** 20} MiB")
+        try:
+            attachments.sniff(data)
+        except Failure as error:
+            hint = (" Other files are not uploaded. Use project submit TASK LOCATION --evidence TEXT for a commit, patch "
+                    "or report, or project api attach id=ID location=PLACE kind=file, with a location that others can reach."
+                    if str(error).startswith("Not an image") else "")
+            raise Failure(f"{label}: {error}.{hint}") from None
+    return sources
+
+
+def attach(board, args):
+    sources = image_sources(args)
+    done = []
+    for label, data, name in sources:
+        request = {"op": "attach_image", "id": args.id, "name": name, "data": base64.b64encode(data).decode(),
+                   "title": args.title, "description": args.description}
+        request = {k: v for k, v in request.items() if v is not None}
+
+        def send(part):
+            return board.call(part["op"], **{k: v for k, v in part.items() if k != "op"})
+        try:
+            done.append(attachments.parts(request, send) if attachments.needs_parts(request) else send(request))
+        except Failure as error:
+            raise Failure(f"Attached {', '.join(r['title'] for r in done)}, but then {label}: {error}"
+                          if done else str(error)) from None
+    return done[0] if len(done) == 1 else {"attached": done}
+
+
+def attachment(board, args):
+    """Save an attached image to a file, for an agent that wants to look at it."""
+    first = board.call("attachment", artifact=args.artifact, offset=0, length=attachments.PART)
+    name, size, data = first["name"], first["size"], [base64.b64decode(first["data"])]
+    while sum(map(len, data)) < size:
+        part = board.call("attachment", artifact=args.artifact, offset=sum(map(len, data)), length=attachments.PART)
+        data.append(base64.b64decode(part["data"]))
+    path = args.output or name
+    if os.path.isdir(path):
+        path = os.path.join(path, name)
+    content = b"".join(data)
+    if len(content) != size:
+        raise Failure("The image arrived incomplete. Try again.")
+    try:
+        with open(path, "wb") as handle:
+            handle.write(content)
+    except OSError as error:
+        raise Failure(f"{path}: {error.strerror}") from None
+    return {"path": os.path.abspath(path), "name": name, "size": size, "mime": first["mime"]}
+
+
 def team(board, args):
     return board.reachable({"team": board.call("team", project=args.project, wip=args.wip)})
 
@@ -627,6 +698,9 @@ def parser():
   project escalate 14 --questions '[{"type":"single","prompt":"Where should the index live?","options":["Memory","Disk"]}]'
   project comment 14 "Approach: rebuild in place"
   project submit 14 1a2b3c4 --evidence "Index tests passed"
+  project attach 14 screenshot.png --description "The error after the change"
+  project attach 14 --clipboard
+  project attachment 3 --output /tmp/shot.png
   project review 14 87 "No findings"
   project move 14 integrating
   project show 14
@@ -727,6 +801,18 @@ A TEXT, --description, --evidence, --text or --questions of - is read from stand
     command.add_argument("--evidence", required=True, help="what you checked and the result")
     command.add_argument("--kind", default="commit", help="commit, file or link. The default is commit")
     sub(review, "Record your findings on a submitted version. Tells the lead.", "task", "version").add_argument("text")
+    command = sub(attach, "Attach images to a project, lane or task: image files, standard input (-), or the image on the "
+                          "clipboard of this computer. The board keeps the bytes, so anyone who works on the board can "
+                          "look at them. Other files are not uploaded: submit a location for them.", "id")
+    command.add_argument("files", nargs="*", metavar="FILE", help="PNG, JPEG, GIF, WebP, BMP, TIFF or HEIC files, or - for "
+                                                                  "standard input. At most 20 MiB each")
+    command.add_argument("--clipboard", action="store_true", help="the image on this computer's clipboard (not an ssh host's)")
+    command.add_argument("--name", help="the file name of an image from standard input or the clipboard")
+    command.add_argument("--title", help="what the image is called. The default is its file name")
+    command.add_argument("--description", help="what it shows. Use - for stdin")
+    command = sub(attachment, "Save an attached image to a file, and print the path. Look at it from there. Artifact IDs are in "
+                              "project show.", "artifact")
+    command.add_argument("--output", metavar="PATH", help="a file or a folder. The default is the stored name in this folder")
     sub(team, "Start a team that you lead, or change its size.", "project").add_argument(
         "--wip", type=positive, required=True, help="how many tasks may be in progress at once")
     sub(join, "Join the team of a project. Tells the lead.", "project")
@@ -779,9 +865,11 @@ def main(argv):
             return 0
         op = args.op
         inputs = [key for key in ("text", "description", "evidence", "questions") if getattr(args, key, None) == "-"]
+        if getattr(args, "files", None) == ["-"]:
+            inputs.append("files")
         if len(inputs) > 1:
             raise Failure("Only one argument can read from stdin")
-        if inputs:
+        if inputs and inputs[0] != "files":
             setattr(args, inputs[0], sys.stdin.read())
         if op in ("escalate", "task"):
             if args.text is not None:

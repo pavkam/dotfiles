@@ -206,6 +206,9 @@ def ssh_timeout(request):
     # A pane or master can spend 12 seconds waiting for the board lock.
     # Leave time to read it and return before the viewer's own deadline.
     extra = 16 if request.get("op") in ("screen", "get", "show") else 12
+    # An image travels in one piece, at least 400 kB of base64 a second. Its reply is as long.
+    data = request.get("data")
+    extra += len(data) // 400_000 if isinstance(data, str) else 60 if request.get("op") == "attachment" else 0
     return wait_time(request) + extra
 
 

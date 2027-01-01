@@ -3,7 +3,7 @@
 Items keep their IDs when they move, so cursors, links and comments stay valid. The file of a moved item goes to the
 directory of its new parent (files.collect), and events that name the old parent are edited in place.
 """
-from . import assignment, coordination, decisions, scheduling, team
+from . import assignment, attachments, coordination, decisions, scheduling, team
 from .values import DEFAULTS, Events, fail, first, number, pair, trim
 
 CLOSED = ("done", "cancelled", "superseded")
@@ -294,6 +294,9 @@ def compact(t, project, args):
         if db.state.get(name) is not None:
             db.state[name] = [r for r in db.state[name] if not belongs(r, field, scope, pid, members)]
     gone = {id(a) for a in found["artifacts"]}
+    db.swept.update(attachments.named(a.get("location")) for a in found["artifacts"])
+    db.swept.discard(None)
+    db.sweep_all = True
     db.state["artifacts"] = [a for a in db.state.get("artifacts") or [] if id(a) not in gone]
     bury(db, sorted(dropped))
     # Without prerequisites the states of the work change. Their events go with the rest.

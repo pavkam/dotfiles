@@ -211,6 +211,29 @@ class MasterWriteTests(unittest.TestCase):
                     self.assertEqual(self.titles("hub2"), [])
                     self.assertFalse((self.checkout / ".tasks").exists())
 
+    def test_the_largest_image_goes_to_the_master_and_back_in_one_request_each_way(self):
+        import base64
+        self.plan(hub=[{"apply": True}])
+        project = self.ask(CREATE)["id"]
+        lane = self.ask({"op": "create", "kind": "lane", "title": "Ui", "parent": project})["id"]
+        task = self.ask({"op": "create", "kind": "task", "title": "Fix", "parent": lane})["id"]
+        data = b"\x89PNG\r\n\x1a\n" + os.urandom(20 * 2 ** 20 - 8)
+        request = {"op": "attach_image", "id": task, "name": "big.png", "data": base64.b64encode(data).decode()}
+        self.assertGreater(len(request["data"]), 27_900_000)
+        self.assertGreater(transport.ssh_timeout(request), 60)
+        row = self.ask(request)
+        self.assertEqual(row["attachment"]["size"], len(data))
+        shown = self.ask({"op": "artifacts", "id": task})["items"][0]
+        self.assertEqual(shown["attachment"], {key: row["attachment"][key] for key in ("name", "size", "mime")})
+        calls = len(self.calls())
+        back = self.ask({"op": "attachment", "artifact": row["id"]})
+        self.assertEqual(base64.b64decode(back["data"]), data)
+        self.assertEqual(len(self.calls()), calls + 1)
+        self.assertGreater(transport.ssh_timeout({"op": "attachment", "artifact": 1}), 60)
+        self.assertEqual(transport.ssh_timeout(LIST), 12)
+        self.assertEqual(self.refused({"op": "attach_image", "id": task, "name": "x.png", "data": "aGVsbG8="}),
+                         "Not an image. The board accepts PNG, JPEG, GIF, WebP, BMP, TIFF and HEIC")
+
     def test_a_write_that_ran_out_of_time_is_never_sent_again(self):
         self.again = self.places()[3]
         self.plan(hub=[{"apply": True, "keep": 0, "sleep": 20}])

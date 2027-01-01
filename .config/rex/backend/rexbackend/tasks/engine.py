@@ -3,7 +3,7 @@ import re
 from collections import deque
 from itertools import islice
 
-from . import assignment, coordination, decisions, restructure, scheduling, system, team, timeline, timeouts
+from . import assignment, attachments, coordination, decisions, restructure, scheduling, system, team, timeline, timeouts
 from .values import (DEFAULTS, add_event, assign, clean, copy, event_record, events, fail, first, is_int,
                      item_record, lua_string, next_id, number, ordered, page_size, pair, prefix, same, trim,
                      casefold, version)
@@ -41,6 +41,8 @@ OPTIONS = {
     "watch": "id since", "unwatch": "id", "watches": PAGING, "inbox": "project " + PAGING, "wait": "timeout project " + PAGING,
     "ack": "cursor project", "attach": "id location kind title description version",
     "detach": "id artifact version",
+    "attach_image": "id name data upload title description version", "attachment_part": "upload offset data",
+    "attachment": "artifact id offset length",
     "artifacts": "id " + PAGING, "coordinate": "id version", "uncoordinate": "id version",
     "brief": "project " + PAGING,
     "remind": "project due delay description", "reminders": "project " + PAGING, "cancel_reminder": "id",
@@ -50,7 +52,8 @@ OPTIONS.update(decisions.OPTIONS)
 OPTIONS.update(timeouts.OPTIONS)
 OPTIONS = {op: words(keys) for op, keys in OPTIONS.items()}
 WRITES = words("create update delete cancel depend undepend give claim prioritize scope unscope watch unwatch ack "
-               "attach detach coordinate uncoordinate remind cancel_reminder merge_projects merge_lanes compact") | (
+               "attach detach attach_image attachment_part coordinate uncoordinate remind cancel_reminder merge_projects "
+               "merge_lanes compact") | (
                    set(team.OPTIONS) | set(decisions.OPTIONS) | set(timeouts.OPTIONS))
 SCHEDULED = words("claim queue prioritize scope unscope scopes conflicts")
 COORDINATED = words("watch unwatch watches inbox wait ack attach detach artifacts coordinate uncoordinate brief")
@@ -532,6 +535,9 @@ class Tracker:
                     if link["row"].get("project") == pid:
                         affected.append(item_id)
                         break
+        db.swept.update(attachments.named(a.get("location")) for a in db.state.get("artifacts") or []
+                        if a.get("item") in removed)
+        db.swept.discard(None)
         links = []
         for link in db.state["dependencies"]:
             dep, req = db.items.get(link.get("dependent")), db.items.get(link.get("prerequisite"))
@@ -1106,6 +1112,8 @@ class Tracker:
             result = reminders.run(self, op, args)
         elif op in SCHEDULED:
             result = scheduling.run(self, op, args)
+        elif op in attachments.OPS:
+            result = attachments.run(self, op, args)
         elif op in COORDINATED:
             result = coordination.run(self, op, args)
         elif is_write(op):

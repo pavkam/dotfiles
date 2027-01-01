@@ -314,6 +314,7 @@ function tasks.setup(opts)
       join_lanes = "boolean?", dry_run = "boolean?",
       priority = "integer?", repo = "string?", path = "string?", revision = "integer?",
       blocked_minutes = "integer?", progress_minutes = "integer?", review_minutes = "integer?",
+      name = "string?", data = "string?",
     },
     run = function(ctx, args)
       local source, blocks = sidebar.source(ctx, "Target the calling agent's Rex block")
@@ -329,9 +330,12 @@ function tasks.setup(opts)
       args.pane_name = label or opts.ui.pane_name(rex, source)
       args.pane_program = opts.ui.pane_program(rex, source)
       local wait = args.op == "wait" and (args.timeout or 15) or args.timeout or 0
-      local request = store.options(assert(rex.json.encode(args)), args.board and args.board ~= "local", math.max(0, wait))
-      -- Rex actions have a 30-second ceiling. Leave time to report a timeout.
-      request.timeout = math.min(28, request.timeout)
+      local request = store.options(assert(rex.json.encode(args)), args.board and args.board ~= "local", math.max(0, wait),
+        args.op)
+      -- Rex actions have a 30-second ceiling. Leave time to report a timeout. A picture is the one
+      -- request that takes longer: it is a write, so it is not cut short and repeated, and the
+      -- caller that gives up on the action can read the board to see whether it arrived.
+      if args.op ~= "attach_image" and args.op ~= "attachment" then request.timeout = math.min(28, request.timeout) end
       local result, err = store_run({ source.block_id, actor }, request)
       if not result or not result.ok then error(store.problem(result, err) or "Task board unavailable", 0) end
       local reply = assert(rex.json.decode(result.stdout))

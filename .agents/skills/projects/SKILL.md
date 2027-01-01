@@ -54,9 +54,18 @@ project review TASK VERSION -                  # findings from standard input, f
 project wait PROJECT                           # in the background, ends with the next unread changes, also your own
 project ack PROJECT EVENT                      # the last one you handled. Do this before you wait again
 project api OPERATION key=value …              # recover, remind, history, search, ttl and the rest
+
+# Screenshots and other images, on any item
+project attach TASK shot.png                   # PNG, JPEG, GIF, WebP, BMP, TIFF, HEIC up to 20 MiB, --description "what it shows"
+project attach TASK --clipboard                # the image on this computer's clipboard
+project attachment ARTIFACT --output /tmp/a.png  # save an image from project show, then look at the file
 ```
 
 The [board guide](~/.config/rex/plugins/tasks/README.md) has every operation, field and status rule.
+
+## Images as evidence
+
+Attach a screenshot of what you saw or built with `project attach TASK shot.png --description "Error after the change"`. The board keeps the bytes, so the lead and reviewers on any computer can open them in the viewer, and you can look at one with `project attachment ARTIFACT --output /tmp/shot.png`. `project show` lists images with their name and size. Only images are uploaded, never SVGs. For a commit, patch or report use `project submit` with its location.
 
 ## Find the work
 

@@ -3,8 +3,14 @@
 local ui = ...
 local store = {}
 
-function store.options(input, remote, wait)
-  return { stdin = input, timeout = (remote and 24 or 20) + (wait or 0) }
+-- A picture travels with the request or the answer, as base64 of up to 20 MiB, so those two
+-- ops alone get time to cross a slow link and to be written.
+store.image_timeout = 90
+local pictures = { attach_image = true, attachment = true }
+
+function store.options(input, remote, wait, op)
+  local base = pictures[op] and store.image_timeout or (remote and 24 or 20)
+  return { stdin = input, timeout = base + (wait or 0) }
 end
 
 local function busy(result, err)
