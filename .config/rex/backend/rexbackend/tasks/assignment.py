@@ -10,15 +10,13 @@ CLEAR = dict.fromkeys(FIELDS)
 
 def resolve(target):
     """Look up a name on the board host, outside the board lock. Never take identity fields from a caller."""
+    from ..mesh import eligible_address
     from ..mesh.directory import answers_to
     from . import remote
     if not isinstance(target, str) or not trim(target):
         fail("Name an agent from mesh list")
-    people = remote.ask("list")
+    people = [m for m in remote.ask("list") if eligible_address(target, m)]
     key, _, host = target.partition("@")
-    if key.lower() == "me":
-        # A pane labelled me must not intercept a question intended for the user.
-        people = [m for m in people if m["from"] == "cockpit:me"]
     matches = [m for m in people if m["address"] == target] or [
         m for m in people if host in ("", m["host"]) and answers_to(m, key)]
     if len(matches) != 1:

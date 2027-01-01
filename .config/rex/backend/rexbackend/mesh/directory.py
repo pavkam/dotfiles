@@ -8,7 +8,7 @@ import secrets
 import time
 
 from . import GENERAL, MAX_CHANNELS, MAX_FRAME, UNKNOWN, MeshError, Refused, Unreachable, encode, message_text, name, new_id, text, token
-from . import fleet, content
+from . import fleet, content, eligible_address
 from .backend import Gone
 from .boards import PATIENCE, Boards
 from .dispatch import Dispatch
@@ -227,11 +227,8 @@ class Directory:
         return member
 
     def resolve(self, target):
-        # A pane label must never take over a standing address when its host is offline.
-        if target.partition("@")[0].lower() == "me":
-            return self.find(target, [m for m in self.members.values() if m["from"] == "cockpit:me"],
-                             "No route to the me mailbox. Check mesh list and mesh routes.")
-        return self.find(target, list(self.members.values()),
+        candidates = [m for m in self.members.values() if eligible_address(target, m)]
+        return self.find(target, candidates,
                          "This is a task board and not an agent. Answer on the board with the project command."
                          if target.startswith("project@") else
                          f"No route to agent {target}. Check mesh list and mesh routes.")

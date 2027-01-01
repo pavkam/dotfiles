@@ -28,6 +28,11 @@ COMMAND = (str(Path(__file__).resolve().parents[2]), "mesh")
 BUILD = hashlib.sha256(b"".join(p.read_bytes() for p in sorted(Path(__file__).parent.glob("*.py")))).hexdigest()[:12]
 
 
+def eligible_address(target, member):
+    """A pane label cannot take over a reserved mailbox, even when its host is offline."""
+    return target.partition("@")[0].lower() != "me" or member["from"] == "cockpit:me"
+
+
 class MeshError(Exception):
     """A problem the agent can act on."""
 

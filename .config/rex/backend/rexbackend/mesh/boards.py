@@ -5,7 +5,7 @@ import json
 import sys
 import time
 
-from . import COMMAND, MAX_FRAME, UNKNOWN, MeshError, Unreachable, content, encode, fleet, message_text, name, new_id, text, token
+from . import COMMAND, MAX_FRAME, UNKNOWN, MeshError, Unreachable, content, eligible_address, encode, fleet, message_text, name, new_id, text, token
 from .rex import UUID, matching
 
 # A peer gives up on a reply after 12 seconds, and Rex on the whole action after 16.
@@ -146,8 +146,8 @@ class Boards:
                 raise MeshError("The assigned mailbox is no longer available.")
         else:
             member = self.directory.resolve(args["to"])
-        if args["to"].partition("@")[0].lower() == "me" and member["from"] != "cockpit:me":
-            raise MeshError("The user is not on the mesh.")
+        if not eligible_address(args["to"], member):
+            raise MeshError("The assigned mailbox does not match that address.")
         doc = {"op": "notice", "id": token(args["id"]), "to": member["id"],
                "message": message_text(args["message"]), "payload": question(args["payload"])}
         try:
