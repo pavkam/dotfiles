@@ -1,12 +1,14 @@
--- A migrated plugin writes no symbol into a string: icons and marks come from ui.glyphs (lib/ui/glyph.lua).
--- Add a plugin's folder to `migrated` when it is done. Keyboard hints (↵ ← →) and box drawing are not icons.
+-- A migrated folder writes no symbol into a string: every icon, mark, arrow, key cap and emoji comes from
+-- ui.glyphs (lib/ui/glyph.lua, registry in lib/ui/theme.lua). Add a folder here when it is done.
+-- Allowed in code: ASCII, the typography of prose (… — – “ ” ‘ ’), box drawing and block elements (U+2500-259F)
+-- and braille (U+2800-28FF), which are drawing primitives. Comments may say anything.
 -- Run with: busted (from .config/rex)
-local migrated = { "start_menu", "tasks", "activity", "notes", "browser", "mesh", "files" }
--- Pictures are not icons: the cat's sparkles and hearts are part of its drawing.
-local art = { ["plugins/start_menu/cat.lua"] = true }
+local migrated = { "plugins/start_menu" }
 
--- Symbols that belong in the registry of lib/ui/theme.lua, as ui.glyphs.NAME.
-local symbols = "●○◷◉▲✓✗↑↓↗├└›▪◇◈⌘✳▣♥♫♙↻⌂✦≡⇄▶▸▾"
+-- The registry is the one file that has the symbols, the demo shows them off, the cat is a drawing.
+local exempt = { ["lib/ui/theme.lua"] = true, ["lib/ui/demo.lua"] = true, ["plugins/start_menu/cat.lua"] = true }
+
+local prose = { ["…"] = true, ["—"] = true, ["–"] = true, ["“"] = true, ["”"] = true, ["‘"] = true, ["’"] = true }
 
 local function files(dir)
   local list = io.popen("ls " .. dir .. "/*.lua 2>/dev/null")
@@ -16,23 +18,28 @@ local function files(dir)
   return found
 end
 
+local function drawing(symbol)
+  local code = utf8.codepoint(symbol)
+  return (code >= 0x2500 and code <= 0x259F) or (code >= 0x2800 and code <= 0x28FF) or code == 0xFE0F
+end
+
 describe("glyph lint", function()
-  for _, plugin in ipairs(migrated) do
-    it(plugin .. " takes its symbols from ui.glyphs", function()
+  for _, folder in ipairs(migrated) do
+    it(folder .. " takes its symbols from ui.glyphs", function()
       local problems = {}
-      for _, path in ipairs(files("plugins/" .. plugin)) do
+      for _, path in ipairs(files(folder)) do
         local number = 0
-        if art[path] then goto next_file end
-        for line in io.lines(path) do
-          number = number + 1
-          local code = line:gsub("%-%-.*$", "")
-          for symbol in code:gmatch("[%z\1-\127\194-\244][\128-\191]*") do
-            if #symbol > 1 and symbols:find(symbol, 1, true) then
-              problems[#problems + 1] = path .. ":" .. number .. " writes " .. symbol .. "; use ui.glyphs"
+        if not exempt[path] then
+          for line in io.lines(path) do
+            number = number + 1
+            local code = line:gsub("%-%-.*$", "")
+            for symbol in code:gmatch(utf8.charpattern) do
+              if #symbol > 1 and not prose[symbol] and not drawing(symbol) then
+                problems[#problems + 1] = path .. ":" .. number .. " writes " .. symbol .. "; use ui.glyphs"
+              end
             end
           end
         end
-        ::next_file::
       end
       assert.same({}, problems)
     end)

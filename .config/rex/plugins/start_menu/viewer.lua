@@ -282,7 +282,7 @@ local function detail_lines(row, width)
     if command.run ~= "" then lines[#lines + 1] = { left = { { "$ ", "accent" }, { command.run } } } end
     if command.cwd ~= "" then
       lines[#lines + 1] = { left = { { ui.icon("folder"), "accent" }, { tilde(command.cwd) },
-        { info and "  " .. count(info.dirs, "folder", "folders") .. " · " .. count(info.files, "file", "files") or "", "muted" } } }
+        { info and "  " .. (count(info.dirs, "folder", "folders") + G.sep + count(info.files, "file", "files")) or "", "muted" } } }
     end
     for _, entry in ipairs(info and info.recent or {}) do
       if #lines >= card_height - 2 then break end
@@ -384,14 +384,14 @@ app = ui.app{
   counter = function() return list:counter() end,
   message = function(self)
     local scan = self:observed("scan")
-    if scan and scan.error then return "Can't scan repositories: " .. scan.error .. " · ⌃R to retry" end
+    if scan and scan.error then return ("Can't scan repositories: " .. scan.error) + G.sep + (G.key_ctrl + "R to retry") end
     return data.problem ~= "" and list.query == "" and data.problem or nil
   end,
   hints = function()
     local row = list:current()
     local hints = { { "Tab", "Choose agent", short = "Agent", action = "tab", priority = 1 }, ui.move_hint }
     if row then
-      hints[#hints + 1] = { "↵", row.session and "Resume session" or "Open", "success",
+      hints[#hints + 1] = { tostring(G.key_enter), row.session and "Resume session" or "Open", "success",
         short = row.session and "Resume" or "Open", action = "open", priority = 0 }
     end
     hints[#hints + 1] = { "Esc", "Stay in the shell", "key", short = "Shell", action = "quit" }
@@ -404,7 +404,7 @@ app = ui.app{
     { "1-9", "Open a numbered row, until you type a filter", short = "Open by number" },
     { "Tab", "Choose the agent for what you open next. The repository keeps it. Shift+Tab goes back. Sessions resume with their own agent",
       short = "Choose agent" },
-    { "← →", "Move between folders and sessions when they sit side by side", short = "Switch column" },
+    { G.arrow_left .. " " .. G.arrow_right, "Move between folders and sessions when they sit side by side", short = "Switch column" },
     { "Esc", "Clear the filter, then stay in the shell", short = "Stay in the shell", alias = "Ctrl+C" },
     { section = "View" },
     { "Ctrl+D", "Show or hide the selected row's details in panes with room", short = "Show details" },

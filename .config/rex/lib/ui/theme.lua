@@ -324,7 +324,7 @@ function ui.widget(options, methods) return setmetatable(options or {}, { __inde
 
 -- Icon registry: one vocabulary of kinds in three sets. Nerd Font glyphs need a
 -- patched font; unicode uses symbols that DejaVu Sans Mono and most terminal
--- fonts carry; ascii works anywhere. Every glyph is exactly one cell, so text
+-- fonts carry; ascii works anywhere. Use them through ui.Glyph, which knows the room each needs, so text
 -- after an icon never jitters. Plugins choose a set with ui.set_icons.
 local function encode(code)
   if code < 0x80 then return string.char(code) end
@@ -336,14 +336,22 @@ local function encode(code)
 end
 local icon_sets = { nerd = 1, unicode = 2, ascii = 3 }
 ui.icons = {}
--- Extra cells a Nerd Font glyph needs after it, because it is drawn wider than its cell. See ui.Glyph.
-ui.icon_room = {}
--- kind = { nerd, unicode, ascii, room = n }; a number is a Nerd Font codepoint.
-function ui.register_icon(kind, nerd, unicode, ascii, room)
+-- The spaces that "text" + glyph + "text" puts around a glyph (see ui.Glyph), for each set: { before, after }.
+-- A glyph with room of its own joins with none, a big or overhanging one with more. Default: one each side.
+ui.icon_space = {}
+-- kind = { nerd, unicode, ascii, ... }; a number is a Nerd Font codepoint. Glyphs may be any width: an emoji is
+-- two cells, a key name several. Spacing, all optional, in every set unless named for one:
+--   before, after        spaces before and after (default 1 and 1; 0 for a glyph that sits tight, like a key cap)
+--   nerd_before, nerd_after   the same in the Nerd Font set only, for glyphs it draws wider than their cell
+--   room = n             older spelling of nerd_after = 1 + n
+function ui.register_icon(kind, nerd, unicode, ascii, spec)
   local glyphs = { type(nerd) == "number" and encode(nerd) or nerd, unicode, ascii }
-  for _, glyph in ipairs(glyphs) do assert(ui.width(glyph) == 1, "Icon " .. kind .. " must be one cell wide") end
+  for _, glyph in ipairs(glyphs) do assert(type(glyph) == "string" and glyph ~= "", "Icon " .. kind .. " needs a glyph in every set") end
+  spec = spec or {}
+  local before, after = spec.before or 1, spec.after or 1
+  local nerd_after = spec.nerd_after or (spec.room and 1 + spec.room) or after
   ui.icons[kind] = glyphs
-  ui.icon_room[kind] = room or 0
+  ui.icon_space[kind] = { nerd = { spec.nerd_before or before, nerd_after }, unicode = { before, after }, ascii = { before, after } }
 end
 for kind, glyphs in pairs({
   codex = { 0xF121, "⌘", "C", room = 1 }, claude = { 0xF069, "✳", "*", room = 1 }, shell = { 0xF489, "›", ">" },
@@ -401,7 +409,21 @@ for kind, glyphs in pairs({
   role_design = { 0xF1FC, "✎", "~" }, role_build = { 0xF0AD, "⚒", "T" }, capacity = { 0xF0E4, "▤", "=" },
   os_linux = { 0xF17C, "L", "L" }, os_apple = { 0xF179, "M", "M" }, os_windows = { 0xF17A, "W", "W" },
   os_phone = { 0xF10B, "P", "P" }, key_command = { "⌘", "⌘", "⌘" },
-}) do ui.register_icon(kind, glyphs[1], glyphs[2], glyphs[3], glyphs.room) end
+  -- Separators, arrows and maths in text: "a · b", "a → b", "≥ 3".
+  sep = { "·", "·", "-" }, bullet = { "•", "•", "*" }, arrow_right = { "→", "→", "->" }, arrow_left = { "←", "←", "<-" },
+  square = { "■", "■", "#" }, gte = { "≥", "≥", ">=" }, plusminus = { "±", "±", "+-" }, minus = { "−", "−", "-" },
+  divide = { "÷", "÷", "/" }, infinity = { "∞", "∞", "inf" },
+  -- Keys, as the footers and help write them: "⌃R". They sit tight against the key that follows.
+  key_ctrl = { "⌃", "⌃", "^", after = 0 }, key_alt = { "⌥", "⌥", "Alt+", after = 0 }, key_shift = { "⇧", "⇧", "Shift+", after = 0 },
+  key_enter = { "↵", "↵", "Enter" }, key_backspace = { "⌫", "⌫", "Bksp" }, key_escape = { "⎋", "⎋", "Esc" },
+  -- Emoji that title panes. Two cells wide in every set, which ui.width knows.
+  clipboard = { "📋", "📋", "T" }, chart_bar = { "📊", "📊", "#" }, folder_closed = { "📁", "📁", "/" },
+  folder_opened = { "📂", "📂", "/" }, memo = { "📝", "📝", "N" }, globe = { "🌐", "🌐", "W" }, spiderweb = { "🕸", "🕸", "W" },
+  magnifier = { "🔎", "🔎", "?" }, pushpin = { "📌", "📌", "*" }, page = { "📄", "📄", "-" }, speech = { "💬", "💬", ">" },
+  tree = { "🌳", "🌳", "Y" }, pencil_tip = { "✏️", "✏️", "e" }, puzzle = { "🧩", "🧩", "+" }, desktop_pc = { "🖥️", "🖥️", "D" },
+  clock_four = { "🕓", "🕓", "t" }, chain = { "🔗", "🔗", "@" }, lock = { "🔒", "🔒", "!" }, shuffle = { "🔀", "🔀", "x" },
+  camera = { "📸", "📸", "o" }, scroll = { "📜", "📜", "=" }, chart_up = { "📈", "📈", "^" }, cog = { "⚙️", "⚙️", "*" },
+}) do ui.register_icon(kind, glyphs[1], glyphs[2], glyphs[3], glyphs) end
 
 local icon_set
 -- "nerd", "unicode" or "ascii". A plugin's boolean icons option maps true to

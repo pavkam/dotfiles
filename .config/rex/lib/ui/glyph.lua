@@ -1,17 +1,23 @@
 local ui = ...
 
--- Glyph: one symbol of the icon registry (lib/ui/theme.lua), and how much room text after it needs.
+-- Glyph: one symbol of the registry in lib/ui/theme.lua, and the room it needs around it.
 --
---   local G = ui.glyphs                            -- every registered kind by name: G.codex, G.dirty, G.folder …
---   { G.codex + "Fix the login page", "muted" }    -- the glyph, its room, then the text: a string
+--   local G = ui.glyphs                            -- every registered kind by name: G.codex, G.dirty, G.sep, G.clipboard …
+--   G.codex + "Fix the login page"                 -- glyph, its room, text
+--   "Title" + G.sep + "Detail"                     -- text, room, glyph, room, text: "Title · Detail"
 --   G.dirty + repo.dirty                           -- "● 3"
+--   G.key_ctrl + "R"                               -- "⌃R": a key cap sits tight against its key (after = 0)
 --   G.ahead .. repo.ahead                          -- "↑3": .. joins with no room at all
 --   tostring(G.codex)                              -- the bare glyph in the current icon set
---   G.codex:lead()                                 -- the glyph and its extra room, for a row that adds one space itself
+--   G.codex:lead()                                 -- glyph and the room beyond the one space a list row adds itself
 --
--- Views write Glyph + text where they used to write "<symbol> text", so the symbol comes from the table, follows
--- the icon set, and a glyph that overhangs its cell in a Nerd Font brings the extra space it needs (room in
--- register_icon). Nothing else decides how far text sits from a glyph.
+-- Views write Glyph and text where they used to write symbols into strings. The glyph follows the icon set, and
+-- how far text sits from it is the glyph's own property, set where it is registered: a small glyph with air of its
+-- own needs one space, a big one (a bullet, an overhanging Nerd Font icon) more, a key cap none. Glyphs may be any
+-- width: an emoji is two cells wide and ui.width knows it. Nothing else decides how far text sits from a glyph.
+--
+-- Arithmetic on strings is otherwise an error, so `+` between two strings, when the left one is the result of
+-- `text + glyph`, continues that join: `"a" + G.sep + "b"` is ("a" + G.sep) + "b".
 local Glyph = {}
 Glyph.__index = Glyph
 
@@ -25,25 +31,47 @@ local function blanks(n) return ("   "):sub(1, n) end
 -- The bare glyph in an icon set, the current one by default.
 function Glyph:text(set) return ui.glyph(self.kind, set_of(set)) end
 
--- Spaces between this glyph and the text after it: one, and the room a Nerd Font glyph needs.
-function Glyph:gap(set)
-  set = set_of(set)
-  return 1 + (set == "nerd" and ui.icon_room[self.kind] or 0)
-end
+-- How many cells wide it is drawn.
+function Glyph:width(set) return ui.width(self:text(set)) end
 
--- The glyph and its room, with no text after it.
-function Glyph:pad(set) return self:text(set) .. blanks(self:gap(set)) end
+-- Spaces it wants before and after, as registered for the icon set.
+function Glyph:before(set) return ui.icon_space[self.kind][set_of(set)][1] end
+function Glyph:after(set) return ui.icon_space[self.kind][set_of(set)][2] end
+
+-- The glyph and the room it wants after it, with nothing after.
+function Glyph:pad(set) return self:text(set) .. blanks(self:after(set)) end
 
 -- For a row that puts one space after its icon itself: the glyph and only the room beyond that.
-function Glyph:lead(set) return self:text(set) .. blanks(self:gap(set) - 1) end
+function Glyph:lead(set) return self:text(set) .. blanks(math.max(0, self:after(set) - 1)) end
 
 -- The glyph, its room and the text, in an icon set other than the current one if given.
 function Glyph:join(text, set) return self:pad(set) .. tostring(text) end
 
+-- The latest results of "text + glyph", by text, so that a second + can carry on from one. Evaluating the
+-- right side of that second + can make joins of its own, so it keeps a few.
+local pending, order, oldest = {}, {}, 1
+local function remember(text, after)
+  pending[text] = after
+  order[#order + 1] = text
+  if #order > 32 then
+    pending[order[oldest]] = nil
+    order[oldest] = false
+    oldest = oldest + 1
+  end
+end
+
 local function plus(left, right)
-  if is_glyph(left) and is_glyph(right) then return left:join(right:text()) end
+  if is_glyph(left) and is_glyph(right) then
+    local result = left:text() .. blanks(math.max(left:after(), right:before())) .. right:text()
+    remember(result, right:after())
+    return result
+  end
   if is_glyph(left) then return left:join(right) end
-  return tostring(left) .. " " .. right:text()
+  left = tostring(left)
+  if left == "" then return right:text() end
+  local result = left .. blanks(right:before()) .. right:text()
+  remember(result, right:after())
+  return result
 end
 
 Glyph.__add = plus
@@ -51,6 +79,20 @@ Glyph.__concat = function(left, right)
   return (is_glyph(left) and left:text() or tostring(left)) .. (is_glyph(right) and right:text() or tostring(right))
 end
 Glyph.__tostring = function(self) return self:text() end
+
+-- Strings have no + of their own but for numbers. Hook it for glyphs and for the continuation of a join.
+local strings = getmetatable("")
+local arithmetic = strings.__add
+strings.__add = function(left, right)
+  if is_glyph(left) or is_glyph(right) then return plus(left, right) end
+  if type(left) == "string" and type(right) == "string" and pending[left] and not (tonumber(left) and tonumber(right)) then
+    return left .. blanks(pending[left]) .. right
+  end
+  local x, y = tonumber(left), tonumber(right)
+  if x and y then return x + y end
+  if arithmetic then return arithmetic(left, right) end
+  error("attempt to perform arithmetic on a string value", 2)
+end
 
 local cache = {}
 
