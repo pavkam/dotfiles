@@ -61,7 +61,7 @@ sys.exit(3)
         for _ in range(2):
             self.run_hook(dict(session_id=EVENT["session_id"], hook_event_name="Notification"))
         (args, _), = self.calls()
-        self.assertEqual(args, ["send", "me", "Claude needs your permission. Review the prompt in its session.",
+        self.assertEqual(args, ["send", "human", "Claude needs your permission. Review the prompt in its session.",
                                 "--type", "attention"])
         self.assertEqual(self.markers(), [])
 
@@ -70,7 +70,7 @@ sys.exit(3)
         self.hook.asked("codex", dict(EVENT, tool_name="private tool name"))
         (args, thread), = self.calls()
         self.assertEqual(thread, EVENT["session_id"])
-        self.assertEqual(args[:2], ["send", "me"])
+        self.assertEqual(args[:2], ["send", "human"])
         self.assertEqual(args[3:], ["--type", "attention"])
         self.assertIn("Codex", args[2])
         self.assertNotIn("private", args[2])
@@ -83,7 +83,7 @@ sys.exit(3)
                 {"question": "private question", "options": [{"label": "yes"}, {"label": "no"}]}]}))
         self.assertEqual(len(self.calls()), 2)
         for args, _ in self.calls():
-            self.assertEqual(args[:2], ["send", "me"])
+            self.assertEqual(args[:2], ["send", "human"])
             self.assertEqual(args[3:], ["--type", "attention"])
             self.assertNotIn("private", args[2])
             self.assertIn("in its session", args[2])

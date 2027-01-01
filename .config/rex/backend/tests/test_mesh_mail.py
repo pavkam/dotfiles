@@ -11,6 +11,15 @@ from rexbackend.mesh.directory import Directory
 
 
 class Mail(Cluster):
+    def test_me_is_always_the_verified_sender(self):
+        self.node("a")
+        for agent in ("alice", "bob"):
+            self.join("a", agent)
+            sent = self.run_mesh("a", "send", "me", "Note to self", agent=agent)
+            self.assertEqual(sent["to"], agent + "@a")
+            self.assertEqual(self.inbox("a", agent)[-1]["id"], sent["id"])
+            self.run_mesh("a", "send", "human", "Nobody home", agent=agent, error=True)
+
     def test_attachment_and_reply_across_relay(self):
         for host, peers in (("a", ""), ("c", ""), ("b", "a c")):
             self.node(host, peers)
@@ -84,6 +93,13 @@ class Phone(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(receipt["status"], "failed")
         await d.receive("here", ack)
         self.assertEqual(d.store.receipt(self.writer["id"], doc["id"]), receipt)
+
+    def test_human_preserves_previous_mailbox_identity(self):
+        import hashlib
+        previous = hashlib.sha256(f"{self.d.store.node()}:cockpit:me".encode()).hexdigest()[:32]
+        phone = Cockpit(self.d, "human")
+        self.assertEqual(phone.ident, previous)
+        self.assertEqual(phone.member["address"], "human@here")
 
     async def test_round_trip(self):
         d, phone = self.d, self.phone

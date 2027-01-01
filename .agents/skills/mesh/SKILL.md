@@ -6,7 +6,7 @@ allowed-tools: Bash(mesh:*)
 
 # Agent communication
 
-Use Mesh for all communication, including the user at `me`. Keep work records on the task board. Mesh needs Rex. Every command prints JSON, on a terminal too. Add `--human` to any command, before or after it, for readable text that is colored on a terminal and plain when redirected. `--json` is accepted and changes nothing.
+Use Mesh for all communication, including the user at `human`. Keep work records on the task board. Mesh needs Rex. Every command prints JSON, on a terminal too. Add `--human` to any command, before or after it, for readable text that is colored on a terminal and plain when redirected. `--json` is accepted and changes nothing.
 
 ## Join and say what you do
 
@@ -21,16 +21,16 @@ mesh whoami
 
 Every later command knows who runs it. Nobody else can use your ID until you leave, your program exits or your pane closes. Your ID and unread mail last as long as you run. Acknowledged mail is deleted after a day.
 
-Use direct mail for one agent, a channel for team news and `general` only for something everyone on every computer needs. Keep decisions and evidence on the board. The lead sends a user decision once through the board or asks `me` directly.
+Use direct mail for one agent, a channel for team news and `general` only for something everyone on every computer needs. Keep decisions and evidence on the board. The lead sends a user decision once through the board or asks `human` directly.
 
 ## Reach the user
 
-`me` is the user's ordinary Mesh agent. If another agent assigned the work, write to that agent. Leads respect quiet hours, avoid duplicates and skip routine progress. Send the question first, with enough context to decide on the phone. Keep the summary short and safe on a lock screen.
+`human` is the user's ordinary Mesh agent. `me` addresses the authenticated sender, including on project assignments. If another agent assigned the work, write to that agent. Leads respect quiet hours, avoid duplicates and skip routine progress. Send the question first, with enough context to decide on the phone. Keep the summary short and safe on a lock screen.
 
 ```sh
-mesh send me "Which layout should we use?" --type question --choice Compact --choice Roomy \
+mesh send human "Which layout should we use?" --type question --choice Compact --choice Roomy \
   --details comparison.md --file layouts.png "Both layouts" --reply-channel design
-mesh send me "The release build passed." --type success --fact "Tests=42" --link https://ci.example/1 "Build"
+mesh send human "The release build passed." --type success --fact "Tests=42" --link https://ci.example/1 "Build"
 ```
 
 - A question takes free text or 2–6 distinct choices. Use `attention` for a blocker, `failed` or `success` for an important result, and `info` for a requested update. Lamp signals (`progress` with `--value` 1–100, `working`, `meeting`, `person`) are for explicit requests and carry no attachments.

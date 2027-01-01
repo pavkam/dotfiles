@@ -30,7 +30,10 @@ BUILD = hashlib.sha256(b"".join(p.read_bytes() for p in sorted(Path(__file__).pa
 
 def eligible_address(target, member):
     """A pane label cannot take over a reserved mailbox, even when its host is offline."""
-    return target.partition("@")[0].lower() != "me" or member["from"] == "cockpit:me"
+    key = target.partition("@")[0].lower()
+    if key == "human":
+        return member["from"] == "cockpit:human"
+    return key != "me"  # Only the authenticated sender can resolve this alias.
 
 
 class MeshError(Exception):

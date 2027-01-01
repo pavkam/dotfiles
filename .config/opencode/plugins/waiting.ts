@@ -28,7 +28,7 @@ export default Plugin.define({
         open.set(key, setTimeout(() => {
           open.delete(key)
           const message = `OpenCode ${what}. Review the prompt in its session.`
-          execFile(mesh, ["send", "me", message, "--type", "attention"], { timeout: 20_000 }, () => {})
+          execFile(mesh, ["send", "human", message, "--type", "attention"], { timeout: 20_000 }, () => {})
         }, 30_000))
       }
     })().catch(() => {})

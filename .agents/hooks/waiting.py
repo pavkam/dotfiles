@@ -64,7 +64,7 @@ def tell(path, agent, data):
     if agent == "codex":
         # A Codex that another one started can inherit the parent's thread.
         env["CODEX_THREAD_ID"] = data["session_id"]
-    subprocess.run([str(MESH), "send", "me", message, "--type", "attention"], env=env, timeout=20,
+    subprocess.run([str(MESH), "send", "human", message, "--type", "attention"], env=env, timeout=20,
                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 

@@ -440,11 +440,11 @@ def collect_legacy():
                 elif m.group(1) == "MESH_COCKPIT":
                     mailbox = next(group for group in literal.groups() if group is not None)
                     if re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}", mailbox):
-                        found.setdefault("mesh", {})["cockpit"] = mailbox
+                        found.setdefault("mesh", {})["cockpit"] = "human" if mailbox.lower() == "me" else mailbox
                     else:
                         kept.append(line)
                 elif m.group(1) == "NOTIFY_SERVER" and "local" in literal.groups():
-                    found.setdefault("mesh", {}).setdefault("cockpit", "me")
+                    found.setdefault("mesh", {}).setdefault("cockpit", "human")
                 continue
             if not m or m.group(1) not in ENV_SETTINGS:
                 kept.append(line)
@@ -539,7 +539,10 @@ def migrate(dry_run=False, out=sys.stdout):
     if retire:
         current.pop("notify")
         if legacy.get("server") == "local":
-            found.setdefault("mesh", {}).setdefault("cockpit", "me")
+            found.setdefault("mesh", {}).setdefault("cockpit", "human")
+    if isinstance(current.get("mesh"), dict) and current["mesh"].get("cockpit") == "me":
+        current["mesh"]["cockpit"] = "human"
+        retire = True
     if not (found or rewrites or retire):
         out.write("No older settings found.\n" if not os.path.exists(target) else
                   f"{shown(target)} has everything; no older settings are left.\n")

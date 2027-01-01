@@ -38,7 +38,7 @@ def local_request(block, agent, request, pane, clock=True):
     op = request.get("op")
     if op in ("create", "give", "request_decision") and "assignee" in request:
         if op != "give" or request["assignee"] != "":
-            request["assignee"] = assignment.resolve(request["assignee"])
+            request["assignee"] = assignment.resolve(request["assignee"], block)
     state = request.get("status")
     claiming = op in ("claim", "queue") or (op == "update" and isinstance(state, str) and state in engine.ACTIVE)
     registration = assignment.registration(block) if claiming else None

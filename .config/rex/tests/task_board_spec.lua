@@ -133,7 +133,7 @@ describe("A task board", function()
 
   it("shows a Mesh assignment at both widths and copies the selected task", function()
     board.tree[3].assignee = "dev-00112233-0000-0000-0000-000000000000@lab"
-    board.tree[4].assignee = "me@hub"
+    board.tree[4].assignee = "human@hub"
     local screen = open()
     assert.matches("Assigned to dev@lab", screen)
     assert.not_matches("00112233", screen)
@@ -146,7 +146,7 @@ describe("A task board", function()
     assert.are.equal("task #8 Dig", page:selection_value())
     press("down")
     assert.are.equal("task #9 Plant", page:selection_value())
-    assert.matches("me@hub", draw(36, 12))
+    assert.matches("human@hub", draw(36, 12))
     assert.are.equal("task #9 Plant", page:selection_value())
   end)
 

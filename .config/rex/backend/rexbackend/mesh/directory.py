@@ -723,7 +723,7 @@ class Directory:
             return self.channel(sender, args)
         if op == "send":
             try:
-                target = self.resolve(args["to"])
+                target = sender if args["to"].lower() == "me" else self.resolve(args["to"])
             except MeshError as error:
                 raise Refused(str(error)) from None
             if fleet.is_system(target):

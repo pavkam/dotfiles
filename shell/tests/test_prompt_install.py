@@ -51,10 +51,10 @@ class PromptInstall(unittest.TestCase):
         rules = subprocess.check_output([self.home / ".agents/instructions/load", "rules"], text=True,
                                         env=dict(self.env, REX_BLOCK="example"))
         self.assertLess(len(rules), 10000)
-        self.assertIn("mesh send me", rules)
+        self.assertIn("mesh send human", rules)
         self.assertNotIn("notify", rules)
         guide = subprocess.check_output([self.home / ".local/bin/mesh", "--skill"], text=True, env=self.env)
-        for part in ("mesh send me", "--type question", "--choice", "--details", "--file", "--reply-channel",
+        for part in ("mesh send human", "--type question", "--choice", "--details", "--file", "--reply-channel",
                      "mesh reply", "mesh save", "content.reply_to"):
             self.assertIn(part, guide)
         self.assertNotIn("notify", guide)

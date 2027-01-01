@@ -8,14 +8,22 @@ FIELDS = {"assignee": "address", "assignee_endpoint": "from", "assignee_id": "id
 CLEAR = dict.fromkeys(FIELDS)
 
 
-def resolve(target):
+def resolve(target, caller=""):
     """Look up a name on the board host, outside the board lock. Never take identity fields from a caller."""
     from ..mesh import eligible_address
     from ..mesh.directory import answers_to
     from . import remote
     if not isinstance(target, str) or not trim(target):
         fail("Name an agent from mesh list")
-    people = [m for m in remote.ask("list") if eligible_address(target, m)]
+    roster = remote.ask("list")
+    if target.lower() == "me":
+        from ..mesh import hostname
+        pane, _, host = caller.partition("@")
+        own = [m for m in roster if m["host"] == (host or hostname()) and m["from"] == "rex:" + pane]
+        if len(own) != 1:
+            fail("Join Mesh before assigning work to yourself")
+        return {key: own[0][field] for key, field in FIELDS.items()}
+    people = [m for m in roster if eligible_address(target, m)]
     key, _, host = target.partition("@")
     matches = [m for m in people if m["address"] == target] or [
         m for m in people if host in ("", m["host"]) and answers_to(m, key)]

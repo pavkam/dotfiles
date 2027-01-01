@@ -14,7 +14,7 @@ from rexbackend import settings  # noqa: E402
 
 SAMPLE = {
     "menu": {"title": "start", "icons": True, "repositories": {"paths": ["~/Development"], "depth": 3}},
-    "mesh": {"cockpit": "me", "host": "station", "hosts": ["Hub", "Lab box"], "none": [],
+    "mesh": {"cockpit": "human", "host": "station", "hosts": ["Hub", "Lab box"], "none": [],
              "machine": {"details": "Mac mini: always on", "spawn": False, "allow_projects": ["app"]},
              "openclaw": {"cli": "~/bin/openclaw",
                           "agents": [{"id": "main", "name": "aelita", "role": "assistant", "description": "Plans # not a comment"},
@@ -87,7 +87,7 @@ class Lookups(Isolated):
     def test_get_and_env_or(self):
         self.assertIsNone(settings.get("mesh.host"))
         self.assertEqual(settings.get("mesh.host", "fallback"), "fallback")
-        self.write(self.config, "mesh:\n  host: station\n  hosts: []\n  cockpit: me\n")
+        self.write(self.config, "mesh:\n  host: station\n  hosts: []\n  cockpit: human\n")
         self.assertEqual(settings.get("mesh.host"), "station")
         self.assertEqual(settings.get("mesh.hosts", "all"), [])
         self.assertEqual(settings.get("mesh.nothing", 7), 7)
@@ -161,7 +161,7 @@ class Migrate(Isolated):
         preserve = "NOTIFY_SERVER=$TARGET\nNOTIFY_HOST=laptop; export EXTRA=1\n"
         self.write(env, "export NOTIFY_SERVER='local' # this host\n" + preserve)
         self.assertEqual(self.run_migrate()[0], 0)
-        self.assertEqual(settings.get("mesh.cockpit"), "me")
+        self.assertEqual(settings.get("mesh.cockpit"), "human")
         self.assertEqual(env.read_text(), preserve)
 
     def test_mailbox_migration_keeps_expressions_and_compound_commands(self):
@@ -172,13 +172,18 @@ class Migrate(Isolated):
         self.assertEqual(settings.get("mesh.cockpit"), "phone")
         self.assertEqual(env.read_text(), preserve)
 
+    def test_migrate_old_cockpit_address(self):
+        self.write(self.config, "mesh:\n  cockpit: me\n  host: desk\n")
+        self.assertEqual(self.run_migrate()[0], 0)
+        self.assertEqual(settings.load()["mesh"], {"cockpit": "human", "host": "desk"})
+
     def test_only_the_local_cockpit_hosts_a_subscriber(self):
         for server in ("local", "remote.example"):
             self.write(self.config, f"notify:\n  server: {server}\nmesh:\n  host: desk\n")
             self.assertEqual(self.run_migrate()[0], 0)
             data = settings.load()
             self.assertNotIn("notify", data)
-            self.assertEqual(data["mesh"].get("cockpit"), "me" if server == "local" else None)
+            self.assertEqual(data["mesh"].get("cockpit"), "human" if server == "local" else None)
             self.assertEqual(data["mesh"]["host"], "desk")
             self.assertEqual(self.run_migrate()[0], 0)
             self.assertEqual(settings.load(), data)

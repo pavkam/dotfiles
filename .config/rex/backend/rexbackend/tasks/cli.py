@@ -554,7 +554,7 @@ def parser():
   project edit 13 --progress-minutes 120
   project claim 12
   project assign 14 search-dev
-  project assign 15 me
+  project assign 15 human
   project escalate 14 --questions '[{"type":"single","prompt":"Where should the index live?","options":["Memory","Disk"]}]'
   project comment 14 "Approach: rebuild in place"
   project submit 14 1a2b3c4 --evidence "Index tests passed"
@@ -600,7 +600,7 @@ A TEXT, --description, --evidence, --text or --questions of - is read from stand
                                help="manually blocked by an agent" if state == "blocked" else state)
 
     def decision(command, required):
-        command.add_argument("--assign", metavar="TARGET", help="a Mesh agent or address. Decisions default to me")
+        command.add_argument("--assign", metavar="TARGET", help="a Mesh agent or address. Decisions default to human")
         group = command.add_mutually_exclusive_group(required=required)
         group.add_argument("--text", metavar="PROMPT", help="request one written answer. Use - for stdin")
         group.add_argument("--questions", metavar="JSON",
@@ -659,7 +659,7 @@ A TEXT, --description, --evidence, --text or --questions of - is read from stand
     sub(team, "Start a team that you lead, or change its size.", "project").add_argument(
         "--wip", type=positive, required=True, help="how many tasks may be in progress at once")
     sub(join, "Join the team of a project. Tells the lead.", "project")
-    command = sub(assign, "Assign a task to a Mesh agent, including me, or give a team member a role.")
+    command = sub(assign, "Assign a task to a Mesh agent, including human or yourself (me), or give a team member a role.")
     command.add_argument("project", type=item_id, metavar="ID", help="task ID, or project ID for a team role")
     command.add_argument("member", nargs="?", metavar="TARGET", help="Mesh name or address, or a member number with ROLE")
     command.add_argument("role", nargs="?", choices=ROLES)

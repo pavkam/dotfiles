@@ -111,7 +111,7 @@ project scope. The count includes folded work and tasks waiting on prerequisites
 Use **Enter**, **Ctrl+D** or click **Decide** on a question. **Ctrl+D** also
 opens the decision editor for blocked tasks and requests in Progress and Details.
 
-The board also sends a Mesh question to the assignee, by default `me`.
+The board also sends a Mesh question to the assignee, by default `human`.
 You can answer on the phone or in the decision editor. The first accepted
 answer closes the request. The editor shows the task, project, lane and
 where your answer will go.
@@ -314,12 +314,12 @@ string grant no privileges.
 ### Assign a task
 
 `project assign TASK TARGET` reserves a task for one agent from `mesh list`.
-Use an unambiguous name, an address or `me`. On a managed team, only the
+Use `human` for the user, `me` for yourself or another agent’s name or address. On a managed team, only the
 lead assigns tasks. A Rex assignee must be the lead or a builder for the lane.
 
 ```sh
 project task LANE "Build index" --assign search-dev --ready
-project assign TASK me
+project assign TASK human
 project assign TASK --anyone
 project claim PROJECT --task TASK
 ```
@@ -511,7 +511,7 @@ updated plugin everywhere and verify the actual work before release.
 Use `project escalate TASK --text PROMPT` for one written answer or
 `--questions` for a JSON array. Pass `-` to read from standard input.
 The same flags on `project task` create a task that starts in **Needs decision**.
-Both ask `me` by default, even on a task assigned to a builder. Use
+Both ask `human` by default, even on a task assigned to a builder. Use
 `--assign TARGET` to ask another agent, or `project assign TASK TARGET` to
 redirect a pending decision. Its previous notice can no longer be answered.
 

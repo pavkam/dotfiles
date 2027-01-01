@@ -149,7 +149,7 @@ def send(path, delivery):
     from . import files, remote
     target = delivery["target"]
     if not target:
-        target = assignment.resolve("me")
+        target = assignment.resolve("human")
 
         def pin(db):
             row = lookup(db, delivery["inquiry"])

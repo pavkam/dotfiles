@@ -352,7 +352,7 @@ class Mem(unittest.TestCase):
         env = {**{k: v for k, v in c.env.items() if k != "REX_BLOCK"}, "PATH": f"{c.home}/.local/bin:/usr/bin:/bin"}
         run = subprocess.run(["/bin/sh", str(LOAD)], capture_output=True, text=True, cwd=str(c.home), env=env)
         self.assertIn("- kiln-lamp: The blue lamp", run.stdout)
-        self.assertIn("mesh send me", run.stdout)
+        self.assertIn("mesh send human", run.stdout)
         env["MEM_ROOT"] = str(c.home / "nothing")
         run = subprocess.run(["/bin/sh", str(LOAD)], capture_output=True, text=True, cwd=str(c.home), env=env)
         self.assertIn("mem setup --shared ADDRESS", run.stdout)

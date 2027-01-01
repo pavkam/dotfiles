@@ -42,7 +42,7 @@ test("only unanswered prompts cause a reminder, never a permission decision", as
   assert.equal(calls.length, 2)
   for (const [command, args] of calls) {
     assert.ok(command.endsWith("/.local/bin/mesh"))
-    assert.deepEqual(args.slice(0, 2), ["send", "me"])
+    assert.deepEqual(args.slice(0, 2), ["send", "human"])
     assert.deepEqual(args.slice(3), ["--type", "attention"])
     assert.doesNotMatch(args[2], /secret/)
   }

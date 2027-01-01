@@ -66,7 +66,7 @@ menu:
 
 # ── Mesh ─────────────────────────────────────────────────────────────────────
 # mesh:
-#   cockpit: me              # only here if this computer hosts Cockpit and its private mailbox key
+#   cockpit: human              # only here if this computer hosts Cockpit and its private mailbox key
 #   host: station             # this computer's name in addresses; the short hostname by default
 #   hosts: [Laptop]       # link only these Rex hosts (by label); [] links none; omit for all
 #   machine:                  # what this computer lets Mesh start

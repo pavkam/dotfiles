@@ -49,7 +49,7 @@ class Options(Folder):
     def test_every_option_reaches_the_content(self):
         shot, chart = self.file("My shot.png", b"PNG"), self.file("times.json", json.dumps(CHART))
         details = self.file("report.md", "# Why\n\x1b[31mred\x1b[0m ![The page](file:my-shot) ![Times](chart:t)\n")
-        for start in (["send", "me", "Deploy?"], ["broadcast", "--channel", "docs", "Deploy?"]):
+        for start in (["send", "human", "Deploy?"], ["broadcast", "--channel", "docs", "Deploy?"]):
             args, _ = cli.parse([*start, "--type", "question", "--choice", "Yes", "--choice", "No", "--details", details,
                                  "--file", shot, "The page", "--chart", f"t={chart}", "--fact", "Commit=1a2b=3c",
                                  "--link", "https://ci.example/1", "The run", "--project", "shop", "--emoji", "🚀",
@@ -67,8 +67,8 @@ class Options(Folder):
             self.assertFalse(set(cli.CONTENT) & set(args))
 
     def test_choices_make_a_question_and_progress_has_a_value(self):
-        self.assertEqual(cli.parse(["send", "me", "Go?", "--choice", "A", "--choice", "B"])[0]["content"]["type"], "question")
-        self.assertEqual(cli.parse(["send", "me", "Build", "--type", "progress", "--value", "60"])[0]["content"],
+        self.assertEqual(cli.parse(["send", "human", "Go?", "--choice", "A", "--choice", "B"])[0]["content"]["type"], "question")
+        self.assertEqual(cli.parse(["send", "human", "Build", "--type", "progress", "--value", "60"])[0]["content"],
                          {"type": "progress", "value": 60})
 
     def test_files_with_one_name_stay_apart_and_keep_their_order(self):

@@ -138,7 +138,7 @@ Every address accepts the same message format. A message without options keeps t
 
 ```sh
 mesh send reviewer "Which layout?" --choice Compact --choice Roomy --file preview.png "Two layouts"
-mesh send me "Can we release?" --type question --details checklist.md --reply-channel release
+mesh send human "Can we release?" --type question --details checklist.md --reply-channel release
 mesh save MESSAGE_ID preview ./review.png
 mesh reply MESSAGE_ID "Compact"
 ```
@@ -149,6 +149,6 @@ A reply carries `content.reply_to`. It goes to the original registration, or to 
 
 ## Cockpit mailbox
 
-Configure the mailbox on just the computer that runs Cockpit. Set `cockpit: me` under `mesh` in config.yaml there and leave it unset on peers. Provision a private `~/.local/state/mesh/cockpit.key` for the two services with 32 random bytes encoded in lowercase hex. Restart Cockpit and Mesh after provisioning. Verify the registration with `mesh list` and inspect `mesh status` for delivery errors. The local adapter connects only to 127.0.0.1 on port 18791. Do not expose this port through a proxy.
+Configure the mailbox on just the computer that runs Cockpit. Set `cockpit: human` under `mesh` in config.yaml there and leave it unset on peers. Provision a private `~/.local/state/mesh/cockpit.key` for the two services with 32 random bytes encoded in lowercase hex. Restart Cockpit and Mesh after provisioning. Verify the registration with `mesh list` and inspect `mesh status` for delivery errors. The local adapter connects only to 127.0.0.1 on port 18791. Do not expose this port through a proxy.
 
 The mailbox is a standing participant. Mesh commits an incoming app answer before acknowledging it to Cockpit. The original delivery record determines the destination. A sender that leaves cannot be impersonated by reusing its name. Unroutable answers remain pending and do not hold up later replies. No sender waits for a decision. A Mesh receipt confirms mailbox delivery, while the adapter reports the most recent push outcome separately.

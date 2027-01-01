@@ -26,7 +26,7 @@ project create "Search indexing" --description "Why and what" --wip 1    # start
 project lane PROJECT "Index"
 project task LANE "Build index" --description - --path search:src/index --needs ID --ready
 project assign PROJECT MEMBER reviewer         # builder, reviewer, ux or remove, --lane to restrict
-project assign TASK TARGET                     # a Mesh name or address, including me. Use --anyone to clear
+project assign TASK TARGET                     # a Mesh name or address, including human. Use --anyone to clear
 project edit TASK --needs ID --priority 5      # change a plan
 project team PROJECT --wip 2                   # start team mode on a project, or resize it
 project answer QUESTION "Keep it. Resume."
@@ -85,7 +85,7 @@ project escalate TASK --questions - <<'JSON'
 JSON
 ```
 
-- Needs decision asks `me` through Mesh by default. Use `--assign TARGET` on task creation or escalation to ask a specific agent. A single choice with up to six short options gets buttons. Grouped questions take one written reply.
+- Needs decision asks `human` through Mesh by default. Use `--assign TARGET` on task creation or escalation to ask a specific agent. A single choice with up to six short options gets buttons. Grouped questions take one written reply.
 - A decision returns work to the lead. Read the decision comment in `project show TASK`. Check `mesh_reply.text` for a written reply and `decision_answers` for structured answers. Check whether the task is assigned or queued for the lead, and confirm the previous writer has stopped before editing or redistributing. Treat earlier submissions as historical.
 - Attach an immutable commit, patch or report and test evidence. In team mode submit for review, freeze the output and have an independent reviewer record findings against that exact task version. Assign UX review to the affected lanes, or across the project when every task needs it. For rework return to progress, attach fresh evidence and repeat review on the new version. Only the lead integrates, checks the combined result and closes.
 

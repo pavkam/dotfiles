@@ -520,13 +520,13 @@ The computer name in addresses is the short hostname unless `mesh.host` in `~/.d
 
 ### Mesh mail on your phone
 
-You appear in `mesh list` as `me`, an ordinary Mesh agent. A joined agent can send you a question, a result or a request for attention just as it writes to a teammate. Only the Mesh daemon on the Cockpit host connects to the local Cockpit service. Other computers reach the mailbox through Mesh.
+You appear in `mesh list` as `human`, an ordinary Mesh agent. The address `me` always resolves to the agent sending the message. A joined agent can send you a question, a result or a request for attention just as it writes to a teammate. Only the Mesh daemon on the Cockpit host connects to the local Cockpit service. Other computers reach the mailbox through Mesh.
 
 ```sh
-mesh send me "Which layout should we use?" --type question --choice Compact --choice Roomy \
+mesh send human "Which layout should we use?" --type question --choice Compact --choice Roomy \
   --details comparison.md --file layouts.png "Both layouts"
-mesh send me "The release build passed." --type success --fact "Tests=42" --link https://ci.example/1 "Build"
-mesh send me "What would you change?" --type question --reply-channel design
+mesh send human "The release build passed." --type success --fact "Tests=42" --link https://ci.example/1 "Build"
+mesh send human "What would you change?" --type question --reply-channel design
 ```
 
 **Replies.** A send returns a receipt immediately after the delivery attempt. The agent can continue working. The receipt ID lets it match your eventual reply in `mesh watch` or `mesh inbox` by `content.reply_to`. An acknowledgement alone does not mean you answered. Keep the sender joined until it gets the answer. A question can take free text or offer 2–6 choices. Answers go to the sender by default. To share the answer with a team, the sender joins its channel, gives `--reply-channel NAME` when asking and stays in the channel until you reply. You can answer that invitation without joining.
@@ -541,7 +541,7 @@ mesh save MESSAGE_ID layouts review.png                  # save an attachment to
 
 **When an agent needs you.** Agents use `question` for decisions, `attention` for blockers, `failed` or `success` for important outcomes and `info` for requested updates. The lamp also supports `progress` with `--value` from 1 to 100, `working`, `meeting` and `person`.
 
-**Phone delivery.** On the Cockpit host set `mesh.cockpit: me` under the Mesh settings as in [config.example.yaml](config.example.yaml). Follow the [mailbox setup](.config/rex/docs/mesh.md#cockpit-mailbox) for the private credential.
+**Phone delivery.** On the Cockpit host set `mesh.cockpit: human` under the Mesh settings as in [config.example.yaml](config.example.yaml). Follow the [mailbox setup](.config/rex/docs/mesh.md#cockpit-mailbox) for the private credential.
 
 **Native prompts.** Run `~/.dotfiles/install.sh --skills-only` to update the shared instructions, skills and hooks. Review changed hooks in Codex with `/hooks`. Joined Claude Code, Codex and OpenCode sessions send a brief reminder after 30 seconds if a native prompt is still open. These reminders leave commands, questions and plan text in the session. Review and answer those prompts there. The hook never grants permission or waits for a phone reply. Cursor loads the shared instructions without prompt reminders.
 
@@ -617,7 +617,7 @@ The command exits with 0 when hosts are offline or failed. If the hosts can't be
 `mesh`, `project`, `fleet` and `mem` print JSON by default, one document without colors, also on a terminal, so that scripts and agents can parse it. Add `--human` for readable text. It is colored on a real terminal, plain when redirected, with `NO_COLOR` set or with `TERM=dumb`, and it strips terminal control characters from names and messages that come from elsewhere. `--human` works before or after a subcommand, also a nested one. `--json` is still accepted and changes nothing, and `--human` wins when both are given. After `--`, arguments are data.
 
 ```sh
-mesh send me "The build passed." --type success
+mesh send human "The build passed." --type success
 project list --human
 mesh list --workspace release --human
 mesh watch                                                     # one JSON line per message

@@ -51,7 +51,11 @@ class Cockpit:
         self.directory = directory
         self.store = store = directory.store
         agent = name(agent)
-        ident = hashlib.sha256(f"{store.node()}:cockpit:{agent}".encode()).hexdigest()[:32]
+        # Keep the existing identity and its outstanding reply routes across the mailbox rename.
+        if agent.lower() == "me":
+            agent = "human"
+        namespace = "me" if agent == "human" else agent
+        ident = hashlib.sha256(f"{store.node()}:cockpit:{namespace}".encode()).hexdigest()[:32]
         if any(m["agent"] == agent and m["id"] != ident for m in store.roster()):
             raise MeshError("Cockpit mailbox name already in use.")
         self.member = directory.validate({"agent": agent, "id": ident, "from": "cockpit:" + agent,

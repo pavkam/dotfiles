@@ -100,7 +100,7 @@ sequenceDiagram
 
 ### Task assignments and decisions
 
-The board resolves a Mesh target before acquiring its write lock. It stores the assignment on the task and one outstanding request in `.board.json`. The clock looks up a default recipient of `me` for an unaddressed decision, saves that registration under the lock and sends outside the lock. A retry uses the same message ID, mailbox ID and host. No command waits for a decision.
+The board resolves a Mesh target before acquiring its write lock. It stores the assignment on the task and one outstanding request in `.board.json`. The clock looks up a default recipient of `human` for an unaddressed decision, saves that registration under the lock and sends outside the lock. A retry uses the same message ID, mailbox ID and host. No command waits for a decision.
 
 The CLI inbox and Cockpit's retained notice route both identify the original board and message. Mesh verifies the replying registration and forwards `board-answer` to that host. The board finds the message in its own records, checks the assignee and host, and applies the answer under its lock. A decision must also match both the task version and the coordinator event. The normal decision handoff writes the comment and updates the task together. An ordinary assignment reply only adds a comment. A bounded list of receipts points to comments so a repeated answer can return its original result.
 

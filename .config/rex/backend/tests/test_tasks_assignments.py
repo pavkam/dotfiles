@@ -30,10 +30,10 @@ class Assignment(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(tmp.cleanup)
         self.root = str(Path(tmp.name).resolve())
         self.path = self.root + "/.tasks"
-        self.me = member("me", "phone", "cockpit:me")
+        self.human = member("human", "phone", "cockpit:human")
         self.agent = member("dev-" + PANE[6:], "other", "rex:" + PANE)
         self.bot = member("editor", "hub", "openclaw:editor")
-        self.roster, self.mail = [self.me, self.agent, self.bot], []
+        self.roster, self.mail = [self.human, self.agent, self.bot], []
         for mock in (patch.dict(os.environ, HOME=self.root, MESH_HOST="hub"),
                      patch.object(boards, "roots", return_value=[self.root]),
                      patch.object(reminders, "ensure_clock"),
@@ -64,14 +64,21 @@ class Assignment(unittest.IsolatedAsyncioTestCase):
         return json.loads(Path(self.path, ".board.json").read_text())["inquiries"][0]
 
     def respond(self, mail, text="SVG", sender=None):
-        sender = sender or self.me
+        sender = sender or self.human
         return inquiries.answer(sender["host"], {"id": mail["id"], "by": sender["id"], "message": text})
+
+    def test_self_assignment_uses_the_calling_pane_and_host(self):
+        target = assignment.resolve("me", PANE + "@other")
+        self.assertEqual(target["assignee_id"], self.agent["id"])
+        with self.assertRaises(Failure):
+            assignment.resolve("me", PANE)
+        self.assertEqual(assignment.resolve("human")["assignee_id"], self.human["id"])
 
     def test_lock_timeout_retains_answer_until_recovery(self):
         from rexbackend import tasks
         self.pending()
         reminders.tick(self.path)
-        envelope = {"id": self.mail[0]["id"], "by": self.me["id"], "message": "SVG"}
+        envelope = {"id": self.mail[0]["id"], "by": self.human["id"], "message": "SVG"}
         with patch.object(tasks, "read_object", return_value=envelope):
             with patch.object(inquiries.system, "lock", side_effect=RuntimeError("busy /private/path")):
                 deferred = tasks.mesh_answer("phone")
@@ -105,8 +112,8 @@ class Assignment(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(note["decision_answers"][0]["choices"], ["SVG"])
         metadata = note["mesh_reply"]
         self.assertEqual((metadata["message_id"], metadata["host"], metadata["assignee_id"], metadata["version"]),
-                         (self.mail[0]["id"], "phone", self.me["id"], task["version"]))
-        self.assertTrue(any("Decision from me@phone" in m["message"] and m.get("block") == LEAD for m in self.mail))
+                         (self.mail[0]["id"], "phone", self.human["id"], task["version"]))
+        self.assertTrue(any("Decision from human@phone" in m["message"] and m.get("block") == LEAD for m in self.mail))
         repeat = self.respond(self.mail[0], "SVG")
         self.assertEqual(repeat, {"task": task["id"], "comment": note["id"], "repeated": True})
         with self.assertRaises(Failure):
@@ -116,9 +123,9 @@ class Assignment(unittest.IsolatedAsyncioTestCase):
     async def test_cockpit_route_outlives_the_inbox_and_returns_to_the_board_once(self):
         directory = Directory("hub", ":memory:", Mock())
         self.addCleanup(directory.store.db.close)
-        phone = directory.cockpit = Cockpit(directory, "me")
+        phone = directory.cockpit = Cockpit(directory, "human")
         self.roster = [phone.member]
-        task = self.pending(assignee="me", description="For the release")
+        task = self.pending(assignee="human", description="For the release")
         reminders.tick(self.path)
         mail, = self.mail
         notice = dict(op="notice", **mail)
@@ -159,24 +166,24 @@ class Assignment(unittest.IsolatedAsyncioTestCase):
 
     def test_no_registration_swap_or_wrong_host_and_no_retarget_on_retry(self):
         self.pending()
-        self.roster.remove(self.me)
-        self.roster.append(member("me-" + PANE[6:], "other", "rex:" + PANE))
+        self.roster.remove(self.human)
+        self.roster.append(member("human-" + PANE[6:], "other", "rex:" + PANE))
         with patch.object(inquiries.time, "time", return_value=int(inquiries.time.time())):
             self.assertEqual(reminders.tick(self.path), inquiries.RETRY)
         self.assertFalse(self.mail)
-        self.roster.append(self.me)
+        self.roster.append(self.human)
         now = self.route()["due"]
         with patch.object(inquiries.time, "time", return_value=now), patch.object(remote, "inquire", return_value=False):
             reminders.tick(self.path)
         row = self.route()
-        self.assertEqual(row["target"]["assignee_id"], self.me["id"])
-        new_me = member("me", "phone", "cockpit:me")
+        self.assertEqual(row["target"]["assignee_id"], self.human["id"])
+        new_me = member("human", "phone", "cockpit:human")
         self.roster = [new_me]
         with patch.object(inquiries.time, "time", return_value=row["due"]):
             reminders.tick(self.path)
         mail, = self.mail
-        self.assertEqual((mail["target"], mail["id"]), (self.me["id"], row["id"]))
-        for wrong in (new_me, dict(self.me, host="other")):
+        self.assertEqual((mail["target"], mail["id"]), (self.human["id"], row["id"]))
+        for wrong in (new_me, dict(self.human, host="other")):
             with self.assertRaisesRegex(Failure, "another mailbox"):
                 self.respond(mail, sender=wrong)
         self.assertEqual(self.run_op("list", kind="comment")["count"], 0)
@@ -186,7 +193,7 @@ class Assignment(unittest.IsolatedAsyncioTestCase):
         task = self.pending(assignee="editor")
         reminders.tick(self.path)
         old = self.mail[-1]
-        self.run_op("give", id=task["id"], assignee="me", version=task["version"])
+        self.run_op("give", id=task["id"], assignee="human", version=task["version"])
         with self.assertRaises(Failure):
             self.respond(old, sender=self.bot)
         reminders.tick(self.path)
@@ -226,7 +233,7 @@ class Assignment(unittest.IsolatedAsyncioTestCase):
         file.write_text(json.dumps(state))
         self.assertIsNone(reminders.tick(self.path))
         self.assertFalse(self.mail)
-        self.run_op("give", id=task["id"], assignee="me")
+        self.run_op("give", id=task["id"], assignee="human")
         reminders.tick(self.path)
         self.assertEqual(len(self.mail), 1)
 
@@ -291,7 +298,7 @@ class Assignment(unittest.IsolatedAsyncioTestCase):
         claimed = self.run_op("claim", worker, project=self.project, task=waiting["id"])["task"]
         self.assertEqual(claimed["owner_block"], worker)
         with self.assertRaisesRegex(Failure, "Return the task"):
-            self.run_op("give", id=waiting["id"], assignee="me")
+            self.run_op("give", id=waiting["id"], assignee="human")
         self.run_op("update", worker, id=waiting["id"], status="todo")
         self.assertNotIn("assignee", self.run_op("get", id=waiting["id"]))
 
