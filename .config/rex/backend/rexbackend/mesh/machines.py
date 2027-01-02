@@ -7,7 +7,7 @@ import shutil
 import time
 
 from .._capacity import METRICS, PROBE, Failed, probe_local
-from . import UNKNOWN, MeshError, name, setting, text
+from . import MeshError, name, setting, text
 from . import fleet
 
 CACHE_SECONDS = 20
@@ -38,7 +38,7 @@ def policy(*, local=False):
     """The destination checks its own configuration again before launch, independent of any cached sample."""
     try:
         data = json.loads(setting("MESH_MACHINE", "{}", strict=True))
-        # Keep the existing wire field. Older configs with spawn=false still deny every launch.
+        # remote_spawn only limits launches from other computers. Peers see the result as spawn.
         if isinstance(data, dict) and "remote_spawn" in data:
             remote = data.pop("remote_spawn")
             if type(remote) is not bool or "spawn" in data:
@@ -118,9 +118,8 @@ class Machines:
                 row = await asyncio.get_running_loop().run_in_executor(None, sample)
             else:
                 row = checked(await self.directory.network.call(host, {"op": "machine"}))
-        except (MeshError, KeyError, TypeError, ValueError, OSError, OverflowError) as error:
-            row = {"spawn": False, "error": "Update Mesh on this host." if str(error) == UNKNOWN
-                   else "Machine details unavailable."}
+        except (MeshError, KeyError, TypeError, ValueError, OSError, OverflowError):
+            row = {"spawn": False, "error": "Machine details unavailable."}
         finally:
             self.tasks.pop(host, None)
         self.cache[host] = (time.monotonic(), row)
@@ -157,8 +156,6 @@ class Machines:
             return self.for_viewer(host, row)
         if host in self.cache:
             return self.for_viewer(host, self.cache[host][1])
-        if host in self.directory.traffic.earlier:
-            return {"error": "Update Mesh on this host.", "spawn": False}
         return {"error": "Checking capacity…"}
 
     async def listing(self, project=None):

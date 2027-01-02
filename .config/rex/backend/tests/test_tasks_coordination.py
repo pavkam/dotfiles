@@ -415,7 +415,7 @@ class CoordinationTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.tmp = os.path.realpath(directory.name)
 
-    def test_legacy_board(self):
+    def test_records_without_names_or_parents(self):
         db = files.Board("")
         db.state = {
             "coordinators": [{"project": 1, "block_id": LEAD, "agent": "Lead"}],

@@ -110,15 +110,6 @@ class NotesTests(unittest.TestCase):
         self.edit(self.original)
         self.assertEqual(self.path.read_bytes(), original)
 
-    def test_legacy_note_gets_only_real_update_time(self):
-        legacy = {"id": self.note, "text": self.original}
-        self.path.write_text(json.dumps([legacy]))
-        with patch("rexbackend.notes.time.time", return_value=1700100000):
-            self.edit("Edited")
-        self.assertEqual(json.loads(self.path.read_text()), [
-            {"id": self.note, "text": "Edited", "updated_at": 1700100000}
-        ])
-
     def test_conflicting_edit(self):
         self.edit("New version")
         with self.assertRaisesRegex(ValueError, "changed elsewhere"):
@@ -228,7 +219,7 @@ class NotesTests(unittest.TestCase):
 
     def test_incomplete_requests_change_nothing(self):
         stored = self.path.read_bytes()
-        # An older viewer sends the bare ID, which can read as a number.
+        # A bare ID can read as a number.
         for value in (self.note, "12345678901234567890123456789012", "null", "[]", json.dumps({"id": self.note}),
                       json.dumps({"id": self.note, "original": None}), json.dumps({"original": self.original})):
             with self.subTest(delete=value), self.assertRaisesRegex(ValueError, "Invalid note request"):

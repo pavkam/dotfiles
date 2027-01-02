@@ -106,7 +106,6 @@ def edit(notes, value, revision):
         return note_id, False  # stored already, perhaps by a request whose reply was lost
     elif current["text"] == original or current["text"] in sent:
         current["text"] = text
-        # Older records have no reliable creation time.
         current["updated_at"] = now
     else:
         raise ValueError("Note changed elsewhere")

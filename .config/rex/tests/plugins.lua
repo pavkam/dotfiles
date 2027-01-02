@@ -2949,7 +2949,7 @@ do
   check(grid:current().name == "bash, codex" and grid:current().search:find("codex (128)", 1, true),
     "Listener search keeps raw process names and IDs")
 
-  -- The old plugin could have bound this very port on the service host.
+  -- This very port may already be bound on the service host.
   -- Saving the same number must move it here, even with another client
   -- opening an identical port while the request is in progress.
   local route = { server = "Studio", client = "Desk", hostname = "laptop", id = "client:here" }
@@ -4805,23 +4805,8 @@ do
     screen(board, 100, 24)
     check(board.focus.top == 2 and not board.focus:current_item(), "Scroll the description before selecting a relation")
     board:handle("first")
-    -- A mixed-version mesh exposes just the old three-row previews.
-    task.description, task.relations, task.recent_activity = description, nil, nil
-    task.related = {
-      dependencies = { items = { { id = 7, kind = "task", title = "Legacy blocker", effective_status = "todo",
-        satisfied = 0, relation = "requires" } } },
-      conflicts = { items = { { task = 6, title = "Legacy conflict", status = "in progress", repo = "repo",
-        path = "src", owner_agent = "Owner", owner_block = "block:other" } } },
-    }
-    task.recent_comments = { { agent = "Owner", block_id = "block:other", body = "Legacy reply" } }
+    task.description = description
     key(board, "refresh")
-    local old = screen(board, 100, 48)
-    for _, text in ipairs({ "Legacy blocker", "Legacy conflict", "Legacy reply", "see all relations", "Open History" }) do
-      has(old, text)
-    end
-    check(not old:find("No relations", 1, true) and not old:find("No activity yet", 1, true))
-    task.related, task.recent_comments = nil, nil
-    task.relations, task.recent_activity = {}, { note, event }
   end
   has(show_tab("scopes"), "No file scopes declared")
   centered("No file scopes declared", 100, 28)

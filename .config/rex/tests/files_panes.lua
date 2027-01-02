@@ -171,32 +171,32 @@ for _, owners in ipairs({ { "writer", "team" }, { "owner-界-operations", "ops" 
       "  (UID 501)\nGroup  " .. group .. "  (GID 20)", 1, true))
   end
 end
-wire = "lrwxrwxrwx 6 1 404 405 0\0absent"
+wire = table.concat({ "lrwxrwxrwx 6 1 404 405 0", "absent", "0777", "", "", "", "", "" }, "\0")
 assert(app:binding("\18") == "refresh")
 refresh()
 assert(frame(50, 24):find("Symbolic link", 1, true))
 assert(app.focus.value:find("Target  absent", 1, true) and app.focus.value:find("UID 404", 1, true))
 assert(not app.focus.value:find("Created", 1, true))
-wire = "lrwxrwxrwx 6 1 404 405 1\0folder"
+wire = table.concat({ "lrwxrwxrwx 6 1 404 405 1", "folder", "0777", "", "", "", "", "" }, "\0")
 ran = {}
 refresh() -- A link to a directory must not start a walk.
 assert(not app.focus.value:find("Files  ", 1, true) and table.concat(ran, " ") == "info", table.concat(ran, " "))
 wire = nil
 refresh()
 assert(frame(50, 18):find("Not up to date", 1, true) and frame(50, 18):find("Symbolic link", 1, true))
-do -- Without earlier properties the pane says that it has none.
+do -- Without properties the pane says that it has none.
   local empty = panes.detail(ui, fs, { location = ssh, file_detail = "info" })
   turn(empty)
   assert(table.concat(empty:frame(50, 18), "\n"):find("Cannot read properties", 1, true))
 end
-wire = "drwxr-xr-x 96 1 0 0 1\0"
+wire = table.concat({ "drwxr-xr-x 96 1 0 0 1", "", "0755", "", "", "", "", "" }, "\0")
 refresh()
 assert(frame(50, 18):find("Directory · Entry size  96 bytes", 1, true))
 
 -- Control both reads one by one, also after they were cancelled.
 do
   local jobs = {}
-  wire = "drwxr-xr-x 96 1 0 0 1\0"
+  wire = table.concat({ "drwxr-xr-x 96 1 0 0 1", "", "0755", "", "", "", "", "" }, "\0")
   local controlled = { start = function(argv)
     local job = { name = argv[1] }
     function job:running() return not self.result and not self.killed end
@@ -322,7 +322,7 @@ do
   turn(app)
   app:handle("click", 1, 1)
   app:handle("drag", 1, 7)
-  answer("info", "drwx------ 96 1 0 0 1\0")
+  answer("info", "drwx------ 96 1 0 0 1\0\0" .. table.concat({ "0700", "", "", "", "", "" }, "\0"))
   shows("drwxr-xr-x")
   app:handle("release", 1, 7)
   turn(app)
@@ -336,7 +336,7 @@ do
   turn(app)
   turn(app)
   old = latest("count")
-  answer("info", "-rw-r--r-- 7 1 0 0 1\0")
+  answer("info", "-rw-r--r-- 7 1 0 0 1\0\0" .. table.concat({ "0644", "", "", "", "", "" }, "\0"))
   assert(old.killed and not app.focus.value:find("Files  ", 1, true))
   assert(not app:observed("count"))
 

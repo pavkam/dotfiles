@@ -156,17 +156,17 @@ class Inventory(Case):
         self.assertIn("disabled", view("machines", [app]))
         self.assertFalse(other["project_allowed"])
 
-    async def test_outages_older_peers_and_bad_replies_remain_visible_and_ineligible(self):
+    async def test_outages_refusals_and_bad_replies_remain_visible_and_ineligible(self):
         network = self.directory.network
-        for host in ("old", "bad", "away", "secret"):
+        for host in ("refuses", "bad", "away", "secret"):
             network.table[host] = (("here", host), [])
         network.diallers["other"] = ("Other", None)
-        network.learned["computer"] = "old"
+        network.learned["computer"] = "refuses"
         network.diallers["computer"] = ("Computer", None)
 
         async def answer(host, doc):
             self.assertEqual(doc, {"op": "machine"})
-            if host == "old":
+            if host == "refuses":
                 raise MeshError(UNKNOWN)
             if host == "away":
                 raise Unreachable("timeout")
@@ -177,10 +177,10 @@ class Inventory(Case):
         with mock.patch.object(network, "call", side_effect=answer), \
                 mock.patch.object(machines, "probe_local", return_value=SAMPLE):
             rows = {r["host"]: r for r in await self.directory.command({"op": "machines"})}
-        self.assertEqual(set(rows), {"here", "old", "bad", "away", "other", "secret"})
-        self.assertEqual(rows["old"]["rex_host"], "Computer")
+        self.assertEqual(set(rows), {"here", "refuses", "bad", "away", "other", "secret"})
+        self.assertEqual(rows["refuses"]["rex_host"], "Computer")
         self.assertFalse(rows["other"]["online"])
-        for host in ("old", "bad", "away", "other"):
+        for host in ("refuses", "bad", "away", "other"):
             self.assertFalse(rows[host]["spawn"])
             self.assertIn("error", rows[host])
         self.assertNotIn("secret", rows["secret"])

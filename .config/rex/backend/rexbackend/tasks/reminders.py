@@ -3,9 +3,7 @@
 One clock per board serves all its projects, with their time limits
 (timeouts.py). It runs under an exclusive flock(2) on .tasks/.clock-2 in a
 detached process, sleeps until the next deadline or a change of .clock, and
-delivers what is due through the inbox and to the agents. Clocks from before
-time limits hold .clock instead. One can run beside this clock until it
-retires: both mark a delivery under the board lock before they send it.
+delivers what is due through the inbox and to the agents.
 """
 import fcntl
 import os
@@ -496,7 +494,6 @@ def ensure_clock(boardpath, schedule_changed, outdated=False):
     if not pending and not found:
         return
     if schedule_changed or not found:
-        # Rewrite it in place: a clock from before time limits holds a lock on this inode.
         previous = os.umask(0o077)
         try:
             with open(signal, "w") as handle:

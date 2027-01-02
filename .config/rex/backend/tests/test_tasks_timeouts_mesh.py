@@ -1,5 +1,4 @@
 """Time limits between two computers: real daemons, stores and board clocks. Only rex and the wall clock are fake."""
-import fcntl
 import os
 import signal
 import subprocess
@@ -161,27 +160,24 @@ class TimeLimits(rig.TwoComputers):
         self.quiet()
         self.assertEqual(self.show()["status"], "done")
 
-    def test_a_restarted_clock_skips_no_grace_beside_an_earlier_one(self):
-        # A clock of an earlier release holds this lock for as long as it has work.
-        with open(self.board / ".clock", "a") as earlier:
-            fcntl.flock(earlier, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            self.later(61)
-            self.show()
-            self.told("b", "agent-builder", NEXT)
-            self.stop_clocks()
-            self.wait_for(self.clocks, lambda pids: not pids)
-            # Everything was due long ago, but the lead has not heard of it.
-            self.later(300)
-            self.show()
-            self.told("a", "agent-lead", HOLDS)
-            self.quiet()
-            self.assertEqual((self.show()["status"], self.show()["timeout_stage"]), ("in progress", "lead"))
-            self.assertEqual(len(self.clocks()), 1)
-            self.later(11)
-            self.told("a", "agent-lead", REOPENED)
-            self.told("b", "agent-builder", REOPENED)
-            self.quiet()
-            self.assertEqual(self.show()["status"], "todo")
+    def test_a_restarted_clock_skips_no_grace(self):
+        self.later(61)
+        self.show()
+        self.told("b", "agent-builder", NEXT)
+        self.stop_clocks()
+        self.wait_for(self.clocks, lambda pids: not pids)
+        # Everything was due long ago, but the lead has not heard of it.
+        self.later(300)
+        self.show()
+        self.told("a", "agent-lead", HOLDS)
+        self.quiet()
+        self.assertEqual((self.show()["status"], self.show()["timeout_stage"]), ("in progress", "lead"))
+        self.assertEqual(len(self.clocks()), 1)
+        self.later(11)
+        self.told("a", "agent-lead", REOPENED)
+        self.told("b", "agent-builder", REOPENED)
+        self.quiet()
+        self.assertEqual(self.show()["status"], "todo")
 
     def test_an_owner_whose_computer_was_away_gets_one_warning(self):
         self.run_mesh("b", "stop")

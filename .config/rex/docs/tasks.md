@@ -2,7 +2,7 @@
 
 A file-backed tracker for projects, lanes and tasks that agents and people share. **Ctrl+Space T** toggles the board for the focused pane's repository. Usage is in [plugins/tasks/README.md](../plugins/tasks/README.md); this page covers the architecture.
 
-The originating pane supplies an optional `pane_program` alongside its agent and pane names. Each event keeps this program type for display after a rename or disconnect. A claim also saves `owner_program` until release. These fields never identify the owner or route messages. For older entries the viewer asks the agent's Rex pane after it has drawn the name. When that says nothing, the name stays without an icon.
+The originating pane supplies an optional `pane_program` alongside its agent and pane names. Each event keeps this program type for display after a rename or disconnect. A claim also saves `owner_program` until release. These fields never identify the owner or route messages. For an entry without a name the viewer asks the agent's Rex pane after it has drawn the name. When that says nothing, the name stays without an icon.
 
 ## Parts
 
@@ -23,7 +23,7 @@ The store package, one module per concern:
 | `__init__` | Handles requests, `--resolve`, `--digest`, `--stdio`, `--peer`, `--mesh`, `--mesh-answer`, `--mark-master` and the reminder clock |
 | `engine`, `scheduling`, `coordination`, `timeline`, `values` | Board logic, one locked snapshot per request |
 | `restructure` | Merging projects and lanes and compacting a project: items change parent with their IDs, a lane or project is replaced by a structural marker, and events are rewritten or purged |
-| `files`, `jsonx` | The board on disk: `.tasks/` JSON documents in the exact bytes the earlier Lua store wrote, a redo journal, symlink-safe paths |
+| `files`, `jsonx` | The board on disk: `.tasks/` JSON documents in a fixed byte format, a redo journal, symlink-safe paths |
 | `attachments`, `clipboard` | Images as artifacts: validation by content, the files in `.tasks/.attachments/`, parts for a link with small requests, and the image on the clipboard of the computer that runs `project attach --clipboard` |
 | `repository` | Which board a directory uses, and the repository identity cross-host boards share |
 | `boards` | Which board a pane opens, and the boards offered to choose from (`--boards`) |
@@ -48,7 +48,7 @@ The store package, one module per concern:
 
 - **Board:** `.tasks/` at the root of the repository's main worktree (shared by every worktree), or the nearest `.tasks` above the directory outside Git.
 - **Registry and state:** `$XDG_STATE_HOME/rex/tasks`. `known.json` there notes the board each agent block last wrote to or a person picked for it, with the pane's directory at that time, and the boards used on this machine. The viewer sends `locate` with its first read and gets the chosen board back as `located`, so finding it costs no extra process. Master boards live in `$XDG_DATA_HOME/rex/tasks/boards`. The `tasks` section of `~/.dotfiles/config.yaml` holds the host identity (`origin`), the master and the ssh config. Lua reads it from the JSON copy that new shells keep in `~/.cache/dotfiles/config.json`.
-- **Locks:** `flock(2)` on `.tasks/.lock`, the same lock `flock(1)` and `lockf(1)` take, so older clients can share a board.
+- **Locks:** `flock(2)` on `.tasks/.lock`, the same lock `flock(1)` and `lockf(1)` take, so other tools can share a board.
 
 ## Placement
 
@@ -135,7 +135,7 @@ sequenceDiagram
   end
 ```
 
-- **Protocols:** 2 for ssh panes (the caller names the repository path), 3 for the master (the caller sends its repository identity and the master picks the board). Older peers that speak 1 or 2 are still answered.
+- **Protocols:** 2 for ssh panes (the caller names the repository path), 3 for the master (the caller sends its repository identity and the master picks the board).
 - **Unreachable master:** a request goes to a newly found master once. Without one, reads come from this checkout's copy, marked read-only with the time of the last successful sync, and writes fail with "nothing was changed".
 - **A lost reply:** a write is sent again only when it surely never ran: ssh is not installed or had no session, by its own log (`ssh -E`, which the other computer can't write to), or the far side named a missing python3 or backend before it ran anything. An exit code alone, such as 75, 127 or 255, proves nothing. After any other end without a whole reply it fails with "Check the board before you repeat a change" and goes nowhere else. The comment editor sends a request ID, so that repeating it by hand makes one comment. The board remembers the last 200 of these.
 - A shipped store ships itself onward (a request from an SSH host to the master), so the zipapp carries `boot.py`.
@@ -164,18 +164,17 @@ A lane names its lead in the fields `lead`, `lead_endpoint`, `lead_id` and `lead
 
 A request that changes reminders, and any wait or poll, makes sure the board's clock runs. A detached `tasks --supervise <board>` takes a non-blocking `flock` on `.tasks/.clock-2` and exits when another clock holds it. The clock sleeps until the next deadline or a change of `.clock`, takes the due steps of [time limits](#time-limits), publishes due reminders to the inbox and delivers notices and requests over Mesh. It exits when no work remains. It commits delivery state before sending and retries an unreachable mailbox or a missing receipt every 30 seconds up to 20 times for reminders. Assignment and decision requests use increasing intervals for about a day. Mesh deduplicates retries by ID.
 
-- **Older clocks** hold `.clock` and know no time limits. One can run beside the new clock until it has no work left. Both mark a delivery under the board lock before they send it, so nothing goes out twice.
 - **Updates:** before each tick the clock compares its code on disk with what it runs. After a change it ends and starts the new code.
 - **Failures:** after a failed tick, such as a busy lock, it waits 5 seconds, then twice as long each time up to 5 minutes. It gives up after 20 failures in a row, and the next request starts it again. It ends when the board is gone.
 
 ## Time limits
 
-`timeouts` in `.board.json` holds one timer per timed task: the event ID that brought it into its effective status, the owner, the start, the limit, the next deadline and the stage with its event and recipient. Every write, tick and delivery rebuilds the list from the items and the audit under the board lock, so file edits, prerequisites and older clients need no hooks. A stage survives only while the status entry, the owner and the passed limit do.
+`timeouts` in `.board.json` holds one timer per timed task: the event ID that brought it into its effective status, the owner, the start, the limit, the next deadline and the stage with its event and recipient. Every write, tick and delivery rebuilds the list from the items and the audit under the board lock, so file edits and prerequisites need no hooks. A stage survives only while the status entry, the owner and the passed limit do.
 
 - **Steps:** a tick takes at most one step per task and sets the next deadline 10 minutes after that. An outage never skips a step.
 - **Audit:** a warning is an event on the task that raises the board revision and leaves the task's version alone, so reviews of that version stay valid. The return is an ordinary update by `Tasks`, with the usual return count.
 - **Messages:** `timeout_notices` is a queue of its own. A warning is checked against its timer before each attempt and dropped when the task has moved on. The message about a return always goes out. Finished entries stay for a week for the inbox.
-- **Existing boards** have no timers. The first read, or `tasks --resume <board>`, starts the clock, and long overdue tasks begin with the owner's warning. A read also starts it when an older client left the timers outdated.
+- **Existing boards** have no timers. The first read, or `tasks --resume <board>`, starts the clock, and long overdue tasks begin with the owner's warning. A read also starts it when the stored timers no longer match the audit, for example after a file edit.
 - **A copy** that is read while the master is unreachable never starts a clock.
 - **Settings** are fields of the project and lane documents, there only when set. `set_limits` is trusted from a viewer only, like `block` and `decide`. Other writes follow the team rules.
 
@@ -185,7 +184,7 @@ A request that changes reminders, and any wait or poll, makes sure the board's c
 - `backend/tests/test_tasks_cli.py`: the `project` command with the real store and a real mesh daemon, behind a fake `rex`.
 - `backend/tests/test_tasks_mesh.py`: one board for agents on two computers, with two real daemons and clones, and what another computer cannot do.
 - `backend/tests/test_tasks_assignments.py` covers reservations, decision versions, mailbox identity, retries and phone replies after inbox expiry.
-- `backend/tests/test_tasks_timeouts.py`: every step of a time limit at a controlled time, settings and permissions, delivery, and real clocks beside an older one and after an update.
+- `backend/tests/test_tasks_timeouts.py`: every step of a time limit at a controlled time, settings and permissions, delivery, and real clocks after an update.
 - `backend/tests/test_tasks_attachments.py`: image storage, formats, limits, housekeeping on detach, delete, compact and merge, parts, and the clipboard tools (fakes).
 - `backend/tests/test_tasks_restructure.py`: merging, compacting and lane leads on real boards, including the files they leave.
 - `backend/tests/test_tasks_*.py`: files and JSON bytes, the engine on historical boards, coordination and reminders (including the detached clock), discovery, repository location and identity.

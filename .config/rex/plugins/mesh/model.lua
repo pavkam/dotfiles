@@ -263,13 +263,6 @@ local function machine_rows(node, wide)
   return rows
 end
 
--- The computers whose messages are missing, because their mesh keeps them to itself.
-function M.earlier(data)
-  local hosts = {}
-  for _, node in ipairs(data.nodes) do if node.earlier then hosts[#hosts + 1] = node.host end end
-  if #hosts > 0 then return "Update mesh to see the messages of " .. table.concat(hosts, ", "), #hosts end
-end
-
 -- The cells that the longest name takes, so that all purposes of a tree start in one column.
 local function align(items)
   -- Two cells for the harness icon, which can arrive after the names.
@@ -508,8 +501,7 @@ local function agents_section(data, agents, here)
   return { title = "Agents", fields = fields, paragraphs = #fields == 0 and { { { "No agents", "muted" } } } or nil }
 end
 
--- Without a match, a computer that keeps its messages to itself is the likely reason.
-local function posts_section(data, wanted, node)
+local function posts_section(data, wanted)
   local rows = {}
   for _, post in ipairs(data.posts) do
     if #rows < 60 and wanted(post) then
@@ -521,8 +513,7 @@ local function posts_section(data, wanted, node)
       rows[#rows + 1] = M.excerpt(post)
     end
   end
-  local none = node and node.earlier and "Update mesh on " .. node.host .. " to see them" or "None in the last day"
-  return { title = "Latest messages", paragraphs = #rows == 0 and { { { none, "muted" } } } or rows }
+  return { title = "Latest messages", paragraphs = #rows == 0 and { { { "None in the last day", "muted" } } } or rows }
 end
 
 local function involves(address)
@@ -534,11 +525,6 @@ end
 
 local function capacity_section(node)
   local section = { title = "Capacity" }
-  if type(node.machine) ~= "table" then
-    local why = #node.path == 0 and "Not known without a link" or "Update mesh on " .. node.host .. " to see it"
-    section.paragraphs = { { { why, "muted" } } }
-    return section
-  end
   local fields, system, cores = {}, { M.system(node) }, fact(node, "cores", "number")
   local function add(label, value) if value then fields[#fields + 1] = { label = label, value = value } end end
   system[2] = nil
@@ -586,15 +572,14 @@ function builders.node(data, id)
   local problem = M.problem(node, data)
   if problem ~= "" then fields[#fields + 1] = { label = "Problem", value = { { problem, "warning" } } } end
   if #node.path > 2 then fields[#fields + 1] = { label = "Route", value = table.concat(node.path, " " .. G.arrow_right:pad()) } end
-  fields[#fields + 1] = { label = "Last day", value = node.earlier and "Update mesh there to see its messages"
-    or count(node.messages, "message") }
+  fields[#fields + 1] = { label = "Last day", value = count(node.messages, "message") }
   return { fields = with_icons(fields), sections = { capacity_section(node), policy_section(node),
     agents_section(data, node.agents, node.host),
     posts_section(data, function(post)
       if post.from:match("@([^@]*)$") == id then return true end
       for _, to in ipairs(post.to) do if to.address:match("@([^@]*)$") == id then return true end end
       return false
-    end, node) } }
+    end) } }
 end
 
 function builders.agent(data, id)
@@ -624,7 +609,7 @@ function builders.agent(data, id)
       fields[#fields + 1] = { label = "Address", value = agent.address }
       with_icons(fields)[2].icon = role_icon(agent.role)
       return { fields = fields,
-        sections = { posts_section(data, involves(id), node) } }
+        sections = { posts_section(data, involves(id)) } }
     end
   end
 end
@@ -692,15 +677,11 @@ function M.reply(result, err, decode)
     return nil, reason and reason ~= "" and reason or "Mesh did not answer"
   end
   if data.error and not data.nodes then
-    if data.error:find("invalid choice", 1, true) then
-      return nil, "This computer has an older mesh. Update its dotfiles, then restart mesh."
-    elseif data.error:find("runs other code", 1, true) then
+    if data.error:find("runs other code", 1, true) then
       return nil, M.outdated, true
     end
     return nil, data.error
   end
-  -- The first release with this pane had posts without a text.
-  for _, post in ipairs(data.posts or {}) do post.message = post.message or "" end
   return data
 end
 

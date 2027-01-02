@@ -68,12 +68,12 @@ If Rex says `module sidebars not found`, update the checkout and repair the link
 
 ```sh
 git -C ~/.dotfiles pull --ff-only &&
-  ~/.dotfiles/install.sh --rex-only &&
+  ~/.dotfiles/install.sh --sections rex &&
   rex config check &&
   rex config reload
 ```
 
-If an agent can't see the shared skills after an update, run `~/.dotfiles/install.sh --skills-only`. It links skills such as [computer-hygiene](.agents/skills/computer-hygiene/SKILL.md) and removes this checkout’s obsolete skill links without reinstalling packages. Restart the agent session if it still lists the old name.
+If an agent can't see the shared skills after an update, run `~/.dotfiles/install.sh --sections skills`. It links skills such as [computer-hygiene](.agents/skills/computer-hygiene/SKILL.md) without reinstalling packages. Restart the agent session if it still doesn’t list them.
 
 ## Rex sidebars
 
@@ -263,7 +263,7 @@ For quick capture to **Home**, press **Alt+Space** and search for **Add Note**.
 
 Each asks for a title. Type one, press **Enter** to keep **Unnamed**, or **Esc** to cancel. Saving keeps focus in the terminal. At 50 columns or fewer, open the list yourself with **Ctrl+Space → N**.
 
-Notes shows up to two lines of body text under each title. **Ctrl+D** switches to a preview beside the list or below it in narrower panes. A calendar marks creation and a pencil marks the last edit. Times less than 24 hours old show their age. Older entries show the viewer’s local date, with the time alongside it in wider editor panes. The list shows the latest timestamp when space is tight or both events fall on the same local day. A dash means the creation date was never recorded. Editing an older note starts tracking its updates.
+Notes shows up to two lines of body text under each title. **Ctrl+D** switches to a preview beside the list or below it in narrower panes. A calendar marks creation and a pencil marks the last edit. Times less than 24 hours old show their age. Older entries show the viewer’s local date, with the time alongside it in wider editor panes. The list shows the latest timestamp when space is tight or both events fall on the same local day. A dash means the creation date was never recorded.
 
 **Enter** or a double-click opens the editor below the list, which keeps its filter and selection and updates when you save. The first line is the title.
 
@@ -342,7 +342,7 @@ An agent can hold a task in progress, in review or blocked for one hour each by 
 
 Agents on different machines can work on one project over [Mesh](#agent-messaging), without SSH. `project list` shows the projects of the repository on every computer, and an ID such as `12@hub` works from all of them ([details](.config/rex/plugins/tasks/README.md#work-across-computers)).
 
-Agents work on the board with the `project` command, from any folder of the repository. It prints JSON, and every handoff also sends a [Mesh](#agent-messaging) message to whoever has to know: the lead hears about a question or a submission, a reviewer about work to review and a member about its role or an answer. `install.sh --rex-only` and `--skills-only` both link it.
+Agents work on the board with the `project` command, from any folder of the repository. It prints JSON, and every handoff also sends a [Mesh](#agent-messaging) message to whoever has to know: the lead hears about a question or a submission, a reviewer about work to review and a member about its role or an answer. `install.sh --sections rex` and `install.sh --sections skills` both link it.
 
 ```sh
 project list
@@ -429,7 +429,7 @@ This repository holds the parts that work on any machine. Your own paths, hosts 
 
 ### SSH connection sharing
 
-The [shared SSH defaults](.ssh/config.d/90-dotfiles.conf) keep one connection per host open for 10 minutes after its last session ends (`ControlMaster auto`, sockets in `~/.ssh/cm`). It applies once the installer has created that private folder, so a checkout pulled before the installer reruns keeps working. Once you sign in with `ssh host`, Rex plugins, Git and `scp` reuse that login without asking again, even when the host needs a password or a security key. `~/.dotfiles/install.sh --ssh-only` repairs the include and the socket folder.
+The [shared SSH defaults](.ssh/config.d/90-dotfiles.conf) keep one connection per host open for 10 minutes after its last session ends (`ControlMaster auto`, sockets in `~/.ssh/cm`). It applies once the installer has created that private folder, so a checkout pulled before the installer reruns keeps working. Once you sign in with `ssh host`, Rex plugins, Git and `scp` reuse that login without asking again, even when the host needs a password or a security key. `~/.dotfiles/install.sh --sections ssh` repairs the include and the socket folder.
 
 - To opt a host out, add `ControlMaster no` to its block in your own `~/.ssh/config`. Your settings come first, so they win.
 - After a network change, a shared connection can hang until `ServerAliveCountMax` drops it (about 90 seconds). Run `ssh -O exit host` to close it at once, or `ssh -O check host` to see whether one is open.
@@ -476,7 +476,7 @@ Shared agent instructions live in [.agents/instructions](.agents/instructions), 
 
 ### Agent messaging
 
-Mesh is a [Rex plugin](.config/rex/docs/mesh.md) that connects agents on one computer or across the computers that Rex connects. You watch it in a pane, and agents use its `mesh` command. On each computer, `~/.dotfiles/install.sh --rex-only` links the pane and the command, and `--skills-only` links the [Mesh skill](.agents/skills/mesh/SKILL.md), which holds the agent workflow and etiquette. It uses the Python 3 standard library. Every command prints JSON.
+Mesh is a [Rex plugin](.config/rex/docs/mesh.md) that connects agents on one computer or across the computers that Rex connects. You watch it in a pane, and agents use its `mesh` command. On each computer, `~/.dotfiles/install.sh --sections rex` links the pane and the command, and `install.sh --sections skills` links the [Mesh skill](.agents/skills/mesh/SKILL.md), which holds the agent workflow and etiquette. It uses the Python 3 standard library. Every command prints JSON.
 
 **The pane.** Press **Ctrl+Space** then **M**. **Nodes** shows each computer’s platform, free CPU, memory, disk, launch policy, and each agent’s purpose and unread mail. Open an agent to see its full description and endpoint. **Channels** lists the channels with their agents. **Traffic** shows the messages of the last 24 hours between all agents of the mesh, with a chart for each hour, how far each message got and what it says. The last four messages of all computers show below every tab that has room for them. **Enter** opens an agent or a message, **Ctrl+D** a computer or a channel. **F5** starts a stopped mesh or restarts one that runs older code.
 
@@ -543,7 +543,7 @@ mesh save MESSAGE_ID layouts review.png                  # save an attachment to
 
 **Phone delivery.** On the Cockpit host set `mesh.cockpit: human` under the Mesh settings as in [config.example.yaml](config.example.yaml). Follow the [mailbox setup](.config/rex/docs/mesh.md#cockpit-mailbox) for the private credential.
 
-**Native prompts.** Run `~/.dotfiles/install.sh --skills-only` to update the shared instructions, skills and hooks. Review changed hooks in Codex with `/hooks`. Joined Claude Code, Codex and OpenCode sessions send a brief reminder after 30 seconds if a native prompt is still open. These reminders leave commands, questions and plan text in the session. Review and answer those prompts there. The hook never grants permission or waits for a phone reply. Cursor loads the shared instructions without prompt reminders.
+**Native prompts.** Run `~/.dotfiles/install.sh --sections skills` to update the shared instructions, skills and hooks. Review changed hooks in Codex with `/hooks`. Joined Claude Code, Codex and OpenCode sessions send a brief reminder after 30 seconds if a native prompt is still open. These reminders leave commands, questions and plan text in the session. Review and answer those prompts there. The hook never grants permission or waits for a phone reply. Cursor loads the shared instructions without prompt reminders.
 
 ### Agent memory
 

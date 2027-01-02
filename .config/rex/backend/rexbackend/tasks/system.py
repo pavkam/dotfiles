@@ -1,6 +1,6 @@
 """Processes and files for the store: commands run from argument lists, never
 through a shell; files are replaced atomically; locks are flock(2), the same
-lock flock(1) and lockf(1) take, so older clients share a board safely."""
+lock flock(1) and lockf(1) take, so other tools share a board safely."""
 import contextlib
 import errno
 import fcntl

@@ -1,4 +1,4 @@
-"""Board logic on sparse historical boards from before pane and priority fields."""
+"""Board logic on sparse boards: items and events without the optional pane and priority fields."""
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -10,7 +10,7 @@ from rexbackend.tasks import cli, engine, files, jsonx, timeline  # noqa: E402
 from rexbackend.tasks.values import Failure  # noqa: E402
 
 
-class HistoricalBoardTests(unittest.TestCase):
+class SparseBoardTests(unittest.TestCase):
     def setUp(self):
         db = files.Board("")
         db.state = {"item_floor": 75}
@@ -69,14 +69,13 @@ class HistoricalBoardTests(unittest.TestCase):
         self.assertEqual(requests, ["show"])
         self.assertEqual(lane["tasks"], self.run_op("list", kind="task", lane=10)["items"])
 
-        for refusal in ("Choose an operation: get, list", "The reply is too large for mesh. Ask for less with limit."):
-            def separate(op, **args):
-                if op == "show":
-                    raise Failure(refusal)
-                return call(op, **args)
+        def separate(op, **args):
+            if op == "show":
+                raise Failure("The reply is too large for mesh. Ask for less with limit.")
+            return call(op, **args)
 
-            board.call = separate
-            self.assertEqual(cli.show(board, SimpleNamespace(id=6)), task)
+        board.call = separate
+        self.assertEqual(cli.show(board, SimpleNamespace(id=6)), task)
         board.call = Mock(side_effect=Failure("Board unavailable"))
         with self.assertRaisesRegex(Failure, "Board unavailable"):
             cli.show(board, SimpleNamespace(id=6))

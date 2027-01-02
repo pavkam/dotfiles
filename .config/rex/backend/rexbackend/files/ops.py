@@ -430,7 +430,7 @@ def fingerprint(directory, name):
 
 
 def detach(path, held, expected, parent):
-    # The callers of today still pass device and inode, and compare again themselves.
+    # A move without a confirmed identity passes just device and inode, and compares again itself.
     short = expected.count(":") == 1
     same = identity(path) == expected if short else matches(os.lstat(path), expected)
     if not same:

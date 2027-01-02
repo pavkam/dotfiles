@@ -73,8 +73,6 @@ Mesh links the computers in rex hosts. mesh.hosts in config.yaml limits it to so
                       help="rex:block:<full UUID>, defaults to $REX_BLOCK. Codex has to verify and pass it")
     join.add_argument("--code", help="finish a join from Codex with the code that Mesh typed into your pane")
     join.add_argument("--workspace", help="shared work name, defaults to the Rex session label")
-    # Mesh takes the ID from the pane. Older guides pass it here as well.
-    join.add_argument("--agent", help=argparse.SUPPRESS)
     sub("whoami", "Show the agent you are on the mesh.", True)
     sub("leave", "Withdraw your agent and remove its mailbox.", True)
     roster = sub("list", "Show reachable agents and their full addresses.")

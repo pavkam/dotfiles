@@ -1,11 +1,11 @@
 """Check the directory, the network and the mailbox in one process, on a backend without panes."""
 import asyncio
 import contextlib
+import inspect
 import json
 import os
 import re
 import socket
-import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -23,7 +23,7 @@ from rexbackend.mesh.directory import (BATCH, BELL, BELL_AFTER, BELL_AGAIN, CHAN
                                TYPE_EVERY, Directory)
 from rexbackend.mesh.identity import Caller, Process  # noqa: E402
 from rexbackend.mesh.network import HEARTBEAT, Link, path_of  # noqa: E402
-from rexbackend.mesh.overview import AGAIN, PAGE, PAGES, POSTS, RECIPIENTS, posts, shown as shown_posts  # noqa: E402
+from rexbackend.mesh.overview import PAGE, PAGES, POSTS, RECIPIENTS, posts, shown as shown_posts  # noqa: E402
 from rexbackend.mesh.rex import Rex, queue_codex  # noqa: E402
 from rexbackend.mesh.store import BURST, EXCERPT, KEEP_FOR, PACE, RETRY_FOR, Store  # noqa: E402
 
@@ -106,15 +106,6 @@ class Case(unittest.IsolatedAsyncioTestCase):
 
 
 class Protocol(Case):
-    async def test_agents_from_before_channels_are_only_in_general(self):
-        directory = self.directory
-        old = self.remote("old")
-        del old["channels"]
-        directory.update(directory.local() + [directory.validate(old, "peer")], {"here", "peer"})
-        general, work = directory.channels()
-        self.assertIn("old-1@peer", general["agents"])
-        self.assertEqual(work["agents"], [self.source["address"], self.target["address"]])
-
     async def test_bad_channel_data_is_dropped_and_keeps_the_link(self):
         directory = self.directory
         network = directory.network
@@ -525,9 +516,8 @@ class Sessions(Case):
         await self.settled()
         self.assertEqual(len(self.directory.local()), 2)
         self.assertEqual(self.backend.asked, [])
-        # Keep accepting rosters and mailboxes from earlier versions.
-        old = {**self.remote("old"), "description": ""}
-        self.assertEqual(self.directory.validate(old, "peer")["description"], "")
+        with self.assertRaises(MeshError):
+            self.directory.validate({**self.remote("blank"), "description": ""}, "peer")
 
     async def test_a_new_session_joins_once_rex_sees_it(self):
         self.backend.unseen.add(500)
@@ -1012,10 +1002,16 @@ class Overview(Case):
         self.assertEqual((await self.overview())["posts"][0]["to"][0]["status"], "failed")
 
     async def other(self, answer):
-        """A linked computer whose daemon answers with this."""
+        """A linked computer whose daemon answers with this. A traffic reply also says how the computer is, unless it says so."""
         network = self.directory.network
         network.table = {**network.table, "peer": (("here", "peer"), [])}
-        patch = mock.patch.object(network, "call", side_effect=answer)
+
+        async def call(host, doc):
+            reply = answer(host, doc)
+            if inspect.isawaitable(reply):
+                reply = await reply
+            return {"machine": None, **reply} if isinstance(reply, dict) and doc.get("op") == "traffic" else reply
+        patch = mock.patch.object(network, "call", side_effect=call)
         patch.start()
         self.addCleanup(patch.stop)
 
@@ -1066,7 +1062,7 @@ class Overview(Case):
     async def test_a_new_database_at_the_other_computer_starts_over(self):
         def row(number, changed):
             return {"id": number, "sender": "one@peer", "recipient": "two@peer", "channel": None, "message": "x", "size": 1,
-                    "created": time.time(), "status": "read", "error": "", "changed": changed}
+                    "created": time.time(), "status": "read", "error": "", "changed": changed, "acked": None}
         first, second = new_id(), new_id()
         replies = [{"node": "a", "rows": [row(first, 9)], "more": False}, {"node": "b", "rows": [row(second, 1)], "more": False}]
         await self.other(lambda host, doc: replies.pop(0) if replies else {"node": "b", "rows": [], "more": False})
@@ -1111,7 +1107,7 @@ class Overview(Case):
 
     async def test_a_time_that_makes_no_sense_is_left_out(self):
         row = {"id": new_id(), "sender": "one@peer", "recipient": "two@peer", "channel": None, "message": "x", "size": 1,
-               "created": time.time() - 9, "status": "acknowledged", "error": "", "changed": 1}
+               "created": time.time() - 9, "status": "acknowledged", "error": "", "changed": 1, "acked": None}
         rows = [dict(row, id=new_id(), acked=1), dict(row, id=new_id(), status="received", acked=time.time())]
         await self.other(lambda host, doc: {"node": "a", "more": False, "rows": rows})
         self.assertEqual([to.get("acked") for post in (await self.both())["posts"] for to in post["to"]], [None, None])
@@ -1127,24 +1123,9 @@ class Overview(Case):
         await self.run_as("worker", "ack", ids=[sent["id"]])
         self.assertEqual(self.store.traffic()[0]["acked"], first)
 
-    async def test_a_computer_with_an_earlier_release_is_named_and_left_alone(self):
-        calls = []
-
-        def refuse(host, doc):
-            calls.append(host)
-            raise MeshError("Unknown peer operation.")
-        await self.other(refuse)
-        shown = await self.both()
-        self.assertEqual({n["host"]: n["earlier"] for n in shown["nodes"]}, {"here": False, "peer": True})
-        await self.both()
-        self.assertEqual(len(calls), 1)
-        self.clock.ahead += AGAIN + 1
-        await self.both()
-        self.assertEqual(len(calls), 2)
-
     async def test_a_bad_row_hides_only_itself(self):
         good = {"id": new_id(), "sender": "one@peer", "recipient": "two@peer", "channel": None, "message": "x", "size": 1,
-                "created": time.time() + 9999, "status": "read", "error": "", "changed": 1}
+                "created": time.time() + 9999, "status": "read", "error": "", "changed": 1, "acked": None}
         bad = [dict(good, id=new_id(), changed=n + 2, **change) for n, change in enumerate((
             {"sender": "one@else", "recipient": "two@else"}, {"status": "odd"}, {"created": float("nan")},
             {"created": float("inf")}, {"size": float("inf")}, {"channel": 7}, {"acked": float("nan")}))] + [dict(good, id="no", changed=10)]
@@ -1152,15 +1133,14 @@ class Overview(Case):
         shown = await self.both()
         self.assertEqual([p["id"] for p in shown["posts"]], [good["id"]])
         self.assertLessEqual(shown["posts"][0]["sent"], shown["now"])
-        self.assertEqual(({n["host"]: n["earlier"] for n in shown["nodes"]}["peer"], self.directory.traffic.seen["peer"]),
-                         (False, ("a", 10)))
+        self.assertEqual(self.directory.traffic.seen["peer"], ("a", 10))
 
-    async def test_a_reply_without_sense_neither_breaks_the_pane_nor_blames_the_release(self):
+    async def test_a_reply_without_sense_does_not_break_the_pane(self):
         for reply in ({}, {"node": "a", "rows": [{}], "more": False}, {"node": "a", "rows": 7, "more": False}):
             self.directory.traffic.pause.clear()
             await self.other(lambda host, doc: reply)
             shown = await self.both()
-            self.assertEqual((shown["messages"], [n["earlier"] for n in shown["nodes"]]), (0, [False, False]))
+            self.assertEqual(shown["messages"], 0)
         calls = []
 
         def endless(host, doc):
@@ -1187,7 +1167,7 @@ class Overview(Case):
         await self.both()
         away.append(1)
         shown = await self.both()
-        self.assertEqual((shown["messages"], [n["earlier"] for n in shown["nodes"]]), (1, [False, False]))
+        self.assertEqual(shown["messages"], 1)
         self.assertEqual(self.directory.traffic.pause, {})
 
     async def test_many_messages_for_one_agent_cross_a_page_boundary(self):
@@ -1225,31 +1205,6 @@ class Overview(Case):
         with mock.patch.object(self.directory.network, "call", side_effect=Unreachable("No route to one.")):
             with self.assertRaises(Unreachable):
                 await self.directory.traffic.text(ident)
-
-    async def test_an_upgrade_fills_the_list_from_the_mailboxes(self):
-        read = await self.run_as("lead", "send", to="worker", message="read")
-        await self.run_as("worker", "ack", ids=[read["id"]])
-        new = await self.run_as("lead", "send", to="worker", message="new")
-        with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder, "mail.sqlite3")
-            copy = sqlite3.connect(path)
-            self.store.db.backup(copy)
-            copy.execute("DROP TABLE messages")
-            # The sender's end does not know of the acknowledgement yet.
-            copy.execute("UPDATE outbox SET status='received'")
-            copy.execute("CREATE TABLE traffic(id TEXT)")
-            copy.commit()
-            copy.close()
-            for _ in range(2):
-                upgraded = Store(path)
-                self.assertEqual([(r["id"], r["recipient"], r["message"], r["status"]) for r in upgraded.traffic()],
-                                 [(read["id"], self.target["address"], "read", "acknowledged"),
-                                  (new["id"], self.target["address"], "new", "received")])
-                self.assertFalse(upgraded.db.execute("SELECT 1 FROM sqlite_master WHERE name='traffic'").fetchall())
-                self.assertEqual([r["acked"] for r in upgraded.traffic()], [None, None])
-                # The release before this one had the table without the time.
-                upgraded.db.execute("ALTER TABLE messages DROP COLUMN acked")
-                upgraded.db.close()
 
     async def test_a_linked_computer_gets_the_messages_and_their_text(self):
         sent = await self.run_as("lead", "send", to="worker", message="hello")
@@ -1566,21 +1521,12 @@ class Processes(unittest.IsolatedAsyncioTestCase):
 
 
 class Mailbox(unittest.TestCase):
-    def test_a_mailbox_from_an_earlier_version_is_upgraded_in_place(self):
+    def test_reopening_a_mailbox_keeps_its_node(self):
         with tempfile.TemporaryDirectory() as scratch:
             path = Path(scratch) / "mail.sqlite3"
-            Store(path).db.close()
-            old = sqlite3.connect(path)
-            for column in ("channel", "noticed"):
-                old.execute(f"ALTER TABLE inbox DROP COLUMN {column}")
-            old.execute("DROP TABLE channels")
-            old.execute("DROP TABLE meta")
-            old.close()
             nodes = set()
             for _ in range(2):
                 store = Store(path)
-                columns = {r["name"] for r in store.db.execute("PRAGMA table_info(inbox)")}
-                self.assertLessEqual({"channel", "noticed"}, columns)
                 nodes.add(store.node())
                 store.db.close()
             self.assertEqual(len(nodes), 1)

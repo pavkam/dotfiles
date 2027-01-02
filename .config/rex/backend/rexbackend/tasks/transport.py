@@ -243,7 +243,7 @@ def forward_pane(target, block, agent, request, viewer, pane):
 
 
 def receive(e, run):
-    check(isinstance(e, dict) and e.get("protocol") in (1, PROTOCOL, MASTER_PROTOCOL),
+    check(isinstance(e, dict) and e.get("protocol") in (PROTOCOL, MASTER_PROTOCOL),
           "Unsupported Tasks transport protocol")
     if e.get("protocol") == MASTER_PROTOCOL and isinstance(e.get("request"), dict):
         e["request"]["repository"] = board_for(e.get("identity"), e["request"].get("repository"))
@@ -361,7 +361,7 @@ def forward_master(found, ident, block, agent, request, viewer, pane):
                  "Check the board before you repeat a change. " + reason)
         if not ok or not isinstance(reply, dict):
             return None, reason
-    check(reply.get("protocol") == MASTER_PROTOCOL, "The master " + found["label"] + " runs an older Tasks plugin")
+    check(reply.get("protocol") == MASTER_PROTOCOL, "Incompatible Tasks protocol on " + found["label"])
     check(not reply.get("error"), reply.get("error"))
     check(isinstance(reply.get("result"), dict), "Incomplete Tasks reply from " + found["label"])
     qualify(reply["result"], found["dest"])

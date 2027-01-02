@@ -169,10 +169,6 @@ local tabs
 local latest = ui.card{
   focus_border = true,
   title = "Latest messages",
-  right = function()
-    local _, missing = model.earlier(data)
-    if missing then return { { count(missing, "computer") .. " missing", "warning" } } end
-  end,
   body = recent,
 }
 -- A long problem wraps here when there is nothing else to show.
@@ -268,7 +264,6 @@ app = ui.app{
       local why = model.problem(item.node, data)
       if why ~= "" then return why end
     end
-    return tabs.index == 3 and data and model.earlier(data) or nil
   end,
   fit_message = ui.fit_head,
   selection_value = function()

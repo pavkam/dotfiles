@@ -67,7 +67,6 @@ function usage() {
   cat <<EOF
 Usage: $0 [--sections NAME[,NAME...] ...] [--skip-packages] [--update | --no-update]
        $0 --help | --list-sections | --preview | --update-only
-       $0 --rex-only | --skills-only | --ssh-only
 
 With no options, fast-forward main if it has an upstream and run the full setup.
 Selected sections use the local checkout unless --update is given.
@@ -112,7 +111,6 @@ section_groups=("packages" "tools npm" "shell" "config ssh rex skills" "editors"
 requested_sections=()
 skip_packages=0
 update_mode=auto
-legacy_section=
 
 function add_sections() {
   local name
@@ -148,16 +146,14 @@ while [ "$#" -gt 0 ]; do
         usage_error "--update and --no-update cannot be combined."
       update_mode=$1
       ;;
-    --rex-only|--skills-only|--ssh-only)
-      [ "${#install_args[@]}" -eq 1 ] || usage_error "$1 takes no other options."
-      legacy_section=${1#--}
-      legacy_section=${legacy_section%-only}
-      requested_sections+=("$legacy_section")
-      ;;
     *) usage_error "Unknown option '$1'." ;;
   esac
   shift
 done
+
+# One selected section gets its own heading, and refreshing only the skills keeps the last log.
+single_section=
+(( ${#requested_sections[@]} == 1 )) && single_section=${requested_sections[0]}
 
 function is_package_section() {
   case "$1" in packages|tools|npm|go) return 0 ;; esac
@@ -183,7 +179,7 @@ function section_enabled() {
 }
 
 # Keep the last installation log when refreshing only skill links.
-if ! : >>"$LOG_FILE" || { [[ $legacy_section != skills ]] && ! : >"$LOG_FILE"; }; then
+if ! : >>"$LOG_FILE" || { [[ $single_section != skills ]] && ! : >"$LOG_FILE"; }; then
   printf 'Cannot write the installation log to %s.\n' "$LOG_FILE" >&2
   exit 1
 fi
@@ -523,7 +519,7 @@ function configure_agent_skills() {
 DEV_LUA_ROCKS=(busted)
 
 # luarocks and the Lua headers busted's C modules compile against. The packages
-# section installs them too; this keeps `install.sh --rex-only` self-sufficient.
+# section installs them too; this keeps `install.sh --sections rex` self-sufficient.
 function install_lua_rock_tools() {
   local version=$1
   if [[ $(uname -s) == Darwin ]]; then
@@ -580,12 +576,6 @@ function configure_rex() (
   local plugin
   for plugin in files notes browser tasks activity tmux agent_usage mesh start_menu; do
     link ".config/rex/plugins/$plugin" "$config_dir/plugins/$plugin"
-  done
-  for plugin in processes ports; do
-    local old_link="$config_dir/plugins/$plugin"
-    if [[ -L $old_link && $(readlink "$old_link") == "$DOTFILES_DIR/.config/rex/plugins/$plugin" ]]; then
-      run unlink "$old_link" || err "Failed to retire '$old_link'."
-    fi
   done
   link .config/rex/sidebars.lua "$config_dir/sidebars.lua"
   link .config/rex/dotfiles.lua "$config_dir/dotfiles.lua"
@@ -1291,7 +1281,7 @@ for group_index in "${!section_groups[@]}"; do
 done
 
 result='Sections applied'
-case "$legacy_section" in
+case "$single_section" in
   rex)
     ui_stages=("Rex configuration")
     ui_start repair 'Repairing Rex links'
@@ -1353,7 +1343,7 @@ for group in "${active_groups[@]}"; do
   fi
 done
 
-if [[ $legacy_section == skills ]]; then
+if [[ $single_section == skills ]]; then
   log "$result"
   ui_finish "$result" 0
 else

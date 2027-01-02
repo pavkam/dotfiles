@@ -158,7 +158,7 @@ local function pane_field(item)
   end
   -- The board itself sends time limit alerts and resets tasks.
   if item.block_id == "" then return { icon = glyph("pane"), label = "Sent by", value = "The board" } end
-  -- Older events can lack a snapshot. Only look up contacts belonging to this host.
+  -- An event can lack a pane name. Only look up contacts belonging to this host.
   local function field()
     local host = item.block_id:match("@(.+)$")
     if (host and host == route.origin) or (not host and not remote) then
@@ -1170,8 +1170,8 @@ if rex.args.comment_target then
   }
   local post, submit
   -- The board knows a repeat by this ID, so trying again never posts twice.
-  -- unsure: a try got no answer. plain: tries go without an ID, because an older
-  -- board refused it. found: what that board has instead, for the person to judge.
+  -- unsure: a try got no answer. plain: tries go without an ID, because this computer
+  -- can't make one. found: what the board has instead, for the person to judge.
   -- tried: every text that was sent without an answer.
   local request, unsure, found, tried = store.request_id(), false, nil, {}
   local plain = request == nil
@@ -1227,14 +1227,6 @@ if rex.args.comment_target then
       if not plain and not missing and problem and problem:find("^Too many comments since the first try") then
         return look()
       end
-      if not plain and not missing and (problem == "Unknown field for create: request_id"
-          or problem == "Unknown field for create: request_id, request_since") then
-        -- This refusal comes before the board writes, so this try may go without
-        -- its ID. An earlier one that got no answer may still be there.
-        plain = true
-        if unsure then return nil, lost end
-        reply, problem, missing = send()
-      end
       if not problem and type(reply) == "table" and reply.id and reply.kind == "comment"
           and reply.parent == target.id then
         if not reply.repeated or reply.same_text and reply.deleted ~= 1 then return reply end
@@ -1280,7 +1272,6 @@ if rex.args.comment_target then
   return form:run{ id = child_status("tasks-comment"), app = "rex-tasks" }
 end
 
-local live_reads = true
 -- News is announced once, by the reply that brings it. A kept reply has none.
 function store.announce(data, since)
   local change = data.activity
@@ -1308,10 +1299,9 @@ local function take_reply(view, data, since)
 end
 
 -- One request of a query. With context the board holds it open until there is
--- news: one store process for 50 s on an unchanged board. An older board
--- answers at once, and the interval of the query spaces the requests.
+-- news: one store process for 50 s on an unchanged board.
 function store.ask(exec, view, request, context)
-  if context and live_reads then
+  if context then
     request.timeout = 50
     context.wait()
   end
@@ -1319,10 +1309,6 @@ function store.ask(exec, view, request, context)
   local data, problem, transient
   if context then data, problem, transient = decode(exec(argv, opts))
   else data, problem, transient = decode(store.fetch(exec, argv, opts, view)) end
-  if not data and (request.timeout or request.live) and problem and problem:find("Unknown field", 1, true) then
-    live_reads, request.timeout, request.live = false, nil, nil
-    return store.ask(exec, view, request, context)
-  end
   return data, problem, transient
 end
 
@@ -1417,7 +1403,7 @@ end
 function H.event_document(event, pane)
   local changes = event.changes
   -- The two sides of a handover, each with the harness its own event recorded.
-  -- An older event has none, and what holds the task now says nothing about it.
+  -- An event has none for a harness it didn't know, and what holds the task now says nothing about it.
   local programs = { agent = "pane_program", owner_agent = "owner_program",
     coordinator_agent = "coordinator_pane_program" }
   local function party(key, side, style)
@@ -1508,7 +1494,7 @@ if rex.args.event_id then
     end,
   }
   store.follow(event_view, { key = { "event", rex.args.event_id },
-    record = function() return { op = "event", id = rex.args.event_id, live = live_reads or nil } end,
+    record = function() return { op = "event", id = rex.args.event_id, live = true } end,
     news = function(event) return { op = "revision", id = event.item } end,
     apply = function(event)
       current, pane = event, pane_field(event)
@@ -1629,7 +1615,6 @@ end
 
 local edit_limits -- Defined with the record actions.
 -- The three limits in force for a project or lane, and where each comes from.
--- Older board hosts send none.
 function H.limit_section(item)
   if type(item.time_limits) ~= "table" then return end
   local entries = {}
@@ -1689,18 +1674,7 @@ end
 -- Keep every excerpt attached to its original audit event, even after edits.
 local function recent_activity(item, now)
   local entries = {}
-  local events = item.recent_activity
-  if not events then
-    -- Older board hosts return comment excerpts without event IDs. Keep
-    -- them readable without guessing which history row they came from.
-    local paragraphs = {}
-    for _, comment in ipairs(item.recent_comments or {}) do
-      paragraphs[#paragraphs + 1] = { agent_span(comment, false, { place = true }), { "  Commented", "info" },
-        { "\n" .. comment.body .. (comment.truncated and "…" or ""), "text" } }
-    end
-    paragraphs[#paragraphs + 1] = styled("Open History for all events. Update Rex on the board host for the timeline.", "muted")
-    return { title = "Recent activity", paragraphs = paragraphs }
-  end
+  local events = item.recent_activity or {}
   for i, event in ipairs(events) do
     local mark = feed_styles[event.category] or { glyph("lane"), "accent" }
     local symbol, style = status_icons[event.status] or mark[1], colors[event.status] or mark[2]
@@ -1756,25 +1730,9 @@ function H.relation_label(row)
   return "Requires", "accent", glyph("arrow_left")
 end
 
--- Older hosts only previewed a few prerequisites and file conflicts.
-function H.relation_preview(item)
-  local preview, rows = item.related or {}, {}
-  for _, link in ipairs(preview.dependencies and preview.dependencies.items or {}) do
-    rows[#rows + 1] = { id = link.id, title = link.title, kind = link.kind, relation = link.relation,
-      effective_status = link.effective_status,
-      unmet = item.effective_status == "unmet prerequisites" and link.satisfied == 0 }
-  end
-  for _, scope in ipairs(preview.conflicts and preview.conflicts.items or {}) do
-    rows[#rows + 1] = { id = scope.task, title = scope.title, kind = "task", relation = "conflict",
-      effective_status = scope.status, repo = scope.repo, path = scope.path,
-      owner_agent = scope.owner_agent, owner_pane_name = scope.owner_pane_name, owner_block = scope.owner_block }
-  end
-  return rows
-end
-
 local function relations(item, compact)
   local entries = {}
-  for _, row in ipairs(item.relations or H.relation_preview(item)) do
+  for _, row in ipairs(item.relations or {}) do
     local label, style, mark = H.relation_label(row)
     local title = (row.kind == "project" and "Project " or "") .. "#" .. row.id .. " " .. ui.text(row.title)
     local value = { { title, "text" } }
@@ -1789,9 +1747,7 @@ local function relations(item, compact)
       badge = title_case(row.effective_status), badge_style = tone(row), action = "Open " .. row.kind,
       on_open = function() records:on_open(row) end }
   end
-  local note
-  if not item.relations then note = "Update Rex on the board host to see all relations."
-  elseif #entries == 0 then note = "No relations" end
+  local note = #entries == 0 and "No relations" or nil
   if #entries > 0 and not compact then
     table.insert(entries, 1, { column_heading = true, label = "Relation", badge = "Status", value = "Record", icon = "",
       label_style = "table_heading", style = "table_heading", badge_style = "table_heading" })

@@ -1,8 +1,8 @@
 """How long a task may stay blocked, in progress or in review, and what the board does then.
 
 The board tells the owner, ten minutes later the lead, and after ten more returns the task to todo. The timers come
-from the audit, under the board lock, in every write and every tick. So restarts, file edits and older clients can't
-leave a wrong one. The clock in reminders.py drives the steps and the messages.
+from the audit, under the board lock, in every write and every tick. So restarts and file edits can't leave a
+wrong one. The clock in reminders.py drives the steps and the messages.
 """
 import math
 import re
@@ -115,7 +115,7 @@ def plan(db):
 
 
 def outdated(db):
-    """An older client, or none yet, wrote the timers of this board."""
+    """The stored timers are not what the audit says: nobody timed this board yet, or a file was edited."""
     return plan(db) != (db.state.get("timeouts") or [])
 
 

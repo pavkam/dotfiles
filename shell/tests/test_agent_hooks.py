@@ -65,7 +65,7 @@ class AgentHooks(unittest.TestCase):
                 self.assertGreater(hook["timeout"], 30)
             self.assertEqual(len([s for s in self.commands("SessionEnd") if 'waiting" settled' in s]), 1)
 
-    def test_an_older_form_changes_where_it_stands(self):
+    def test_a_changed_command_changes_where_it_stands(self):
         other = {"matcher": "startup", "hooks": [{"type": "command", "command": "other"}]}
         self.write({"theme": "dark", "hooks": {"SessionStart": [
             {"hooks": [{"type": "command", "command": OLD, "timeout": 5}]}, other], "Stop": [other]}})

@@ -448,13 +448,6 @@ describe("Pictures on the board", function()
       assert.not_matches("attachment:0123", screen)
       assert.matches("/tmp/soil.txt", screen)
     end)
-
-    it("still shows a picture that an older board describes without a size", function()
-      artifacts[1].attachment = nil
-      local screen = artifacts_tab()
-      assert.matches("Bed plan", screen)
-      assert.matches("attachment:0123456789abcdef%-plan.png", screen)
-    end)
   end)
 
   describe("opening a picture", function()

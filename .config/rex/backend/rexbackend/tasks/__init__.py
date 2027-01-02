@@ -65,7 +65,7 @@ def local_request(block, agent, request, pane, clock=True):
             # under the lock so a later writer cannot give old rows its stamp.
             # A non-waiting check with "since" keeps its revision-only reply.
             result["stamp"] = system.file_digest(path + "/.board.json")
-        # An older client may have written the board, or nobody has timed it yet.
+        # Nobody may have timed the board yet, or a file was edited.
         return result, before, db.state, not engine.is_write(op) and timeouts.outdated(db)
 
     def read():

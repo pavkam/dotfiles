@@ -89,7 +89,7 @@ return function(ui)
       local fresh, message = opts.read(exec, target.id, dialog)
       if not fresh then return nil, message or "Cannot read the time limits" end
       if not fresh.version or type(fresh.time_limits) ~= "table" then
-        return nil, "Update Rex on the board host to set time limits"
+        return nil, "Cannot read the time limits"
       end
       if not lane then return { record = fresh } end
       local project, reason = opts.read(exec, fresh.project or fresh.parent, dialog)

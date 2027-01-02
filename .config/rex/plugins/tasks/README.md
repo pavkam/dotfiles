@@ -159,8 +159,8 @@ form takes you to the first missing answer. The list refreshes as soon as
 the editor closes. Scroll long questions with **PgUp/PgDn** or the mouse.
 **Esc** asks before discarding a draft. **Ctrl+R** retries a failed load and
 preserves answers when the questions are unchanged. If the questions changed,
-the editor asks before replacing the old draft. Older requests, blocked tasks
-and automatic return-limit questions still accept a written decision.
+the editor asks before replacing the old draft. Blocked tasks
+and automatic return-limit questions accept a written decision.
 
 Saving records one decision comment and lifts the hold together. The lead
 gets a notice pointing to the answer. The task goes into progress with the
@@ -179,7 +179,6 @@ is over. A line below then says what the board does next: **Next alert in 7m**
 A lane's **Tasks** tab and the task's **Details** show the same. Phone-size panes
 show the clock on the title row when there is room, and drop the limit first.
 Your own holds, pending decisions, integration and tasks waiting on prerequisites have no clock.
-A board on a computer with an older Rex shows the time without a limit.
 A task waiting on prerequisites names the first blocker and counts any others. Open
 **Details** and look under **Relations** for the full list, including inherited project dependencies.
 **Manually blocked** identifies a task an agent explicitly paused.
@@ -254,8 +253,7 @@ conflicts, other prerequisites and replacements. **Recent activity** follows
 with the six newest events, including comments, assignments and status changes.
 Use **↑ / ↓** or click to select a relation or event. **Enter** or a
 double-click opens the linked record or the full event. **Comments** keeps the
-discussion and **History** shows the full audit trail. Older board hosts show
-the previews they have and tell you when the list is incomplete.
+discussion and **History** shows the full audit trail.
 **Esc** closes a separate detail pane. The parent keeps its selection,
 scroll position and filter.
 
@@ -280,7 +278,7 @@ Click a heading to sort the loaded rows, or use **Ctrl+T** to cycle columns
 and **Ctrl+B** to reverse the order. A comment shows its message, author, time and parent. An edited
 comment also shows its earlier text. Changed fields align the old values,
 arrows and new values in three columns. **Pane** shows the name recorded at
-the time of the event. For older entries without a name, **Current pane** shows
+the time of the event. For an entry without a name, **Current pane** shows
 the live local pane name when available. Otherwise **Rex block** shows the ID.
 
 Tasks have **File scopes** (**Alt+S**) and **Artifacts** (**Alt+A**) tabs.
@@ -549,9 +547,8 @@ the released team with `op=team`.
 **Limits.** Team mode coordinates cooperative agents using this tracker.
 The lead must stay active to dispatch work and decide. A wait returns state
 and suggested next steps. It cannot wake a terminated lead, verify a human
-decision, stop a direct filesystem edit, authenticate someone selecting a
-different pane, or prevent an older backend from writing. Use the same
-updated plugin everywhere and verify the actual work before release.
+decision, stop a direct filesystem edit, or authenticate someone selecting a
+different pane. Verify the actual work before release.
 
 ### Asking for a decision
 
@@ -868,7 +865,6 @@ project claim 12@hub
   Mesh can still read its board inbox.
 - **An unreachable board** gives an error, and a change that was not sent says so. When
   the reply was lost, check the board before you repeat a change.
-- An earlier release of Mesh on either computer can't carry boards. The error names the computer to update.
 - An artifact path still refers to the computer or worktree where its author put it.
 - `--board hub` picks the computer for a command without an ID, such as `project --board hub create "Search"`.
   It needs a board for the repository there.
@@ -895,8 +891,7 @@ development-team skill for which way each kind of team message goes.
 
 ### Rex delivery actions
 
-Explicit Rex delivery actions remain available to older clients. The board
-clock sends its notices through Mesh.
+The board clock sends its notices through Mesh. Explicit Rex actions deliver too.
 `agent_message` finds the pane by label on this host, or through the board's
 contacts on another host, and returns a receipt: `delivered`, `queued`, `held`
 or `failed`. It never types over a draft it can see, or into a pane without an agent. A held
@@ -942,7 +937,7 @@ Create a task with `status=needs decision` or escalate an existing task with
 `request_decision`. Both require [structured questions](#asking-for-a-decision).
 The other writable statuses are `backlog`, `todo`,
 `blocked`, `in progress`, `in review`, `integrating`, `done`, `cancelled`
-and `superseded`. The API also accepts `superseeded`. Superseding requires
+and `superseded`. Superseding requires
 another task's ID in `superseded_by` in the same write. Cycles, including
 cycles across project and task dependencies, roll back the whole change.
 
@@ -987,8 +982,7 @@ front matter with one scalar field per line. The tracker writes JSON-quoted
 strings in the header, including `agent`, `block_id` and `pane_name` when known.
 You can create records with unused IDs and edit titles, descriptions or status
 on disk. Keep existing IDs stable when moving work. Use `delete` to remove a project and its history from the board.
-Only structural IDs and record types remain for existing cursors. Older archives
-and projects removed directly on disk are excluded from the viewer and event
+Only structural IDs and record types remain for existing cursors. Projects removed directly on disk are excluded from the viewer and event
 queries. Reading a board does not purge those archives.
 
 To copy or version a board, include its numbered directories, `.board.json`

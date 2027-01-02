@@ -210,9 +210,9 @@ describe("Time limits", function()
     assert.are.same({ id = 3, version = 12, progress_minutes = 120 }, writes[2])
   end)
 
-  it("explains a failed read or an older board host and saves nothing", function()
+  it("explains a failed read or a reply without limits and saves nothing", function()
     records[1] = { id = 1, kind = "project", title = "Rex", version = 7 }
-    assert.matches("Update Rex on the board host", start(1))
+    assert.matches("Cannot read the time limits", start(1))
     press("2h")
     press("\19")
     assert.are.same({}, writes)

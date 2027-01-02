@@ -76,9 +76,3 @@ sequenceDiagram
 - Each request sends about 1.5 KB (`boot.py` and the SHA) instead of the helper's whole source.
 - The same sources always build the same SHA. A changed backend gets a new SHA, so it installs itself on next use.
 - The cache folder is private (`0700`). Blobs unused for 30 days are removed when a new one is installed.
-
-## Migration order
-
-1. ~~Build tooling, bootstrap and the `dot.backend` runner. First backend: Notes.~~ Done.
-2. ~~Files (search, hosted activity, listings, info, previews, operations, archives, places), Browser (history, listeners, tunnel cleanup), Activity (samples, process passes, ports), toolkit host probes.~~ Done. Commands that start an interactive program in a pane (the editor, Leaf, directory panes) stay as pane commands.
-3. ~~Agent Tasks: the Lua store moves to the backend. Viewers keep their Lua; the board format stays the same.~~ Done: boards are byte-identical, peers ship the zipapp by SHA, and luaposix is no longer installed.

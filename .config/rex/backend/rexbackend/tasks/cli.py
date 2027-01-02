@@ -282,9 +282,8 @@ def show(board, args):
     try:
         snapshot = board.call("show", id=args.id)
     except Failure as error:
-        # Older boards only support separate reads. A combined reply may also
-        # exceed the mesh frame size even when every individual page fits.
-        if not str(error).startswith(("Choose an operation:", "The reply is too large for mesh.")):
+        # A combined reply may exceed the mesh frame size even when every individual page fits.
+        if not str(error).startswith("The reply is too large for mesh."):
             raise
         snapshot = {"item": board.call("get", id=args.id), "pages": {}}
     item = snapshot["item"]

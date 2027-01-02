@@ -125,14 +125,6 @@ elif "send-key" in args:
         print(json.dumps([block, time.time(), pane["input"]]), file=out)
     path.write_text(json.dumps({**pane, "input": ""}))
     sys.exit(0)
-# Only earlier releases use this one.
-elif "mesh_message" in args:
-    assert "--args" in args and "-" in args
-    data = json.load(sys.stdin)
-    assert (data["expected_app"], data["expected_pid"], data["expected_block"]) == (pane["app"], pane["pid"], block)
-    with (root / "typed").open("a") as out:
-        print(json.dumps([block, time.time(), data["message"]]), file=out)
-    value = {"status": pane.get("receipt", "delivered"), "reason": "as told", "block": block}
 else:
     raise Exception(args)
 print(json.dumps(value))
@@ -217,15 +209,15 @@ with (Path(os.environ["HOME"]) / "native").open("a") as out:
         path.write_text("#!" + sys.executable + "\n" + contents)
         path.chmod(0o700)
 
-    def node(self, name, peers="", script=MESH, called=None):
-        self.nodes[name] = script
+    def node(self, name, peers="", called=None):
+        self.nodes[name] = MESH
         (self.root / name).mkdir(mode=0o700, exist_ok=True)
-        for key, value in (("peers", peers), ("script", script), ("called", called or name)):
+        for key, value in (("peers", peers), ("script", MESH), ("called", called or name)):
             (self.root / name / key).write_text(str(value))
 
     def env(self, host, **extra):
         return dict(HOME=str(self.root), MESH_HOST=(self.root / host / "called").read_text(),
-                    MESH_HOME=str(self.root / host), MESH_SSH_HOSTS="",  # For earlier releases.
+                    MESH_HOME=str(self.root / host),
                     # Without the real rex, so that a daemon that outlives an interrupted test stays alone.
                     PATH=os.pathsep.join((str(self.root), str(self.root / "tools"))), PYTHONDONTWRITEBYTECODE="1", **extra)
 
@@ -251,9 +243,7 @@ with (Path(os.environ["HOME"]) / "native").open("a") as out:
         return output
 
     def run_mesh(self, host, *args, agent=None, error=False, raw=False, **options):
-        # Earlier releases print JSON on request only.
-        old = () if self.nodes[host] == MESH else ("--json",)
-        result = self.command(host, *args, *old, agent=agent, **options)
+        result = self.command(host, *args, agent=agent, **options)
         self.assertEqual(result.returncode != 0, error, (host, agent, args, result.stdout, result.stderr))
         try:
             return json.loads(result.stdout if raw else self.short(result.stdout))

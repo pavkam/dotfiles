@@ -7,7 +7,6 @@ import json
 import logging
 import os
 import re
-import shutil
 import signal
 import socket
 import stat
@@ -157,15 +156,6 @@ def request(args, each=None):
     with client:
         if op == "wake":
             return {"running": True}
-        if args.get("content") and outdated(path):
-            raise MeshError("Message options need the current daemon. " + RESTART)
-        # A daemon from before channels ignores --channel and would post to every agent.
-        if (op in ("channel", "channels", "fleet") or args.get("channel") is not None) and outdated(path):
-            raise MeshError("Channels need the current daemon. " + RESTART)
-        # One from before verified callers cannot tell who runs this command.
-        if (op == "whoami" or op == "join" and not args.get("from") or "agent" in args and not args["agent"]
-                and op != "join") and outdated(path):
-            raise MeshError(RESTART)
         # What this shell says about itself. The daemon checks it against the calling process.
         args = {**args, "claims": backend.claims()}
         response = ask(client, args)
@@ -193,8 +183,6 @@ async def serve(home, path, backend):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise MeshError("Mesh is already running. Check mesh status.") from None
-        # Earlier versions wrote mail to files here.
-        shutil.rmtree(home / "mail", ignore_errors=True)
         backend.folder = Path(path).parent
         directory = Directory(hostname(), home / "mail.sqlite3", backend, OpenClaw.load())
         subscriber = setting("MESH_COCKPIT")

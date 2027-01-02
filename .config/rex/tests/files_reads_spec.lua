@@ -125,7 +125,7 @@ describe("Files reads over SSH", function()
 
   it("searches, reads properties and counts without blocking", function()
     answers.search = { ok = true, code = 0, stdout = listing, stderr = "" }
-    answers.info = { ok = true, code = 0, stdout = "-rw-r--r-- 7 100 0 0 0\0", stderr = "" }
+    answers.info = { ok = true, code = 0, stdout = "-rw-r--r-- 7 100 0 0 0\0\0" .. table.concat({ "0644", "", "", "", "", "" }, "\0"), stderr = "" }
     answers.count = { ok = true, code = 0, stdout = "12 complete\n", stderr = "" }
     local found, info, count
     page:effect("search", function(exec) found = assert(fs.search(there, "a", false, exec)) end)

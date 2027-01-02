@@ -327,12 +327,13 @@ class Requests(unittest.IsolatedAsyncioTestCase):
             sent.append(doc["id"])
             raise Unreachable("gone")
 
-        async def earlier(host, doc):
+        async def refused(host, doc):
             raise MeshError(UNKNOWN)
         with mock.patch.object(boards, "PATIENCE", 0.8):
             self.assertIn("lost", await self.boards(lost).ask("b", {}))
         self.assertEqual((len(sent) > 1, len(set(sent))), (True, 1))
-        self.assertIn("earlier release", (await self.boards(earlier).ask("b", {}))["away"])
+        with self.assertRaisesRegex(MeshError, UNKNOWN):
+            await self.boards(refused).ask("b", {})
         self.assertIn("away", await self.boards().ask("elsewhere", {}))
 
     async def test_a_restart_finishes_what_runs_and_takes_nothing_new(self):

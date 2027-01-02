@@ -1,5 +1,5 @@
-"""JSON in the exact bytes the Lua store wrote, so board documents, their
-fingerprints and replies stay identical across the port.
+"""JSON in a fixed byte format, so board documents, their fingerprints and
+replies are identical wherever they are written.
 
 Board documents and state are pretty-printed with sorted keys and two-space
 indents; wire replies are compact with sorted keys. Comment front matter keeps

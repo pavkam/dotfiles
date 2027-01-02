@@ -6,14 +6,12 @@ import re
 import signal
 import subprocess
 import sys
-import tarfile
-import io
 import time
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from mesh_rig import MESH, REPO, Cluster  # noqa: E402
+from mesh_rig import MESH, Cluster  # noqa: E402
 from rexbackend.mesh.directory import BELL  # noqa: E402
 
 THREAD = "11111111-2222-4333-8444-666666666666"
@@ -336,7 +334,7 @@ class Identity(Cluster):
             self.assertEqual(self.run_mesh("a", "whoami", agent=agent)["address"], agent + "@a")
         self.run_mesh("a", "send", "alice", "hi", agent="mallory")
         self.assertEqual(self.inbox("a", "alice")[-1]["from"], "mallory@a")
-        # An agent may name itself, also from older guides.
+        # An agent may name itself.
         block = self.pane("a", "alice").block
         for own in ("alice", block, "alice-" + block[6:]):
             self.assertEqual(self.run_mesh("a", "whoami", "--agent", own, agent="alice")["address"], "alice@a")
@@ -638,110 +636,6 @@ class Delivery(Cluster):
         self.assertEqual([row.get("id") for row in rows[2:5]], idents)
         self.assertIn("not joined", rows[-1]["error"])
         self.assertEqual((result.returncode, result.stderr), (2, ""))
-
-
-class MixedVersions(Cluster):
-    """Computers upgrade one at a time and may roll back. Run earlier releases beside this one."""
-    BEFORE_CHANNELS, LAST = "eda651d", "f1c9725"
-
-    def old(self, revision):
-        archive = subprocess.run(["git", "-C", str(REPO), "archive", revision + ":shell"], capture_output=True)
-        if archive.returncode:
-            self.skipTest("needs the repository history")
-        with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as files:
-            files.extractall(self.root / revision, filter="data")
-        return self.root / revision / "mesh.py"
-
-    def old_mesh(self, host, agent, *args):
-        """Earlier releases are told who runs them."""
-        pane = self.pane(host, agent)
-        if args[0] == "join":
-            args = (*args, "--from", "rex:" + pane.block)
-        name = agent if self.BEFORE_CHANNELS in str(self.nodes[host]) else pane.block
-        return self.run_mesh(host, *args, "--agent", name, agent=agent)
-
-    def test_old_relay_keeps_its_links_and_loses_only_channels(self):
-        for host, peers, script in (("a", "b", MESH), ("c", "b", MESH), ("b", "", self.old(self.BEFORE_CHANNELS))):
-            self.node(host, peers, script)
-        self.join("a", "lead")
-        self.channel("a", "lead", "create", "release", PLAN)
-        self.join("c", "writer")
-        self.old_mesh("b", "relay", "join", "--role", "relay")
-        everyone = {"lead@a", "relay@b", "writer@c"}
-        for host in "abc":
-            self.wait_for(lambda: self.roster(host), lambda rows: rows == everyone)
-        self.in_channel("c", "release")
-        self.in_channel("c", "general", *everyone)
-        self.old_mesh("b", "relay", "send", self.run_mesh("a", "whoami", agent="lead", raw=True)["agent"], "hi")
-        self.run_mesh("c", "send", "lead", "hi", agent="writer")
-        sent = self.run_mesh("a", "broadcast", "all", "--channel", "general", agent="lead")
-        self.assertEqual({r["status"] for r in sent}, {"received"})
-        self.assertEqual(self.inbox("c", "writer")[-1]["channel"], "general")
-        self.assertEqual(self.old_mesh("b", "relay", "inbox")[-1]["message"], "all")
-        self.assertEqual(self.run_mesh("b", "status")["roster_acks"], {"a": True, "c": True})
-        self.run_mesh("b", "stop")
-        self.node("b")
-        self.run_mesh("b", "start")
-        self.in_channel("c", "release", "lead@a")
-
-    def test_the_last_release_talks_to_this_one(self):
-        self.node("a", "b")
-        self.node("b", script=self.old(self.LAST))
-        self.join("a", "lead")
-        self.old_mesh("b", "worker", "join", "--role", "dev")
-        self.channel("a", "lead", "create", "release", PLAN)
-        self.in_channel("b", "release", "lead@a")
-        self.old_mesh("b", "worker", "channel", "join", "release")
-        self.in_channel("a", "release", "lead@a", "worker@b")
-        for args in (("broadcast", "Freeze", "--channel", "release"), ("send", "worker", "Direct")):
-            self.run_mesh("a", *args, agent="lead")
-        self.old_mesh("b", "worker", "ack")
-        self.old_mesh("b", "worker", "send", "lead", "Done")
-        self.assertEqual([(r["kind"], r["message"]) for r in self.inbox("a", "lead")][1:], [("message", "Done")])
-        self.assertEqual(self.wait_for(lambda: self.typed("a", "lead"), bool), [BELL])
-        # Receipts work in both directions.
-        ident = self.run_mesh("a", "send", "worker", "Thanks", agent="lead")["id"]
-        self.assertEqual(self.run_mesh("a", "receipt", ident, agent="lead")["status"], "received")
-        self.run_mesh("a", "ack", agent="lead")
-        self.old_mesh("b", "worker", "ack")
-        self.assertEqual(self.run_mesh("a", "receipt", ident, agent="lead")["status"], "acknowledged")
-
-    def test_new_command_and_an_older_daemon(self):
-        self.node("a", script=self.old(self.LAST))
-        for agent in ("bob", "alice"):
-            self.old_mesh("a", agent, "join", "--role", "dev")
-        self.nodes["a"] = MESH
-        self.assertEqual(self.roster("a"), {"alice@a", "bob@a"})
-        self.assertIn("mesh stop && mesh start", self.run_mesh("a", "status")["warning"])
-        for command in (("whoami",), ("inbox",), ("watch",), ("ack",), ("send", "bob", "hi"), ("join", "--role", "x", "--description", "Check the release"),
-                        ("broadcast", "scoped", "--channel", "release"), ("channel", "create", "release", PLAN)):
-            self.assertIn("mesh stop && mesh start", self.run_mesh("a", *command, agent="alice", error=True)["error"])
-
-    def test_upgrade_keeps_agents_channels_and_mail_and_so_does_a_rollback(self):
-        old = self.old(self.LAST)
-        self.node("a", script=old)
-        for agent in ("bob", "alice"):
-            self.old_mesh("a", agent, "join", "--role", "dev")
-        self.pane("a", "alice").change(receipt="held")
-        self.old_mesh("a", "bob", "channel", "create", "release", PLAN)
-        self.old_mesh("a", "alice", "channel", "join", "release")
-        self.old_mesh("a", "bob", "broadcast", "Freeze", "--channel", "release")
-        self.run_mesh("a", "stop")
-        self.nodes["a"] = MESH
-        self.pane("a", "alice").change(receipt="delivered")
-        self.in_channel("a", "release", "alice@a", "bob@a")
-        self.assertFalse((self.root / "a/mail").exists())
-        self.assertEqual([r["message"] for r in self.run_mesh("a", "inbox", agent="alice")], ["Freeze"])
-        self.run_mesh("a", "ack", agent="alice")
-        self.run_mesh("a", "channel", "leave", "release", agent="alice")
-        self.run_mesh("a", "stop")
-        self.nodes["a"] = old
-        self.assertEqual(self.roster("a"), {"alice@a", "bob@a"})
-        typed = len(self.typed("a", "bob"))
-        time.sleep(3)
-        self.assertEqual(len(self.typed("a", "bob")), typed)  # Nor does it announce who came and went.
-        self.old_mesh("a", "bob", "send", "alice", "still here")
-        self.assertEqual(self.old_mesh("a", "alice", "inbox")[-1]["message"], "still here")
 
 
 if __name__ == "__main__":

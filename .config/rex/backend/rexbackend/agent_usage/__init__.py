@@ -36,8 +36,7 @@ class LocalAgents:
             found.append("codex")
         if executable("claude") or any(path.is_dir() for path in self.projects):
             found.append("claude")
-        if (executable("opencode") or (self.opencode / "opencode.db").is_file()
-                or (self.opencode / "storage/message").is_dir()):
+        if executable("opencode") or (self.opencode / "opencode.db").is_file():
             found.append("opencode")
         if (executable("cursor-agent", "cursor") or self.cursor_db.is_file()
                 or (Path.home() / ".cursor").is_dir() or self.cursor_export.is_file()):
@@ -79,27 +78,8 @@ class LocalAgents:
         return accounts.account_result(query[agent])
 
 
-def dashboard(agent=None):
-    """Keep the combined response for viewers opened before progressive loading."""
-    from concurrent.futures import ThreadPoolExecutor
-    from .history import Periods
-
-    local = LocalAgents()
-    periods = Periods(detail=agent is not None)
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        pending = [
-            (key, pool.submit(local.history, key, periods), pool.submit(local.allowance, key))
-            for key in local.detect() if agent is None or key == agent
-        ]
-        rows = [{"id": key, "source": "", **history.result(), **quota.result()} for key, history, quota in pending]
-    return {"agents": rows, "checked_at": int(periods.now), "week_started_at": int(periods.history_starts[-7]),
-            "history_dates": [int(stamp) for stamp in periods.history_starts]}
-
-
 def main(args):
-    if not args or len(args) == 1 and args[0] in ("codex", "claude", "opencode", "cursor"):
-        result = dashboard(args[0] if args else None)
-    elif args == ["detect"]:
+    if args == ["detect"]:
         result = {"agents": LocalAgents().detect(), "checked_at": int(time.time())}
     elif len(args) >= 2 and args[1] in ("codex", "claude", "opencode", "cursor"):
         operation, agent = args[:2]

@@ -200,15 +200,11 @@ class Sending(Case):
         doc = self.directory.pair(self.source, me, "message", message="hi", id=new_id())
         with self.assertRaisesRegex(MeshError, "no mail"):
             await self.directory.receive("here", doc)
-        # An earlier release lists it in general, so its broadcast reaches it. That succeeds and keeps nothing.
         broadcast = {**doc, "channel": "general"}
-        self.assertEqual((await self.directory.receive("here", broadcast))["status"], "received")
-        self.assertEqual((await self.directory.receive("here", broadcast))["status"], "received")
+        with self.assertRaisesRegex(MeshError, "no mail"):
+            await self.directory.receive("here", broadcast)
         self.assertEqual(self.store.inbox(me["id"], 10), [])
         self.assertNotIn(me["id"], self.store.overdue(0, 0))
-        for bad in (dict(source=new_id()), dict(channel="work"), dict(message="")):
-            with self.assertRaises(MeshError):
-                await self.directory.receive("here", {**broadcast, **bad})
         remote = self.remote("far", "peer")
         self.see(remote, hosts=("peer",))
         forged = self.directory.pair(remote, me, "message", message="hi", id=new_id(), channel="general")
@@ -218,8 +214,8 @@ class Sending(Case):
         self.assertFalse(self.backend.proves(self.directory.owner(me), self.callers["lead"]))
         self.assertIn(me["address"], self.directory.members)
 
-    async def test_an_unmodified_peer_takes_it_as_a_message_and_acknowledges(self):
-        """The wire holds only what an earlier release already reads."""
+    async def test_a_peer_takes_it_as_a_message_and_acknowledges(self):
+        """The event goes out as an ordinary message."""
         remote = self.remote("far", "peer")
         self.see(remote, hosts=("peer",))
         sent = []

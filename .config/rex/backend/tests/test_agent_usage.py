@@ -80,20 +80,6 @@ class UsageHistory(unittest.TestCase):
         self.assertEqual(totals["hourly"], [26] + [0] * 11 + [22] + [0] * 11)
         self.assertEqual(sum(totals["hourly"]), sum(totals["history"]))
 
-    def test_detail_only_queries_the_selected_agent(self):
-        with tempfile.TemporaryDirectory() as folder, patch.object(Path, "home", return_value=Path(folder)), \
-                patch.object(agent_usage.shutil, "which", return_value="installed"), \
-                patch.object(history, "opencode_history", return_value=(None, "tokens", "No history")), \
-                patch.object(accounts, "opencode_allowance", return_value=accounts.status("No account")), \
-                patch.object(accounts, "cursor_allowance") as cursor, \
-                patch.object(accounts, "codex_allowance") as codex, \
-                patch.object(history, "claude_history") as claude:
-            report = agent_usage.dashboard("opencode")
-        self.assertEqual([item["id"] for item in report["agents"]], ["opencode"])
-        cursor.assert_not_called()
-        codex.assert_not_called()
-        claude.assert_not_called()
-
     def test_codex_cumulative_counts_ignore_duplicates_and_fork_inheritance(self):
         stream = io.BytesIO(jsonlines([
             event(self.today - 60, 12, 1012), event(self.today, 25, 1037),
@@ -155,22 +141,20 @@ class UsageHistory(unittest.TestCase):
                 path.unlink()
                 self.assertEqual(history.claude_history([root], self.periods, cache)[0]["today"], 0)
 
-    def test_opencode_reads_both_generations_once(self):
+    def test_opencode_counts_assistant_tokens(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             with closing(sqlite3.connect(root / "opencode.db")) as db, db:
-                db.execute("CREATE TABLE message (id TEXT, time_created INTEGER, data TEXT)")
                 db.execute("CREATE TABLE session_message (id TEXT, time_created INTEGER, type TEXT, data TEXT)")
-                legacy = json.dumps({"role": "assistant", "tokens": {"total": 25}})
-                current = json.dumps({"tokens": {"input": 5, "output": 10, "cache": {"read": 7}}})
+                assistant = json.dumps({"tokens": {"input": 5, "output": 10, "reasoning": 2, "cache": {"read": 7, "write": 1}}})
                 stamp = int(self.today * 1000)
-                db.executemany("INSERT INTO message VALUES (?, ?, ?)", [
-                    ("migrated", stamp, legacy), ("legacy-only", stamp, legacy),
+                db.executemany("INSERT INTO session_message VALUES (?, ?, ?, ?)", [
+                    ("a", stamp, "assistant", assistant), ("b", stamp, "user", assistant),
+                    ("c", stamp, "assistant", "not json"),
                 ])
-                db.execute("INSERT INTO session_message VALUES (?, ?, ?, ?)",
-                           ("migrated", stamp, "assistant", current))
             totals, _, _ = history.opencode_history(root, self.periods)
-            self.assertEqual(totals["today"], 47)
+            self.assertEqual(totals["today"], 25)
+            self.assertEqual(history.opencode_history(root / "missing", self.periods)[0], None)
 
     def test_cursor_counts_distinct_tracked_edits_and_prefers_csv_events(self):
         with tempfile.TemporaryDirectory() as folder:

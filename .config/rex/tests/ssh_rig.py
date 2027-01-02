@@ -176,7 +176,6 @@ def start():
 def stop(quiet=False):
     rex_stop(quiet=True)
     subprocess.run(["pkill", "-f", f"sshd -f {path('sshd_authbox_config')}"], capture_output=True)
-    subprocess.run(["pkill", "-f", f"sshd -f {path('sshd_rex_config')}"], capture_output=True)  # older rigs
     if os.path.exists(CONFIG):
         for alias in ("rigbox",):
             subprocess.run(["ssh", "-F", CONFIG, "-O", "exit", alias], capture_output=True, timeout=10)
@@ -309,7 +308,7 @@ def server_env(name="rigrex"):
 
 def write_rex_files(name="rigrex"):
     box = sandbox(name)
-    # Sandbox sshds share the host key; older rigs lack their known_hosts lines.
+    # Sandbox sshds share the host key. Each one gets its known_hosts line once.
     with open(path("host_ed25519.pub")) as f:
         key = " ".join(f.read().split()[:2])
     known = read_text(path("known_hosts")) if os.path.exists(path("known_hosts")) else ""

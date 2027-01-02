@@ -11,7 +11,7 @@ local ui = ...
 --   tostring(G.codex)                              -- the bare glyph in the current icon set
 --   G.codex:lead()                                 -- glyph and the room beyond the one space a list row adds itself
 --
--- Views write Glyph and text where they used to write symbols into strings. The glyph follows the icon set, and
+-- Views write Glyph and text, never symbols inside strings. The glyph follows the icon set, and
 -- how far text sits from it is the glyph's own property, set where it is registered: a small glyph with air of its
 -- own needs one space, a big one (a bullet, an overhanging Nerd Font icon) more, a key cap none. Glyphs may be any
 -- width: an emoji is two cells wide and ui.width knows it. Nothing else decides how far text sits from a glyph.

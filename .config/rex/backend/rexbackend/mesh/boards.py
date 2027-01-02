@@ -5,7 +5,7 @@ import json
 import sys
 import time
 
-from . import COMMAND, MAX_FRAME, UNKNOWN, MeshError, Unreachable, content, eligible_address, encode, fleet, message_text, name, new_id, text, token
+from . import COMMAND, MAX_FRAME, MeshError, Unreachable, content, eligible_address, encode, fleet, message_text, name, new_id, text, token
 from .rex import UUID, matching
 
 # A peer gives up on a reply after 12 seconds, and Rex on the whole action after 16.
@@ -65,13 +65,10 @@ class Boards:
                 lost = True
                 await asyncio.sleep(0.5)
             except MeshError as error:
-                if str(error) == BUSY:
-                    busy = True
-                    await asyncio.sleep(0.5)
-                    continue
-                if str(error) != UNKNOWN:
+                if str(error) != BUSY:
                     raise
-                return {"away": f"{host} runs an earlier release of Mesh. Update it there and restart its mesh."}
+                busy = True
+                await asyncio.sleep(0.5)
         return {"away": f"{host} has too many board requests now."} if busy and not lost else {"lost": f"{host} did not answer in time."}
 
     async def answer(self, origin, doc):

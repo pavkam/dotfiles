@@ -34,7 +34,7 @@ The backend modules: `cli` (arguments and output), `service` (daemon and its soc
 
 The hooks of Claude Code and Codex run `mesh hook start` and `mesh hook end`. [agent-hooks.py](../../../shell/agent-hooks.py) puts them into the settings, and `hook.py` decides what they do, so that can change without a change to the settings.
 
-Rex sees a new agent about half a second after its start hook began. The hook reports a session with its assigned purpose from `MESH_DESCRIPTION`. Without it, the agent must explicitly join with a nonblank description. A roster from an older peer can still have blank purposes. The daemon notes which process that was, waits until Rex sees it and joins it in the background, for at most 25 seconds. A restart of the daemon within that time forgets the session, and then the agent joins by itself. A hook never types a code into a pane, never starts a mesh that someone stopped and never fails a session. **/clear** ends and starts a session in the same process, which keeps its ID and mail.
+Rex sees a new agent about half a second after its start hook began. The hook reports a session with its assigned purpose from `MESH_DESCRIPTION`. Without it, the agent must explicitly join with a nonblank description. The daemon notes which process that was, waits until Rex sees it and joins it in the background, for at most 25 seconds. A restart of the daemon within that time forgets the session, and then the agent joins by itself. A hook never types a code into a pane, never starts a mesh that someone stopped and never fails a session. **/clear** ends and starts a session in the same process, which keeps its ID and mail.
 
 ## Links
 
@@ -46,7 +46,7 @@ Mesh also carries the requests of [task boards](tasks.md#boards-over-mesh) betwe
 
 ## Computers
 
-`mesh machines` includes the local computer, linked peers and disconnected Rex targets. Each computer samples its own capacity on demand using the same sampler as `fleet status`. Results are shared for 20 seconds. The Nodes pane uses the existing traffic refresh. A missing metric is unknown. A peer with older software can still carry mail while reporting no capacity.
+`mesh machines` includes the local computer, linked peers and disconnected Rex targets. Each computer samples its own capacity on demand using the same sampler as `fleet status`. Results are shared for 20 seconds. The Nodes pane uses the existing traffic refresh. A missing metric is unknown.
 
 CPU free is the idle percentage over a one-second sample. Free memory uses Linux MemAvailable or the macOS estimate after app, wired and compressed memory. Disk free is space available on the system data volume. Memory and disk counts use bytes. The sample time is Unix seconds. Harness names indicate installed programs. Sign-in and checkout trust are separate.
 
@@ -67,7 +67,7 @@ mesh:
 
 `mesh.host` names the computer in addresses. `mesh.hosts` lists the Rex hosts to link, by label with a dash for each space. `[]` links none and leaving it out links all. `MESH_HOST` and `MESH_HOSTS` override them in the environment.
 
-All fields are optional. The note is public to linked accounts. Use one printable line up to 256 characters and share no private information. With no override, ordinary Rex access applies. Set `remote_spawn` to false to refuse launches from other computers. Agents on this computer can still start workers here. The `spawn` field in `mesh machines` and the Nodes pane shows whether you can launch from the computer you’re using. The old `spawn: false` configuration still disables all launches. Use just one spelling. A nonempty allow list restricts project names. Deny takes precedence, ignoring case and a trailing `.git`. `mesh machines --project NAME` shows the project decision separately from the launch switch. Both must permit a new worker. Unknown fields or malformed settings disable launches. These rules govern Mesh dispatch. They do not change the account’s other permissions.
+All fields are optional. The note is public to linked accounts. Use one printable line up to 256 characters and share no private information. With no override, ordinary Rex access applies. Set `remote_spawn` to false to refuse launches from other computers. Agents on this computer can still start workers here. The `spawn` field in `mesh machines` and the Nodes pane shows whether you can launch from the computer you’re using. `spawn: false` disables all launches. Use just one of `spawn` and `remote_spawn`. A nonempty allow list restricts project names. Deny takes precedence, ignoring case and a trailing `.git`. `mesh machines --project NAME` shows the project decision separately from the launch switch. Both must permit a new worker. Unknown fields or malformed settings disable launches. These rules govern Mesh dispatch. They do not change the account’s other permissions.
 
 ## Worker dispatch
 
@@ -97,7 +97,7 @@ mesh:
         description: Personal requests and scheduling
 ```
 
-Restart Mesh after changing the settings. Check `mesh status`, then address the participant by name or full address. Each has a stable registration. Removing an entry hides it. Unacknowledged mail survives Gateway and Mesh restarts for seven days. An older daemon can discard these mailboxes on rollback.
+Restart Mesh after changing the settings. Check `mesh status`, then address the participant by name or full address. Each has a stable registration. Removing an entry hides it. Unacknowledged mail survives Gateway and Mesh restarts for seven days.
 
 The Gateway tool sends one local socket request with the current agent ID and session key supplied by OpenClaw. Mesh verifies that the peer itself is the supervised Gateway and the session belongs to that agent. A terminal, child process, forwarded connection or name flag cannot select another inbox. Processes running as the same user share the account's trust boundary.
 
@@ -114,7 +114,7 @@ mesh fleet --host NAME --state recovered --id ID
 
 `NAME` is a machine label like a host name. `ID` is 32 lowercase hex digits, one per transition and the same for every retry. `--reason` is a list of `cpu`, `memory`, `disk` and `unreachable`, required for a warning and refused for a recovery. Nothing else is accepted: Mesh writes the words itself, naming the machine, advising to serialize work until the load clears, to schedule nothing on an unreachable machine, or that parallel work can resume.
 
-The sender is `fleet@HOST`, a system member that the daemon adds to the roster on first use. It has no pane, takes no mail and is left out of lists, channels and the pane. Agents cannot run the command. Messages go out as ordinary messages in `general`, with an ID per recipient, so computers that run an earlier release deliver and acknowledge them too, and they show a plain agent called `fleet` in `mesh list`. The command succeeds once the event is queued, also with nobody to tell, and reports how many recipients got it, wait for a receipt or failed. Running it again with the same ID tells only those who do not have it yet, also after a restart, and an ID that stands for another event is refused for a week.
+The sender is `fleet@HOST`, a system member that the daemon adds to the roster on first use. It has no pane, takes no mail and is left out of lists, channels and the pane. Agents cannot run the command. Messages go out as ordinary messages in `general`, with an ID per recipient. The command succeeds once the event is queued, also with nobody to tell, and reports how many recipients got it, wait for a receipt or failed. Running it again with the same ID tells only those who do not have it yet, also after a restart, and an ID that stands for another event is refused for a week.
 
 ## What the pane can see
 
@@ -124,17 +124,15 @@ Each end also keeps when a message was acknowledged. Details shows the earlier o
 
 So every linked computer can read the messages of the agents on all the others, also when another one relays between them.
 
-A computer whose mesh runs an earlier release is named under Traffic. Update it to see its messages.
-
 On a pane of another Rex host, the pane shows the mesh from that computer, which needs the `mesh` command. In a plain SSH pane it shows this computer's.
 
 ## Tests
 
-`tests/mesh_spec.lua` covers the pane. `backend/tests/test_mesh*.py` cover the commands, the protocol, earlier releases and the installer. `MESH_TEST_REX=1` adds real Rex servers.
+`tests/mesh_spec.lua` covers the pane. `backend/tests/test_mesh*.py` cover the commands, the protocol and the installer. `MESH_TEST_REX=1` adds real Rex servers.
 
 ## Questions, files and replies
 
-Every address accepts the same message format. A message without options keeps the original wire format. A recipient on an older release refuses rich mail instead of silently dropping the extra fields. Upgrade the relays too before sending large files.
+Every address accepts the same message format. A message with options or files travels as its own operation, so a recipient refuses what it cannot read instead of silently dropping fields.
 
 ```sh
 mesh send reviewer "Which layout?" --choice Compact --choice Roomy --file preview.png "Two layouts"

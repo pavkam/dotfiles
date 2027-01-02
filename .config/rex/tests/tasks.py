@@ -188,7 +188,7 @@ class TrackerTests(unittest.TestCase):
         self.api("depend", id=a, requires=b)
         self.api("update", id=a, status="blocked")
         self.assertEqual(self.state(a), "unmet prerequisites")
-        self.api("update", id=b, status="superseeded", superseded_by=c)
+        self.api("update", id=b, status="superseded", superseded_by=c)
         self.assertEqual(self.state(a), "unmet prerequisites")
         self.api("update", id=c, status="cancelled")
         self.assertEqual(self.state(a), "unmet prerequisites")

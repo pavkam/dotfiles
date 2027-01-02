@@ -4,7 +4,7 @@ import contextlib
 import math
 import time
 
-from . import GENERAL, UNKNOWN, MeshError, Unreachable, name, token
+from . import GENERAL, MeshError, Unreachable, name, token
 from . import fleet
 from .store import EXCERPT, KEEP_FOR, RETRY_FOR, STEPS
 
@@ -42,8 +42,7 @@ def checked(row, host):
              "channel": None if row["channel"] is None else name(row["channel"], "channel"),
              "message": printable(row["message"], EXCERPT), "size": int(row["size"]),
              "created": moment(row["created"]), "status": row["status"], "error": printable(row["error"], 512),
-             # An earlier release does not send it.
-             "acked": None if row.get("acked") is None else moment(row["acked"])}
+             "acked": None if row["acked"] is None else moment(row["acked"])}
     if clean["status"] != "acknowledged" or (clean["acked"] or 0) < clean["created"]:
         clean["acked"] = None
     if clean["status"] not in STATES or host not in (host_of(clean["sender"]), host_of(clean["recipient"])):
@@ -59,7 +58,6 @@ class Traffic:
         self.directory = directory
         self.rows = {}
         self.seen = {}
-        self.earlier = set()
         self.pause = {}
         self.tasks = {}
 
@@ -85,30 +83,24 @@ class Traffic:
             for _ in range(PAGES):
                 node, after = self.seen.get(host, ("", 0))
                 reply = await self.directory.network.call(host, {"op": "traffic", "node": node, "after": after})
-                if "machine" not in reply:
-                    self.directory.machines.cache[host] = (time.monotonic(),
-                                                           {"error": "Update Mesh on this host.", "spawn": False})
-                elif reply["machine"] is not None:
+                if reply["machine"] is not None:
                     with contextlib.suppress(MeshError, KeyError, TypeError, ValueError, OverflowError):
                         self.directory.machines.remember(host, reply["machine"])
                 if reply["node"] != node:
                     self.rows[host], after = {}, 0
                 for row in reply["rows"]:
                     after = max(after, int(row["changed"]))
-                    # One bad row hides itself only, such as one from before the computer got its name.
+                    # One bad row hides itself only.
                     with contextlib.suppress(MeshError, KeyError, TypeError, ValueError, OverflowError):
                         self.rows[host][row["id"]] = checked(row, host)
                 self.seen[host] = (str(reply["node"]), after)
                 if not reply["more"]:
                     break
-            self.earlier.discard(host)
         except Unreachable:
             # What it said before still holds.
             pass
-        except (MeshError, KeyError, TypeError, ValueError, OverflowError) as error:
+        except (MeshError, KeyError, TypeError, ValueError, OverflowError):
             self.pause[host] = time.monotonic() + AGAIN
-            if str(error) == UNKNOWN:
-                self.earlier.add(host)
         finally:
             del self.tasks[host]
 
@@ -214,8 +206,6 @@ def overview(directory):
     for node in nodes:
         node["machine"] = directory.machines.display(node["host"])
         node["messages"] = by_host.get(node["host"], 0)
-        # It runs a release that keeps its messages to itself.
-        node["earlier"] = node["host"] in directory.traffic.earlier
     nodes.sort(key=lambda n: (not n["path"], len(n["path"]), n["host"]))
     channels = [{**row, "posts": len(by_channel.get(row["id"], ())), "last": max(by_channel.get(row["id"], ()), default=None)}
                 for row in directory.channels()]

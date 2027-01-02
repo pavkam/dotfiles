@@ -301,8 +301,6 @@ def claude_history(roots, periods, cache_root):
 
 
 def opencode_tokens(usage):
-    if (total := number(usage.get("total"))) is not None:
-        return int(total)
     cache = obj(usage.get("cache"))
     return sum(count(usage.get(k)) for k in ("input", "output", "reasoning")) + sum(
         count(cache.get(k)) for k in ("read", "write")
@@ -311,42 +309,21 @@ def opencode_tokens(usage):
 
 def opencode_db(path, periods):
     with readonly(path) as db:
-        tables = {name for name, in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        for table in ("session_message", "message"):
-            if table not in tables:
-                continue
-            if table == "session_message":
-                assistants = "type = 'assistant'"
-            else:
-                assistants = "json_extract(data, '$.role') = 'assistant'"
-                if "session_message" in tables:
-                    assistants += " AND id NOT IN (SELECT id FROM session_message)"
-            rows = db.execute(f"""
-                SELECT time_created, json_extract(data, '$.tokens')
-                FROM {table}
-                WHERE time_created >= ? AND json_valid(data) AND {assistants}
-            """, (int(periods.oldest * 1000),))
-            for stamp, tokens in rows:
-                if isinstance(tokens, str):
-                    yield stamp / 1000, opencode_tokens(obj(json.loads(tokens)))
+        rows = db.execute("""
+            SELECT time_created, json_extract(data, '$.tokens')
+            FROM session_message
+            WHERE time_created >= ? AND json_valid(data) AND type = 'assistant'
+        """, (int(periods.oldest * 1000),))
+        for stamp, tokens in rows:
+            if isinstance(tokens, str):
+                yield stamp / 1000, opencode_tokens(obj(json.loads(tokens)))
 
 
 def opencode_history(root, periods):
-    db, storage = root / "opencode.db", root / "storage/message"
-    if db.is_file():
-        entries = list(opencode_db(db, periods))
-    elif storage.is_dir():
-        entries = []
-        for path in storage.glob("*/*.json"):
-            if path.stat().st_mtime < periods.oldest:
-                continue
-            record = load_json(path)
-            stamp = timestamp(obj(record.get("time")).get("created"))
-            if record.get("role") == "assistant" and stamp is not None:
-                entries.append((stamp, opencode_tokens(obj(record.get("tokens")))))
-    else:
+    db = root / "opencode.db"
+    if not db.is_file():
         return None, "tokens", "No local history"
-    return periods.totals(entries), "tokens", ""
+    return periods.totals(list(opencode_db(db, periods))), "tokens", ""
 
 
 def cursor_history(tracking, export, periods):

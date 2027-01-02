@@ -17,7 +17,7 @@ MAX_TEXT = 4096
 MAX_HOPS = 16
 MAX_CHANNELS = 16
 GENERAL = "general"
-# Every release says this to a peer that asks for something newer.
+# What a peer is told when it asks for an operation this daemon does not know.
 UNKNOWN = "Unknown peer operation."
 # Where config.yaml keeps what these environment variables set.
 SETTINGS = {"MESH_HOST": "mesh.host", "MESH_HOSTS": "mesh.hosts", "MESH_MACHINE": "mesh.machine",

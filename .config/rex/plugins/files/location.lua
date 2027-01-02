@@ -329,16 +329,13 @@ local function decode_info(data, err)
   local fields = {}
   for field in (data .. "\0"):gmatch("([^%z]*)%z") do fields[#fields + 1] = field end
   local entry, uid, gid = metadata(fields[1])
-  if not entry or (#fields ~= 2 and #fields ~= 8) then return nil, "Invalid file properties" end
+  if not entry or #fields ~= 8 then return nil, "Invalid file properties" end
   entry.uid, entry.gid = uid, gid
   if entry.kind == "link" then entry.target = printable(fields[2]) end
-  -- Older backends return just the stat row and target.
-  if #fields == 8 then
-    entry.octal = fields[3]
-    entry.owner = fields[4] ~= "" and printable(fields[4]) or nil
-    entry.group = fields[5] ~= "" and printable(fields[5]) or nil
-    entry.atime, entry.ctime, entry.birthtime = tonumber(fields[6]), tonumber(fields[7]), tonumber(fields[8])
-  end
+  entry.octal = fields[3]
+  entry.owner = fields[4] ~= "" and printable(fields[4]) or nil
+  entry.group = fields[5] ~= "" and printable(fields[5]) or nil
+  entry.atime, entry.ctime, entry.birthtime = tonumber(fields[6]), tonumber(fields[7]), tonumber(fields[8])
   return entry
 end
 

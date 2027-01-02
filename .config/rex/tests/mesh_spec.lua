@@ -159,10 +159,6 @@ describe("Mesh model", function()
     assert.truthy(document(data, "agent", builder):find("Known only on laptop", 1, true))
     data.posts = {}
     assert.truthy(document(data, "agent", builder):find("None in the last day", 1, true))
-    data.nodes[2].earlier = true
-    text = document(data, "agent", builder)
-    assert.truthy(text:find("Update mesh on laptop to see them", 1, true))
-    assert.is_nil(text:find("None in the last day", 1, true))
     data = fixture()
     assert.truthy(document(data, "channel", "search"):find("Use this channel to plan the search", 1, true))
     text = document(data, "post", "p2", "one\ntwo\nthree")
@@ -193,8 +189,6 @@ describe("Mesh model", function()
       { address = lead, status = "failed", error = "Agent left before it arrived." } }
     text = document(data, "post", "p1", nil, 60)
     assert.truthy(text:find("Acknowledged", 1, true) and text:find("Agent left before it arrived.", 1, true))
-    data.nodes[2].earlier = true
-    assert.truthy(document(data, "node", "laptop"):find("Update mesh there", 1, true))
     assert.is_nil(model.document(data, "agent", "gone@studio"))
   end)
 
@@ -295,9 +289,8 @@ describe("Mesh model", function()
       for _, item in ipairs(root.children or {}) do assert.equal("agent", item.kind) end
     end
     local text = document(data, "node", "laptop")
-    assert.truthy(text:find("Update mesh on laptop to see it", 1, true))
+    assert.truthy(text:find("Not reported", 1, true))
     assert.is_nil(text:find("Policy", 1, true) or text:find("Starts agents", 1, true))
-    assert.truthy(document(data, "node", "attic"):find("Not known without a link", 1, true))
     data.nodes[2].machine = {}
     local item = model.nodes(data)[2].children[1]
     assert.truthy(said(model.leaf(item, data, 41, 46))[1]:find("Free capacity not reported", 1, true))
@@ -348,7 +341,6 @@ describe("Mesh model", function()
     assert.same({ nil, "Not today" }, { reply('{"error":"Not today"}') })
     local _, why, restart = reply('{"error":"Unknown command. The daemon runs other code than this command."}')
     assert.same({ model.outdated, true }, { why, restart })
-    assert.truthy(select(2, reply('{"error":"argument command: invalid choice"}')):find("older mesh", 1, true))
     assert.equal("python3: not found", (select(2, reply("", "python3: not found\nmore"))))
     assert.equal("Mesh did not answer", (select(2, reply("", ""))))
     assert.equal("timed out", (select(2, model.reply(nil, "timed out", json.decode))))
@@ -770,7 +762,6 @@ describe("Mesh pane", function()
 
   it("shows the last four messages of all computers below a tab that leaves room for them, or none", function()
     local data = fixture()
-    data.nodes[2].earlier = true
     for i = 1, 30 do data.posts[i] = post("p" .. i, nil, { [builder] = "read" }, { message = "text " .. i .. (" word"):rep(60) }) end
     local app, screen = launch({ reply = json.encode(data) })
     for tab = 1, 3 do
@@ -787,7 +778,6 @@ describe("Mesh pane", function()
           if tab == 3 then assert.truthy(text:find("text 10 ", 1, true)) end
         end
         if box then
-          assert.truthy(box:find("1 computer missing", 1, true))
           assert.equal(9, select(2, box:gsub("\n", "")))
           for i = 1, 5 do assert.equal(i < 5, box:find("text " .. i .. " ", 1, true) ~= nil) end
         end

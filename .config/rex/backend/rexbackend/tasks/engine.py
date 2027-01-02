@@ -91,8 +91,6 @@ def descending(a, b):
 
 
 def status(value):
-    if value == "superseeded":
-        return "superseded"
     if value not in STATUSES:
         fail("status must be one of backlog, blocked, cancelled, done, in progress, in review, integrating, "
              "needs decision, superseded, todo")
@@ -103,7 +101,6 @@ def actor(db, block, agent, pane_name, pane_program=""):
     if pane_name is None:
         pane_name = ""
     # A display hint from the originating terminal, independent of the label.
-    # Older events and callers may have no program information.
     if (not isinstance(pane_program, str) or len(pane_program) > 32
             or not pane_program.isascii() or not pane_program.isalnum()):
         pane_program = ""
@@ -667,7 +664,7 @@ class Tracker:
             if args.get(key) is not None:
                 filters[key] = number(args[key], key)
         if args.get("status") is not None:
-            state = "superseded" if args["status"] == "superseeded" else args["status"]
+            state = args["status"]
             if state not in STATUSES and state not in ("open", "unmet prerequisites"):
                 fail("Unknown status")
             filters["status" if state == decisions.PENDING else "effective_status"] = state
@@ -691,8 +688,7 @@ class Tracker:
         return page
 
     def live_project(self, row):
-        # Older boards and projects removed outside the viewer can still
-        # contain archived records and events on disk.
+        # A deleted project keeps only buried records; its events are gone.
         project = self.db.items.get(row.get("project"))
         return project is not None and not project.get("deleted")
 

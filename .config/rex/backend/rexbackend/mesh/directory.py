@@ -133,12 +133,10 @@ class Directory:
         endpoint = text(row["from"], "endpoint", 128)
         return {"address": f"{agent}@{host}", "host": host, "agent": agent, "id": token(row["id"]),
                 "role": text(row["role"], "role", 64),
-                # Legacy mailboxes and older peers can still have an empty description.
-                "description": text(row["description"], "description", 256, empty=True),
+                "description": text(row["description"], "description", 256),
                 "workspace": text(row["workspace"], "workspace", 128, empty=True),
                 "from": endpoint,
-                # Agents and hosts from before channels are only in general.
-                "channels": known_channels(row.get("channels"))}
+                "channels": known_channels(row["channels"])}
 
     def announce(self, kind, member, channel, listeners):
         context = member["role"]
@@ -454,10 +452,6 @@ class Directory:
             return {"status": "acknowledged"}
         channel = doc.get("channel")
         if fleet.is_system(target):
-            # An older release lists it in general and broadcasts to it. Nothing is kept, so nothing rings.
-            if channel == GENERAL:
-                message_text(doc["message"])
-                return {"status": "received"}
             raise MeshError("This sender takes no mail.")
         if channel is not None and name(channel, "channel") not in target["channels"]:
             raise MeshError(f"The recipient left {channel}.")
@@ -555,7 +549,7 @@ class Directory:
                 raise MeshError("Join the reply channel first.")
             if reply_to:
                 extra["reply_to"] = token(reply_to)
-        # A distinct protocol version prevents old peers silently dropping options or files.
+        # Rich mail has an operation of its own, so that a recipient refuses what it cannot read.
         op = "mail" if "content" in extra else "message"
         return self.pair(sender, target, op, id=new_id(), message=message_text(message), **extra)
 

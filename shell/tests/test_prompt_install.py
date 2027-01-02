@@ -20,7 +20,7 @@ class PromptInstall(unittest.TestCase):
             (self.home / agent).mkdir(parents=True)
 
     def install(self):
-        result = subprocess.run(["bash", REPO / "install.sh", "--skills-only"], env=self.env, cwd=self.home,
+        result = subprocess.run(["bash", REPO / "install.sh", "--sections", "skills"], env=self.env, cwd=self.home,
                                 text=True, timeout=20, capture_output=True)
         self.assertEqual(result.returncode, 0, (result.stderr, result.stdout))
         for rel in (".agents/hooks/waiting", ".agents/hooks/waiting.py", ".config/opencode/plugins/waiting.ts",

@@ -343,22 +343,21 @@ ui.icon_space = {}
 -- two cells, a key name several. Spacing, all optional, in every set unless named for one:
 --   before, after        spaces before and after (default 1 and 1; 0 for a glyph that sits tight, like a key cap)
 --   nerd_before, nerd_after   the same in the Nerd Font set only, for glyphs it draws wider than their cell
---   room = n             older spelling of nerd_after = 1 + n
 function ui.register_icon(kind, nerd, unicode, ascii, spec)
   local glyphs = { type(nerd) == "number" and encode(nerd) or nerd, unicode, ascii }
   for _, glyph in ipairs(glyphs) do assert(type(glyph) == "string" and glyph ~= "", "Icon " .. kind .. " needs a glyph in every set") end
   spec = spec or {}
   local before, after = spec.before or 1, spec.after or 1
-  local nerd_after = spec.nerd_after or (spec.room and 1 + spec.room) or after
+  local nerd_after = spec.nerd_after or after
   ui.icons[kind] = glyphs
   ui.icon_space[kind] = { nerd = { spec.nerd_before or before, nerd_after }, unicode = { before, after }, ascii = { before, after } }
 end
 for kind, glyphs in pairs({
-  codex = { 0xF121, "⌘", "C", room = 1 }, claude = { 0xF069, "✳", "*", room = 1 }, shell = { 0xF489, "›", ">" },
-  gemini = { 0xF0E7, "✦", "G", room = 1 }, copilot = { 0xF4B8, "◉", "P", room = 1 }, opencode = { 0xF1B2, "▣", "O", room = 1 },
-  cursor = { 0xF245, "➤", ">", room = 1 }, key = { 0xF084, "⚿", "K" }, subscription = { 0xF09D, "▤", "$" },
-  aider = { 0xF0D0, "✧", "A", room = 1 }, crush = { 0xF004, "♥", "H", room = 1 }, pi = { "π", "π", "p" },
-  vibe = { 0xF001, "♫", "V", room = 1 }, agent = { 0xF007, "♙", "@", room = 1 },
+  codex = { 0xF121, "⌘", "C", nerd_after = 2 }, claude = { 0xF069, "✳", "*", nerd_after = 2 }, shell = { 0xF489, "›", ">" },
+  gemini = { 0xF0E7, "✦", "G", nerd_after = 2 }, copilot = { 0xF4B8, "◉", "P", nerd_after = 2 }, opencode = { 0xF1B2, "▣", "O", nerd_after = 2 },
+  cursor = { 0xF245, "➤", ">", nerd_after = 2 }, key = { 0xF084, "⚿", "K" }, subscription = { 0xF09D, "▤", "$" },
+  aider = { 0xF0D0, "✧", "A", nerd_after = 2 }, crush = { 0xF004, "♥", "H", nerd_after = 2 }, pi = { "π", "π", "p" },
+  vibe = { 0xF001, "♫", "V", nerd_after = 2 }, agent = { 0xF007, "♙", "@", nerd_after = 2 },
   project = { 0xF503, "◈", "#" }, lane = { 0xF0DB, "◇", "=" }, task = { 0xF0AE, "▪", "-" },
   comment = { 0xF075, "›", ">" }, progress = { 0xF0E8, "⊞", "+" }, repo = { 0xF401, "⊟", "R" },
   home = { 0xF015, "⌂", "~" }, git = { 0xF1D3, "⋎", "G" },

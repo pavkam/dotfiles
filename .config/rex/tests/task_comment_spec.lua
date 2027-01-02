@@ -5,18 +5,14 @@ local tasks = require("tests.support.tasks")
 local ui = dofile(tasks.root .. "/lib/ui.lua")
 
 describe("The comment editor", function()
-  local page, host, board, sent, hold
+  local page, host, board, sent, hold, real_open
 
-  -- What the board does with a write. mode: nil, "lost before", "lost after",
-  -- "older" (no request IDs) or the text of a refusal.
+  -- What the board does with a write. mode: nil, "lost before", "lost after"
+  -- or the text of a refusal. board.plain: this computer can't make request IDs.
   local function answer(request)
     if request.op == "list" and board.unread then return { ok = false, stderr = "Board is away" } end
     if request.op == "list" then return { ok = true, stdout = { items = board.comments } } end
     local lost = { ok = false, stderr = "" }
-    if board.older and request.request_id then
-      return { ok = false, stderr = "Unknown field for create: request_id"
-        .. (request.request_since and ", request_since" or "") }
-    end
     if board.mode == "lost before" then return lost end
     local known
     for _, comment in ipairs(board.comments) do known = known or comment.request_id == request.request_id end
@@ -64,11 +60,23 @@ describe("The comment editor", function()
     return found
   end
   local function open()
+    if real_open then io.open, real_open = real_open, nil end
+    if board.plain then
+      real_open = io.open
+      io.open = function(path, ...)
+        if path == "/dev/urandom" then return nil end
+        return real_open(path, ...)
+      end
+    end
     page = tasks.launch(ui, host, { store = "store", source_block = "fixture", board = "local",
       comment_target = { id = 8, kind = "task", title = "Release", icon = "○", color = "text",
         revision = 20 } })
     return frame()
   end
+
+  after_each(function()
+    if real_open then io.open, real_open = real_open, nil end
+  end)
 
   before_each(function()
     board, sent, hold = { comments = {} }, {}, false
@@ -179,18 +187,18 @@ describe("The comment editor", function()
     assert.are.equal(1, #board.comments)
   end)
 
-  it("posts to an older board without an ID, and asks before it tries again", function()
-    board.older = true
+  it("posts without an ID when none can be made, and asks before it tries again", function()
+    board.plain = true
     open()
     write("Ship it")
-    -- The refusal is no write, and the next try goes without the ID. Its reply is lost.
+    -- The try goes without an ID. Its reply is lost.
     assert.matches("Post not confirmed", post("lost after"))
-    assert.are.equal(2, #sent)
-    assert.is_nil(sent[2].request_id)
+    assert.are.equal(1, #sent)
+    assert.is_nil(sent[1].request_id)
     local screen = post("lost after")
     assert.matches("Post again", screen)
     assert.matches("#40 has the same text", screen)
-    assert.are.equal("list", sent[3].op)
+    assert.are.equal("list", sent[2].op)
     page:handle("cancel")
     assert.matches("Ship it", frame())
     assert.are.equal(1, #board.comments)
@@ -202,8 +210,8 @@ describe("The comment editor", function()
     assert.are.equal(2, #board.comments)
   end)
 
-  it("says when the first try is not on an older board, and does not post when that can't be read", function()
-    board.older = true
+  it("says when the first try is not on the board, and does not post when that can't be read", function()
+    board.plain = true
     open()
     write("Ship it")
     post("lost before")
@@ -240,12 +248,12 @@ describe("The comment editor", function()
   end)
 
   it("finds an earlier version when the draft was edited, and posts the new text only on request", function()
-    for _, older in ipairs({ true, false }) do
-      board.comments, board.older, board.dropped = {}, older, nil
+    for _, plain in ipairs({ true, false }) do
+      board.comments, board.plain, board.dropped = {}, plain, nil
       open()
       write("Ship it")
       post("lost after")
-      if not older then board.comments[1].request_id, board.dropped = "dropped", 50 end
+      if not plain then board.comments[1].request_id, board.dropped = "dropped", 50 end
       write(" now")
       assert.matches("#40 is an earlier version", post())
       page:handle("cancel")
@@ -275,18 +283,5 @@ describe("The comment editor", function()
     frame(24, 9)
     page:handle(page:binding("F2"))
     assert.matches("Old text is #40", frame(24, 9)) -- so this one isn't posted yet
-  end)
-
-  it("does not take a board for an older one after a try without an answer", function()
-    open()
-    write("Ship it")
-    post("lost after")
-    -- Another computer answers now, with an older version.
-    board.older = true
-    assert.matches("Post not confirmed", post())
-    assert.are.equal(2, #sent)
-    assert.matches("Post again", post())
-    assert.are.same({ "Ship it" }, texts())
-    for _, request in ipairs(sent) do assert.is_true(request.op == "list" or request.request_id ~= nil) end
   end)
 end)

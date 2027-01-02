@@ -103,7 +103,7 @@ def entry(agent, matcher, hook):
 def bring_up_to_date(groups, agent, todo):
     """Change the groups of one event in place. Says what was done, a word for each hook."""
     done, own, pairs = [], places(groups), []
-    # The same command first, then an older form of it. A hook that keeps its place keeps the user's trust in Codex.
+    # The same command first, then the same script with another command line. A hook that keeps its place keeps the user's trust in Codex.
     for same in (lambda old, new: old["command"] == new["command"], lambda old, new: script(old) == script(new)):
         for item in list(todo):
             found = next((place for place in own if same(place[1], item[1])), None)

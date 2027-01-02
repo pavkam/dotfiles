@@ -318,7 +318,7 @@ def transition(t, group, item, args, is_lead, delegated=False):
             fail("Only the lead may plan, integrate or close work")
     if state is None:
         return
-    if state in ("todo", "backlog", "cancelled", "superseded", "superseeded"):
+    if state in ("todo", "backlog", "cancelled", "superseded"):
         return
     if state == "blocked" and not scheduling.holding(item):
         return

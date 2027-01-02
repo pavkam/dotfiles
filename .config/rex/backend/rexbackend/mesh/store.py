@@ -27,16 +27,13 @@ class Store:
         self.db = sqlite3.connect(path)
         self.db.row_factory = sqlite3.Row
         self.cursor = 0
-        filled = self.db.execute("SELECT 1 FROM sqlite_master WHERE name='messages'").fetchone()
         self.db.executescript("""
             PRAGMA foreign_keys=ON;
-            -- An earlier version reads ttl and waiting after a rollback.
-            CREATE TABLE IF NOT EXISTS agents(
-                id TEXT PRIMARY KEY, agent TEXT UNIQUE, public TEXT, owner TEXT, ttl INTEGER, waiting REAL);
+            CREATE TABLE IF NOT EXISTS agents(id TEXT PRIMARY KEY, agent TEXT UNIQUE, public TEXT, owner TEXT);
             CREATE TABLE IF NOT EXISTS inbox(
                 agent TEXT REFERENCES agents(id) ON DELETE CASCADE,
                 id TEXT, kind TEXT, sender TEXT, source TEXT, message TEXT, created REAL,
-                delivery TEXT, ack INTEGER DEFAULT 0, channel TEXT, noticed REAL, PRIMARY KEY(agent,id));
+                delivery TEXT, ack INTEGER DEFAULT 0, channel TEXT, noticed REAL, content TEXT, PRIMARY KEY(agent,id));
             CREATE TABLE IF NOT EXISTS attachments(
                 agent TEXT, id TEXT, name TEXT, data TEXT, PRIMARY KEY(agent,id,name),
                 FOREIGN KEY(agent,id) REFERENCES inbox(agent,id) ON DELETE CASCADE);
@@ -50,33 +47,10 @@ class Store:
                 id TEXT PRIMARY KEY, sender TEXT, recipient TEXT, channel TEXT, message TEXT, created REAL, status TEXT,
                 error TEXT DEFAULT '', changed INTEGER, acked REAL);
             CREATE INDEX IF NOT EXISTS messages_changed ON messages(changed);
-            DROP TABLE IF EXISTS traffic;
         """)
-        for table, column in (("inbox", "content TEXT"), ("inbox", "channel TEXT"), ("inbox", "noticed REAL"), ("messages", "acked REAL")):
-            if column.split()[0] not in [row["name"] for row in self.db.execute(f"PRAGMA table_info({table})")]:
-                self.db.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
         with self.db:
             for key, value in (("node", new_id()), ("changes", "0")):
                 self.db.execute("INSERT OR IGNORE INTO meta VALUES(?,?)", (key, value))
-            if not filled:
-                self.fill()
-
-    def fill(self):
-        """An earlier release kept the messages of the last day only in the mailboxes."""
-        rows = self.db.execute("""
-            SELECT id,json_extract(document,'$.from'),json_extract(document,'$.to'),json_extract(document,'$.channel'),
-                   json_extract(document,'$.message'),created,status,error FROM outbox
-            UNION ALL
-            SELECT i.id,i.sender,json_extract(a.public,'$.address'),i.channel,i.message,i.created,
-                   CASE WHEN i.ack!=0 THEN 'acknowledged' WHEN i.delivery='read' THEN 'read' ELSE 'received' END,''
-            FROM inbox i JOIN agents a ON a.id=i.agent WHERE i.kind='message' ORDER BY 6""").fetchall()
-        for row in rows:
-            self.db.execute("""INSERT OR IGNORE INTO messages(id,sender,recipient,channel,message,created,status,error,changed)
-                               VALUES(?,?,?,?,?,?,?,?,?)""", (*row, self.change()))
-            # The two mailboxes of a local message can differ. The one that knows more is right.
-            self.tracked(row[0], row[6], row[7])
-        # Nobody knows when these were acknowledged.
-        self.db.execute("UPDATE messages SET acked=NULL")
 
     def node(self):
         """Tells two computers with the same name apart."""
@@ -90,7 +64,7 @@ class Store:
 
     def join(self, member, owner):
         with self.db:
-            self.db.execute("""INSERT INTO agents(id,agent,public,owner,ttl) VALUES(?,?,?,?,1800)
+            self.db.execute("""INSERT INTO agents(id,agent,public,owner) VALUES(?,?,?,?)
                                ON CONFLICT(id) DO UPDATE SET agent=excluded.agent,public=excluded.public""",
                             (member["id"], member["agent"], json.dumps(member), owner))
 
@@ -164,7 +138,6 @@ class Store:
     def accept(self, member, sender, message, kind="message", ident=None, channel=None, content=None):
         """Commit before replying. Returns whether this is new, because a replay is not told twice."""
         aid, ident = member["id"], ident or new_id()
-        # An earlier version, after a rollback, types a line for everything that is pending.
         files = {}
         if content and content.get("attachments"):
             content = {**content, "attachments": [dict(item) for item in content["attachments"]]}

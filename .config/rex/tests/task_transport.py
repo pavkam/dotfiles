@@ -27,7 +27,7 @@ class TransportTests(unittest.TestCase):
                         PATH=tmp.name + os.pathsep + os.environ["PATH"])
 
     def test_protocol_fails_closed(self):
-        base = {"protocol": 1, "origin": "worker", "block": BLOCK, "agent": "Peer", "request": {"op": "revision"}}
+        base = {"protocol": 2, "origin": "worker", "block": BLOCK, "agent": "Peer", "request": {"op": "revision"}}
         for changes in [{"protocol": 99}, {"origin": "-proxy"}, {"block": BLOCK + "@other"},
                         {"request": {"op": "revision", "board": "nested"}}]:
             reply = invoke([*STORE, "--stdio"], dict(base, **changes), env=self.env)

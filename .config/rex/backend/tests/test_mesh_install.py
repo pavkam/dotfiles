@@ -39,7 +39,7 @@ class MeshInstall(unittest.TestCase):
         return result.stdout
 
     def install(self):
-        self.command("bash", REPO / "install.sh", "--skills-only")
+        self.command("bash", REPO / "install.sh", "--sections", "skills")
         self.assertTrue(self.binary.is_symlink())
         self.assertTrue(self.binary.samefile(REPO / ".config/rex/plugins/mesh/mesh"))
 
@@ -94,17 +94,17 @@ class MeshInstall(unittest.TestCase):
 
     def test_hooks_are_added_and_brought_up_to_date(self):
         claude, codex = self.home / ".claude/settings.json", self.home / ".codex/hooks.json"
-        said = self.command("bash", REPO / "install.sh", "--skills-only")
+        said = self.command("bash", REPO / "install.sh", "--sections", "skills")
         self.assertIn("Codex asks you to review its hooks", said)
         good = claude.read_text(), codex.read_text()
-        said = self.command("bash", REPO / "install.sh", "--skills-only")
+        said = self.command("bash", REPO / "install.sh", "--sections", "skills")
         self.assertNotIn("Codex asks", said)
         self.assertNotIn("Hooks in", said)
         self.assertEqual((claude.read_text(), codex.read_text()), good)
         self.assertFalse((self.home / ".dotfiles.backup/.codex/hooks.json").exists())
         older = good[0].replace("hook start claude", "hook begin claude")
         claude.write_text(older)
-        said = self.command("bash", REPO / "install.sh", "--skills-only")
+        said = self.command("bash", REPO / "install.sh", "--sections", "skills")
         self.assertIn("Hooks in ~/.claude/settings.json: 1 changed.", said)
         self.assertEqual(claude.read_text(), good[0])
         self.assertEqual((self.home / ".dotfiles.backup/.claude/settings.json").read_text(), older)

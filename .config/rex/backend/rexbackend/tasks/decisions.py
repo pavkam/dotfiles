@@ -137,7 +137,7 @@ def resolve(t, item, group, args, *, mesh_reply=None):
             fail("Use the structured answers for this decision")
         answers, text = questions.answers(item["decision_questions"], args.get("answers"))
     else:
-        # Already pending on older boards, blocked by the user, or out of returns.
+        # Blocked by the user, or out of returns.
         if "answers" in args:
             fail("This decision needs a written response")
         text = team.message(args)
