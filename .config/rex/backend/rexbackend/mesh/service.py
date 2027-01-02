@@ -57,13 +57,13 @@ def connect(path):
         return None
 
 
-def search_path():
-    """Where rex and codex may be installed, after the PATH this command has."""
+def search_path(base=None):
+    """Where rex and codex may be installed, after the PATH this command has (or base, when given)."""
     user = Path.home()
     node = sorted(user.glob(".nvm/versions/node/v*/bin"),
                   key=lambda p: [int(n) for n in re.findall(r"\d+", p.parent.name)])
     extra = [user / ".local/bin", user / ".npm-global/bin", Path("/opt/homebrew/bin"), Path("/usr/local/bin"), *node[-1:]]
-    return os.pathsep.join([os.environ.get("PATH", os.defpath), *map(str, extra)])
+    return os.pathsep.join([os.environ.get("PATH", os.defpath) if base is None else base, *map(str, extra)])
 
 
 def held(home):

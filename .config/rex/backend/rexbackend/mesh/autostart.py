@@ -302,9 +302,14 @@ class Systemd(Item):
         return did
 
 
+# The system's own folders. A login item takes nothing from the session that installed it, so that the file is the same
+# whoever writes it and the PATH it holds is one that a fresh login has.
+SYSTEM_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
+
+
 def search():
     from .service import search_path
-    return search_path()
+    return search_path(SYSTEM_PATH)
 
 
 def choose(platform=None, **options):

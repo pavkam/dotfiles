@@ -369,6 +369,17 @@ class Other(unittest.TestCase):
         self.assertTrue(Path(command[1]).is_absolute())
         self.assertIs(type(command[1]), str)
 
+    def test_the_login_path_comes_from_no_session(self):
+        """The file must be the same whoever writes it, and hold no folder that only one session had."""
+        with mock.patch.dict(os.environ, {"PATH": "/session/only:/weird/app.bundle/MacOS"}):
+            one = autostart.search()
+        with mock.patch.dict(os.environ, {"PATH": "/another/session"}):
+            two = autostart.search()
+        self.assertEqual(one, two)
+        self.assertTrue(one.startswith(autostart.SYSTEM_PATH + ":"))
+        for folder in ("/session/only", "/weird", "/another"):
+            self.assertNotIn(folder, one)
+
     def test_the_config_default_is_on(self):
         with mock.patch.dict(os.environ, {"DOTFILES_CONFIG": "/nonexistent/config.yaml"}):
             self.assertTrue(autostart.configured())
