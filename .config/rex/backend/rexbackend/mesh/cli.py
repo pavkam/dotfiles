@@ -1,17 +1,23 @@
 """mesh: find and message agents across the computers that Rex connects."""
 import argparse
+import json
 import os
+import re
 import sqlite3
 import sys
 from pathlib import Path
 
 from .. import _output as output
-from . import BUILD, MAX_TEXT, MeshError, content, hook, human, text
-from .service import RESTART, request
+from . import BUILD, MAX_TEXT, MeshError, autostart, content, hook, human, interfaces, text
+from .service import RESTART, request, search_path
 from .workers import HARNESSES, ROLES
 
 SKILL = Path(__file__).resolve().parents[5] / ".agents/skills/mesh/SKILL.md"
 
+
+METHOD = re.compile(r"([a-z0-9][a-z0-9_-]{0,31})\.([a-z0-9][a-z0-9_-]{0,31})")
+# The most that parameters may be. The same limit as in a message.
+MAX_PARAMS = content.PARAMS
 
 # What send and broadcast turn into the content of a message.
 CONTENT = ("type", "choice", "details", "attach", "fact", "link", "project", "emoji", "value", "reply_channel")
@@ -27,6 +33,57 @@ class Attach(argparse.Action):
 class Parser(argparse.ArgumentParser):
     def error(self, message):
         raise MeshError(f"{message}. See {self.prog} --help.")
+
+
+def call_request(args):
+    """mesh call: a call, or --result and --cancel for one that was made. Parameters are name=value words, or one JSON
+    object on standard input."""
+    result, cancel = args.pop("result"), args.pop("cancel")
+    words, source = args.pop("params"), args.pop("params_json", None)
+    host, target = args.pop("host"), args.pop("target")
+    if result or cancel:
+        if result and cancel or host or target or words or source is not None or args["dry_run"] or args["async"]:
+            raise MeshError("Use mesh call --result CALL-ID, or mesh call --cancel CALL-ID, and nothing else.")
+        return {"op": "call_result" if result else "call_cancel", "agent": args["agent"], "id": result or cancel}
+    if not host or not target:
+        raise MeshError("Use mesh call HOST INTERFACE.METHOD [NAME=VALUE...]. See mesh call --help.")
+    found = METHOD.fullmatch(target)
+    if not found:
+        raise MeshError("Name the method as INTERFACE.METHOD, for example downloads.fetch. See mesh interfaces.")
+    if source is not None and source != "-":
+        raise MeshError("Use --json - to read the parameters as one JSON object from standard input.")
+    if source is not None:
+        if words:
+            raise MeshError("Give the parameters as name=value words or as JSON, not both.")
+        raw = sys.stdin.read(MAX_PARAMS + 1)
+        try:
+            params = json.loads(raw) if len(raw) <= MAX_PARAMS else None
+        except (ValueError, RecursionError):
+            raise MeshError("The parameters on standard input are not valid JSON.") from None
+        if not isinstance(params, dict):
+            raise MeshError(f"The parameters on standard input must be one JSON object of up to {MAX_PARAMS // 1024} KiB.")
+    else:
+        params = {}
+        for word in words:
+            key, equals, value = word.partition("=")
+            if not equals or not key:
+                raise MeshError(f"Write each parameter as name=value, not {word[:40]!r}.")
+            if key in params:
+                raise MeshError(f"The parameter {key[:40]} is given twice.")
+            params[key] = value
+    return {**args, "host": host, "interface": found.group(1), "method": found.group(2), "params": params}
+
+
+def interface_request(args):
+    """mesh interface HOST NAME, and mesh interface check TOOL [ARG...]: one tool and the arguments that start it."""
+    words = args.pop("words")
+    if words[0] == "check":
+        if len(words) < 2:
+            raise MeshError("Use mesh interface check TOOL [ARG...], for example mesh interface check python3 build.py.")
+        return {"op": "check", "agent": args["agent"], "command": words[1:]}
+    if len(words) != 2:
+        raise MeshError("Use mesh interface HOST NAME, or mesh interface check TOOL [ARG...]. See mesh interface --help.")
+    return {**args, "host": words[0], "name": words[1]}
 
 
 def parse(argv):
@@ -45,6 +102,14 @@ def parse(argv):
   mesh broadcast --channel release "The build is frozen"
   mesh watch
   mesh fleet --host build-1 --state warning --id 32-HEX-DIGITS --reason cpu,memory
+  mesh interfaces
+  mesh interface laptop downloads
+  mesh interface check python3 ~/tools/build.py
+  mesh call laptop downloads.fetch url=https://example.org/a.iso
+  mesh call laptop downloads.fetch url=https://example.org/a.iso --async
+  mesh call --result CALL-ID
+  mesh call-status CALL-ID --logs
+  mesh calls --since 1h
   mesh inbox
   mesh ack
   mesh leave
@@ -135,6 +200,43 @@ Mesh links the computers in rex hosts. mesh.hosts in config.yaml limits it to so
     system.add_argument("--state", required=True, help="warning or recovered")
     system.add_argument("--id", required=True, help="32 hex digits, the same for every retry of this event")
     system.add_argument("--reason", help="cpu, memory, disk or unreachable, comma separated. Warnings only")
+    offers = sub("interfaces", "List the interfaces that computers offer, or those of one computer. "
+                               "See docs/mesh-interfaces.md.", True)
+    offers.add_argument("host", nargs="?", help="only this computer, with the number of methods of each interface")
+    offers.add_argument("--refresh", action="store_true", help="ask each computer for its interfaces and repair this computer's registry")
+    offers.add_argument("--reload", action="store_true", help="read config.yaml again and ask every tool of this computer for its schema again")
+    one = sub("interface", "Show the methods of one interface of a computer, with their parameters: mesh interface HOST NAME. "
+                           "mesh interface check TOOL [ARG...] asks one tool for its --schema and validates it, "
+                           "without a daemon.", True)
+    one.add_argument("words", nargs="+", metavar="HOST NAME | check TOOL [ARG...]",
+                     help="the computer and the interface, or check and the tool's command")
+    call = commands.add_parser("call", help="Call a method of an interface of a computer, and wait for the reply.", description=(
+        "Call a method of an interface of a computer. The call waits for the reply, prints it, and ends with exit code 0 for an "
+        "ok reply, 3 for an error of the call or the tool and 4 when it gave up waiting: the call goes on, and the reply "
+        "arrives as a message. Parameters are name=value words, or one JSON object on standard input with --json -. "
+        "Never put secrets in them: the computer keeps a record of every call."))
+    call.add_argument("--human", dest="output_human", action="store_true", default=argparse.SUPPRESS,
+                      help="print readable text, colored on a terminal, instead of JSON")
+    call.add_argument("--agent", default=os.environ.get("MESH_AGENT"), help="your own ID. Mesh already knows it and refuses any other")
+    call.add_argument("--json", dest="params_json", nargs="?", metavar="-", default=argparse.SUPPRESS,
+                      help="- reads the parameters as one JSON object from standard input (needed for text values)")
+    call.add_argument("host", nargs="?", help="the computer")
+    call.add_argument("target", nargs="?", metavar="INTERFACE.METHOD", help="for example downloads.fetch")
+    call.add_argument("params", nargs="*", metavar="NAME=VALUE", help="a parameter")
+    call.add_argument("--id", help="stable call ID for retries: the same ID with the same arguments returns the first reply")
+    call.add_argument("--timeout", type=float, metavar="SECONDS",
+                      help="wait at most this long for the reply (the method's timeout and 30 seconds by default)")
+    call.add_argument("--async", action="store_true", help="send the call and return its ID; the reply comes as a message")
+    call.add_argument("--result", metavar="CALL-ID", help="the reply to a call that was made, if it has come")
+    call.add_argument("--cancel", metavar="CALL-ID", help="stop a call that runs")
+    call.add_argument("--dry-run", action="store_true", help="check the parameters and your right to call, run nothing")
+    status = sub("call-status", "Show how a call runs: its state, times and the last lines of its log.", True)
+    status.add_argument("id", metavar="CALL-ID")
+    status.add_argument("--logs", action="store_true", help="the whole log, up to 1 MiB, instead of the last lines")
+    record = sub("calls", "List the calls this computer received, the last 200. You see your own, the user sees all.", True)
+    record.add_argument("--since", help="only newer: a duration such as 2h, or a UTC time such as 2027-01-02T10:30:00Z")
+    record.add_argument("--caller", help="only this caller, such as agent@host or human")
+    record.add_argument("--interface", help="only this interface")
     sub("channels", "List every channel with its description and agents.")
     actions = sub("channel", "Create, join or leave a channel.").add_subparsers(
         dest="action", metavar="action", required=True)
@@ -153,7 +255,12 @@ Mesh links the computers in rex hosts. mesh.hosts in config.yaml limits it to so
     sub("status", "Check the daemon, direct links and connection failures.")
     sub("start", "Start the per-user daemon. Joining also starts it.")
     sub("stop", "Stop the daemon and pause incoming links until local startup.")
-    sub("daemon", "Run the daemon in the foreground.")
+    sub("daemon", "Run the daemon in the foreground.").add_argument("--login", action="store_true", help=argparse.SUPPRESS)
+    login = sub("autostart", "Start Mesh at login: status, on or off. Neither starts or stops a daemon that runs, "
+                             "except that off stops one that the login item supervises.")
+    login.add_argument("action", nargs="?", choices=("status", "on", "off"), default="status")
+    login.add_argument("--linger", action="store_true",
+                       help="Linux: on also runs loginctl enable-linger, so it starts at boot, off runs disable-linger")
     sub("wake", "Start the daemon for another computer, unless it was stopped here.")
     # What the Mesh pane reads. Agents have no use for these, so the help leaves them out.
     for hidden in ("overview", "text"):
@@ -187,6 +294,12 @@ Mesh links the computers in rex hosts. mesh.hosts in config.yaml limits it to so
         else:
             text(args["description"], "--description", 256)
             del args["code"]
+    if args["op"] == "call":
+        args = call_request(args)
+    if args["op"] == "call-status":
+        args["op"] = "call_status"
+    if args["op"] == "interface":
+        args = interface_request(args)
     if args["op"] == "spawn" and args["brief"] == "-":
         args["brief"] = sys.stdin.read(MAX_TEXT + 1)
     if args["op"] in ("send", "broadcast"):
@@ -236,14 +349,30 @@ def main(argv):
         elif op == "save":
             path = args.pop("dest")
             data = content.save(request({**args, "op": "attachment"}), path)
+        elif op == "check":
+            # The tool is the user's own and the check needs no daemon, so none is asked and none is started.
+            os.environ["PATH"] = search_path()
+            data = interfaces.check_tool(args["command"])
+        elif op == "autostart":
+            # The login item belongs to this user and computer, so the daemon is not asked and never started.
+            data = autostart.run(args["action"], args["linger"])
         else:
             data = request(args)
         if data is None:
             return 0
+        if op == "status" and isinstance(data, dict) and (state := autostart.brief()):
+            data["autostart"] = state
         if op in ("status", "overview") and data["running"] and data.get("build") != BUILD:
             data["warning"] = RESTART
         human.show(op, data, wanted)
         if op == "spawn" and data.get("status") in ("exited", "uncertain"):
+            return 3
+        if op in ("call", "call_status", "call_cancel", "call_result") and isinstance(data, dict):
+            if data.get("status") in ("waiting", "pending"):
+                return 4
+            if data.get("ok") is False:
+                return 3
+        if op == "check" and not data["ok"]:
             return 3
         if op in ("send", "broadcast", "reply"):
             results = data if isinstance(data, list) else [data]

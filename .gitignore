@@ -111,6 +111,8 @@
 !/.config/rex/plugins/tasks/project
 !/.config/rex/plugins/mesh/
 !/.config/rex/plugins/mesh/*
+!/.config/rex/plugins/mesh/interfaces/
+!/.config/rex/plugins/mesh/interfaces/*
 /.terminfo/
 /.zshenv.local
 /.zshrc.local

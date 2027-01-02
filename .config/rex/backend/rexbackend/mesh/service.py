@@ -18,6 +18,7 @@ from pathlib import Path
 from . import BUILD, COMMAND, MAX_FRAME, MeshError, Refused, encode, hostname, read_frame, setting
 from .backend import load
 from .directory import Directory
+from .calls import CLOSED
 from .cockpit import Cockpit
 from .identity import identify, peer_pid
 from .network import Link
@@ -65,6 +66,16 @@ def search_path():
     return os.pathsep.join([os.environ.get("PATH", os.defpath), *map(str, extra)])
 
 
+def held(home):
+    """Whether a daemon of this home runs: it holds the lock."""
+    with (home / "daemon.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+    return False
+
+
 def open_service(home, path, op, backend):
     with (home / "startup.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -91,11 +102,22 @@ def open_service(home, path, op, backend):
             if proc.poll() is not None:
                 break
             time.sleep(0.02)
+        # A daemon that lost the race for the lock ends at once, and the one that won may not serve yet. Wait for it.
+        if proc.poll() is not None and held(home):
+            for _ in range(500):
+                client = connect(path)
+                if client:
+                    return client
+                time.sleep(0.02)
         raise MeshError("Could not start mesh. Run mesh daemon in the foreground for details.")
 
 
+# The commands that wait for the reply to a call. The daemon bounds the wait, so the command does not.
+WAITING = ("call", "call_status", "call_cancel")
+
+
 def ask(client, args):
-    client.settimeout(35)
+    client.settimeout(None if args.get("op") in WAITING else 35)
     client.sendall(encode(args))
     with client.makefile("rb") as stream:
         raw = stream.readline(MAX_FRAME + 1)
@@ -147,6 +169,9 @@ def request(args, each=None):
     os.environ["PATH"] = search_path()
     backend = load()
     if op == "daemon":
+        if args.get("login"):
+            from .autostart import login
+            return login(home, path, backend, serve)
         return asyncio.run(serve(home, path, backend))
     if op == "watch":
         return follow(path, {**args, "claims": backend.claims()}, each)
@@ -184,7 +209,7 @@ async def serve(home, path, backend):
         except BlockingIOError:
             raise MeshError("Mesh is already running. Check mesh status.") from None
         backend.folder = Path(path).parent
-        directory = Directory(hostname(), home / "mail.sqlite3", backend, OpenClaw.load())
+        directory = Directory(hostname(), home / "mail.sqlite3", backend, OpenClaw.load(), home)
         subscriber = setting("MESH_COCKPIT")
         if subscriber:
             directory.cockpit = Cockpit(directory, subscriber)
@@ -220,7 +245,9 @@ async def serve(home, path, backend):
                         if args["op"] == "watch":
                             await directory.watch(args, caller, reader, writer)
                             return
-                        result = await directory.command(args, caller)
+                        result = await directory.command(args, caller, reader)
+                        if result is CLOSED:
+                            return
                     writer.write(encode({"result": result}))
                 except Refused as error:
                     writer.write(encode({"error": str(error), "refused": True}))
@@ -243,7 +270,7 @@ async def serve(home, path, backend):
         directory.network.start()
         server = await asyncio.start_unix_server(handle, path, limit=MAX_FRAME)
         (home / "stopped").unlink(missing_ok=True)
-        workers = (directory.maintain, directory.check_panes, directory.retry, directory.deliver, stopped.wait)
+        workers = (directory.maintain, directory.check_panes, directory.retry, directory.deliver, directory.tidy, stopped.wait)
         if directory.cockpit:
             workers += (directory.cockpit.run, lambda: directory.cockpit.run(answers=True))
         tasks = [asyncio.create_task(f()) for f in workers]
@@ -252,7 +279,9 @@ async def serve(home, path, backend):
             for task in finished:
                 task.result()
         finally:
-            # Keep answering while it drains, so no command starts a second daemon.
+            # Keep answering while it drains, so no command starts a second daemon. What runs for callers ends first,
+            # so that the mail about it still goes out.
+            await directory.stop_calls()
             await asyncio.gather(directory.drain(tasks[workers.index(directory.deliver)]), directory.boards.drain())
             server.close()
             # wait_closed also waits for *inbound* links on recent Python.

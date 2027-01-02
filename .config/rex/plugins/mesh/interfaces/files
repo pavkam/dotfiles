@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+"""A harmless mesh interface: look at the files of one folder (docs/mesh-interfaces.md).
+
+Offer it from config.yaml with the folder to show, for example:
+
+  mesh:
+    interfaces:
+      - command: ~/.dotfiles/.config/rex/plugins/mesh/interfaces/files
+        vars: {dir: ~/Shared}
+
+`files --schema` describes it and `files --call METHOD` runs one call (JSON on standard input, one JSON value on standard
+output: a list of names for list, an object for stat). A failure exits 1 and prints {"message": "..."} on standard
+output and the same line on standard error. The tool keeps every path inside the folder of its variable dir, whatever
+the caller sends.
+"""
+import datetime
+import json
+import os
+import sys
+
+SCHEMA = {
+    "protocol": 1, "interface": "files", "version": 1,
+    "description": "List and inspect the files of one folder",
+    "vars": ["dir"],
+    "methods": {
+        "list": {"description": "The names in the folder, or in a folder inside it, as a list",
+                 "params": {"folder": {"type": "string", "default": ".", "max_length": 512,
+                                       "description": "A folder inside the shared folder"}},
+                 "timeout": 10},
+        "stat": {"description": "Size and modification time of one file",
+                 "params": {"file": {"type": "string", "required": True, "max_length": 512}},
+                 "timeout": 10},
+    },
+}
+
+
+class Failed(Exception):
+    pass
+
+
+def inside(vars, relative):
+    base = vars.get("dir")
+    if not isinstance(base, str) or not os.path.isabs(base) or not os.path.isdir(base):
+        raise Failed("the variable dir must be an existing absolute folder")
+    if not isinstance(relative, str) or "\x00" in relative:
+        raise Failed("not a path")
+    root = os.path.realpath(base)
+    full = os.path.realpath(os.path.join(root, relative))
+    if full != root and not full.startswith(root + os.sep):
+        raise Failed("the path leaves the shared folder")
+    if not os.path.lexists(full):
+        raise Failed("no such file or folder")
+    return full
+
+
+def listing(params, vars):
+    full = inside(vars, params.get("folder", "."))
+    if not os.path.isdir(full):
+        raise Failed("not a folder")
+    print(json.dumps([name + ("/" if os.path.isdir(os.path.join(full, name)) else "") for name in sorted(os.listdir(full))]))
+
+
+def stat(params, vars):
+    full = inside(vars, params.get("file"))
+    info = os.stat(full)
+    modified = datetime.datetime.fromtimestamp(info.st_mtime, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    print(json.dumps({"name": os.path.basename(full), "type": "folder" if os.path.isdir(full) else "file",
+                      "size": info.st_size, "modified": modified}))
+
+
+def main(argv):
+    if argv == ["--schema"]:
+        print(json.dumps(SCHEMA))
+        return 0
+    if len(argv) != 2 or argv[0] != "--call" or argv[1] not in ("list", "stat"):
+        print("usage: files --schema | files --call list|stat", file=sys.stderr)
+        return 2
+    try:
+        call = json.loads(sys.stdin.read(1 << 20))
+        if call.get("method") != argv[1] or not isinstance(call.get("params"), dict) or not isinstance(call.get("vars"), dict):
+            raise Failed("the call on standard input does not match the method")
+        {"list": listing, "stat": stat}[argv[1]](call["params"], call["vars"])
+    except (Failed, ValueError, AttributeError, OSError) as error:
+        print(json.dumps({"message": str(error)}))
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -10,10 +10,14 @@ import logging
 import time
 
 from . import MAX_FRAME, MAX_HOPS, MeshError, Unreachable, destinations, encode, name, new_id, read_frame, token
+from .offers import announcement
 
 HEARTBEAT = 15
 RPC_TIMEOUT = 12
 DISCOVER = 60
+# The interfaces that computers announce travel in the table. A frame carries at most this much of them: a computer
+# beyond the budget is left out of that frame, and its neighbours keep what they know.
+OFFER_BUDGET = 8 * 1024 * 1024
 
 
 def path_of(value):
@@ -35,6 +39,8 @@ class Link:
         self.frame_limit = 1024 * 1024  # Until the handshake says what the peer reads.
         self.node = ""
         self.table = {}
+        # What this neighbour announced last, by computer: its registry of interfaces, as far as it knows it.
+        self.offered = {}
         self.pending = {}
         self.requests = set()
         self.announced = self.confirmed = self.applied = 0
@@ -47,7 +53,16 @@ class Link:
             self.last_progress = time.monotonic()
         if not retry:
             self.announced += 1
-        routes = [{"path": p, "members": members} for p, members in self.network.table.values() if self.peer not in p]
+        routes, budget = [], OFFER_BUDGET
+        for p, members in self.network.table.values():
+            if self.peer in p:
+                continue
+            route = {"path": p, "members": members}
+            found = self.network.offers.get(p[-1])
+            if found and found["size"] <= budget:
+                budget -= found["size"]
+                route["interfaces"] = {"revision": found["revision"], "interfaces": found["interfaces"]}
+            routes.append(route)
         try:
             self.send({"type": "table", "revision": self.announced, "routes": routes})
         except (MeshError, OSError):
@@ -118,6 +133,7 @@ class Link:
                 return
             if revision == self.applied + 1:
                 self.table = self.network.read_table(self.peer, data["routes"])
+                self.offered = self.network.read_offers(data["routes"])
                 self.network.refresh()
                 self.applied = revision
             elif revision != self.applied:
@@ -179,7 +195,7 @@ class Link:
             if old:
                 if old.rank <= self.rank:
                     return
-                self.table = old.table
+                self.table, self.offered = old.table, old.offered
                 old.close()
             net.links[self.peer] = self
             self.advertise()
@@ -203,6 +219,9 @@ class Network:
         self.learned = {}
         self.errors = {}
         self.diallers = {}
+        # The registry of interfaces, by computer: the newest announcement known, also of a computer that went away.
+        # Each is {"revision", "interfaces", "size"}. Whether the computer is online is whether it is in the table.
+        self.offers = {}
         self.refresh()
 
     def read_table(self, peer, entries):
@@ -219,6 +238,44 @@ class Network:
             raise MeshError("Peer did not advertise itself.")
         return result
 
+    def read_offers(self, entries):
+        """The announcements of interfaces in a table, each for the computer at the end of its route and for no other.
+        One that is not valid is dropped: raising would close the link and hide every agent behind it."""
+        found = {}
+        for entry in entries:
+            path = path_of(entry["path"])
+            if self.host in path or "interfaces" not in entry:
+                continue
+            with contextlib.suppress(MeshError, KeyError, TypeError, ValueError, RecursionError):
+                found[path[-1]] = announcement(entry["interfaces"])
+        return found
+
+    def merge_offers(self):
+        """Take the newest announcement of each computer from the neighbours. Returns whether the registry changed."""
+        changed = False
+        for link in self.links.values():
+            for host, found in link.offered.items():
+                known = self.offers.get(host)
+                if host != self.host and (not known or found["revision"] > known["revision"]):
+                    self.offers[host] = found
+                    changed = True
+        return changed
+
+    def announce(self, revision, interfaces):
+        """This computer's own interfaces, as others may see them. Every computer learns of them within seconds."""
+        self.offers[self.host] = announcement({"revision": revision, "interfaces": interfaces})
+        self.advertise()
+
+    def accept_offer(self, host, found):
+        """What a computer itself said when asked. It repairs the registry, also where its revision went back."""
+        if host != self.host:
+            self.offers[host] = found
+            self.advertise()
+
+    def advertise(self):
+        for link in self.links.values():
+            link.advertise()
+
     def refresh(self):
         table = {self.host: ((self.host,), self.directory.local())}
         for link in self.links.values():
@@ -226,15 +283,16 @@ class Network:
                 current = table.get(dest)
                 if not current or (len(path), path) < (len(current[0]), current[0]):
                     table[dest] = (path, members)
-        if table != self.table:
-            self.table = table
-            self.directory.update([m for _, rows in table.values() for m in rows], table)
-            for link in self.links.values():
-                link.advertise()
+        moved = self.merge_offers()
+        if table != self.table or moved:
+            if table != self.table:
+                self.table = table
+                self.directory.update([m for _, rows in table.values() for m in rows], table)
+            self.advertise()
 
     async def forward(self, path, body):
         if self.host == path[-1]:
-            return await self.directory.receive(path[0], body)
+            return await self.directory.receive(path[0], body, len(path))
         link = self.links.get(path[path.index(self.host) + 1])
         if not link:
             raise Unreachable(f"Route to {path[-1]} changed.")
@@ -244,6 +302,13 @@ class Network:
         if host not in self.table:
             raise Unreachable(f"No route to {host}.")
         return await self.forward(self.table[host][0], body)
+
+    async def direct(self, host, body):
+        """A request that only the link to this very computer carries, never a relay."""
+        link = self.links.get(host)
+        if not link:
+            raise Unreachable(f"No direct link to {host}.")
+        return await link.request((self.host, host), body)
 
     def status(self):
         return {"host": self.host, "links": {h: "outbound" if link.dial else "inbound"

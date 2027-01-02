@@ -43,6 +43,14 @@ local function fixture()
   }
 end
 
+local function offering(data)
+  data.nodes[1].machine = { os = "linux", cpu_free_pct = 50, spawn = true, interfaces = {
+    { name = "downloads", description = "Download files onto this computer", methods = 2 },
+    { name = "build", description = "", methods = 1 },
+  } }
+  return data
+end
+
 local function plain(lines)
   for i, line in ipairs(lines) do lines[i] = line:gsub("\27%[[%d;]*m", "") end
   return table.concat(lines, "\n")
@@ -305,6 +313,114 @@ describe("Mesh model", function()
     text = document(data, "node", "laptop")
     for _, words in ipairs({ "Plan 9", "Starts agents  No", "Codex", "Cannot read the disk" }) do assert.truthy(text:find(words, 1, true), words) end
     assert.is_nil(text:find("CPU", 1, true))
+  end)
+
+  it("lists the interfaces of a computer below it, between its capacity and its agents", function()
+    local data = offering(fixture())
+    local roots = model.nodes(data)
+    local kinds = {}
+    for i, child in ipairs(roots[1].children) do kinds[i] = child.kind end
+    assert.same({ "machine", "interface", "interface", "agent", "agent" }, kinds)
+    local item = roots[1].children[2]
+    assert.same({ "studio/interface/downloads", "studio downloads", "downloads", "studio" },
+      { item.id, item.target, item.label, item.node.host })
+    assert.same({ name = "downloads", description = "Download files onto this computer", methods = 2 }, item.interface)
+    assert.equal(2, #roots[1].children[1].node.machine.interfaces)
+    -- A computer without the field, or with nothing in it, shows nothing extra.
+    assert.equal(1, #roots[2].children)
+    local plain_machine = fixture()
+    plain_machine.nodes[1].machine = machine()
+    assert.equal(3, #model.nodes(plain_machine)[1].children)
+    plain_machine.nodes[1].machine.interfaces = {}
+    assert.equal(3, #model.nodes(plain_machine)[1].children)
+  end)
+
+  it("ignores interface entries it cannot read, and keeps an entry without a method count", function()
+    local data = fixture()
+    data.nodes[1].machine = machine{ interfaces = { "x", { description = "no name" }, { name = "" }, { name = "a\nb", description = 5 },
+      { name = "ok", description = "Fine\non two lines" } } }
+    local list = model.interfaces(data.nodes[1])
+    assert.same({ { name = "a b", description = "" }, { name = "ok", description = "Fine on two lines" } }, list)
+    data.nodes[1].machine.interfaces = "broken"
+    assert.same({}, model.interfaces(data.nodes[1]))
+    assert.same({}, model.interfaces(data.nodes[2]))
+  end)
+
+  it("counts the interfaces on the row of a computer while there is room", function()
+    local data = offering(fixture())
+    local function detail(width)
+      return said({ model.row(model.nodes(data)[1], data, width).detail })[1]
+    end
+    assert.truthy(detail(90):find("This computer · 2 agents · 2 interfaces", 1, true))
+    data.nodes[1].machine.interfaces = { data.nodes[1].machine.interfaces[1] }
+    assert.truthy(detail(90):find("2 agents · 1 interface", 1, true))
+    assert.is_nil(detail(90):find("interfaces", 1, true))
+    assert.is_nil(detail(30):find("interface", 1, true))
+    assert.is_nil(said({ model.row(model.nodes(fixture())[1], data, 90).detail })[1]:find("interface", 1, true))
+    -- The branch never outgrows its row, and a small pane keeps one line per computer.
+    data.nodes[1].machine.interfaces = offering(fixture()).nodes[1].machine.interfaces
+    for width = 12, 160 do
+      for _, root in ipairs(model.nodes(data)) do
+        assert.is_true(ui.measure(model.branch(root, data, width, false)) <= width, "width " .. width)
+      end
+    end
+  end)
+
+  it("draws an interface in one row at every width", function()
+    local data = offering(fixture())
+    local item = model.nodes(data)[1].children[2]
+    for width = 8, 160 do
+      for _, selected in ipairs({ false, true }) do
+        local rows = model.leaf(item, data, width, width + 5, selected)
+        assert.equal(1, #rows)
+        assert.is_true(ui.measure(rows[1]) <= width, "width " .. width)
+      end
+    end
+    local wide = said(model.leaf(item, data, 80, 85))[1]
+    assert.truthy(wide:find("downloads", 1, true) and wide:find("Download files onto this computer", 1, true))
+    assert.truthy(wide:find("2 methods", 1, true))
+    local narrow = said(model.leaf(item, data, 24, 29))[1]
+    assert.truthy(narrow:find("downloads", 1, true) and narrow:find("2 methods", 1, true))
+    assert.is_nil(narrow:find("Download files", 1, true))
+    -- The name is never cut for the description.
+    for width = 20, 120 do
+      assert.truthy(said(model.leaf(item, data, width, width + 5))[1]:find("downloads", 1, true), "width " .. width)
+    end
+    assert.truthy(said(model.leaf(model.nodes(data)[1].children[3], data, 40, 45))[1]:find("1 method", 1, true))
+    assert.is_nil(said(model.leaf(model.nodes(data)[1].children[3], data, 40, 45))[1]:find("1 methods", 1, true))
+    data.nodes[1].machine.interfaces[1].methods = nil
+    local unknown = said(model.leaf(model.nodes(data)[1].children[2], data, 80, 85))[1]
+    assert.is_nil(unknown:find("method", 1, true))
+    assert.equal("accent", style_of(model.leaf(item, data, 80, 85), ui.glyph("interface")))
+  end)
+
+  it("lists the interfaces of a computer in its details, and the mistakes of the local ones as warnings", function()
+    local data = offering(fixture())
+    local text = document(data, "node", "studio")
+    assert.truthy(text:find("Interfaces", 1, true))
+    assert.truthy(text:find("downloads%s+Download files onto this computer · 2 methods"))
+    assert.truthy(text:find("build%s+No description · 1 method"))
+    assert.is_nil(text:find("Not offered", 1, true))
+    assert.is_nil(document(data, "node", "laptop"):find("Interfaces", 1, true))
+    assert.is_nil(document(fixture(), "node", "studio"):find("Interfaces", 1, true))
+    data.errors = { interfaces = { "mesh.interfaces build.yaml: file missing", "mesh.interfaces x: two\nlines" } }
+    local found
+    for _, section in ipairs(model.document(data, "node", "studio").sections) do
+      if section.title == "Interfaces" then found = section end
+    end
+    assert.equal(2, #found.fields)
+    assert.same({ { ui.padded_icon("warning"):gsub(" $", "") .. " ", "warning" }, { "mesh.interfaces build.yaml: file missing", "warning" } },
+      found.paragraphs[1])
+    assert.equal("mesh.interfaces x: two lines", found.paragraphs[2][2][1])
+    assert.truthy(document(data, "node", "studio"):find("file missing", 1, true))
+    -- They are this computer's files: no other computer shows them.
+    assert.is_nil(document(data, "node", "laptop"):find("file missing", 1, true))
+    -- Only errors, no interface offered.
+    local only = fixture()
+    only.errors = { interfaces = { "mesh.interfaces: must be a list" } }
+    assert.truthy(document(only, "node", "studio"):find("must be a list", 1, true))
+    only.errors = { interfaces = "text" }
+    assert.is_nil(document(only, "node", "studio"):find("Interfaces", 1, true))
   end)
 
   it("redraws when the numbers of a computer get old", function()
@@ -876,6 +992,45 @@ describe("Mesh pane", function()
     local text = screen(120, 40):match("^(.-)Latest messages")
     assert.truthy(text:find("studio", 1, true))
     assert.is_nil(text:find("laptop", 1, true) or text:find("50% CPU free", 1, true))
+  end)
+
+  it("folds the interfaces of a computer below it and opens its details", function()
+    local data = offering(fixture())
+    local state = { reply = json.encode(data) }
+    local app, screen = launch(state)
+    local text = screen(120, 40)
+    for _, words in ipairs({ "2 interfaces", "downloads", "Download files onto this computer", "2 methods", "build", "1 method" }) do
+      assert.truthy(text:find(words, 1, true), words)
+    end
+    app:handle("open")
+    text = screen(120, 40)
+    assert.is_nil(text:find("Download files onto this computer", 1, true))
+    assert.truthy(text:find("2 interfaces", 1, true))
+    app:handle("open")
+    -- The computer, its capacity, then the interface.
+    app:handle("down") app:handle("down")
+    assert.equal("studio downloads", app:selection_value())
+    app:handle("open")
+    assert.truthy(json.encode(state.split):find('detail_kind[^%w]*node'))
+    assert.equal("studio", json.encode(state.split):match('detail_id[^%w]*([%w%-@]+)'))
+    app:handle("text", "Download files")
+    text = screen(120, 40)
+    assert.truthy(text:find("downloads", 1, true))
+    assert.is_nil(text:find("agent-reviewer", 1, true))
+  end)
+
+  it("keeps one line per row on a small pane, and shows no interfaces of a computer without any", function()
+    local data = offering(fixture())
+    local _, screen = launch({ reply = json.encode(data) })
+    for _, width in ipairs({ 24, 30, 46 }) do
+      local text = screen(width, 30)
+      assert.is_nil(text:find("interfaces", 1, true), "width " .. width)
+      assert.truthy(text:find("downloads", 1, true), "width " .. width)
+      for line in (text .. "\n"):gmatch("(.-)\n") do assert.is_true(ui.width(line) <= width, "width " .. width) end
+    end
+    local _, older = launch({ reply = json.encode(fixture()) })
+    local text = older(120, 40)
+    assert.is_nil(text:find("interface", 1, true))
   end)
 
   it("opens an item in its own pane", function()

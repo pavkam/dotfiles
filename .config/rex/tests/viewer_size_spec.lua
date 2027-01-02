@@ -5,7 +5,7 @@
 local limit = 190
 
 describe("viewer size", function()
-  for _, path in ipairs({ "plugins/tasks/viewer.lua" }) do
+  for _, path in ipairs({ "plugins/tasks/viewer.lua", "plugins/mesh/viewer.lua" }) do
     it(path .. " keeps its top-level locals under the limit Rex compiles", function()
       -- Every name counts: `local a, b = …` takes two, a `local function` one.
       local count = 0

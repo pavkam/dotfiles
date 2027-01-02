@@ -452,6 +452,8 @@ for kind, glyphs in pairs({
   -- Start menu, terminal: the text cursor of the search bar, the Tab key and the round ends of the picked agent's pill.
   caret = { "▏", "▏", "|" }, key_tab = { "⇥", "⇥", "Tab" },
   pill_left = { 0xE0B6, " ", " ", before = 0, after = 0 }, pill_right = { 0xE0B4, " ", " ", before = 0, after = 0 },
+  -- Mesh interfaces: an interface that a computer offers, below it in the Nodes tab.
+  interface = { 0xF12E, "◫", "I" },
 }) do ui.register_icon(kind, glyphs[1], glyphs[2], glyphs[3], glyphs) end
 
 local icon_set

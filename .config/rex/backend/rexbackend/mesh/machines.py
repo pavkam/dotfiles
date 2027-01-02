@@ -9,6 +9,7 @@ import time
 from .._capacity import METRICS, PROBE, Failed, probe_local
 from . import MeshError, name, setting, text
 from . import fleet
+from .offers import read_summary, summary_of
 
 CACHE_SECONDS = 20
 HARNESSES = ("claude", "codex")
@@ -87,6 +88,7 @@ def checked(data):
     if not isinstance(installed, list) or any(h not in HARNESSES for h in installed):
         raise MeshError("Invalid harnesses.")
     row["harnesses"] = [h for h in HARNESSES if h in installed]
+    row["interfaces"] = read_summary(data.get("interfaces"))
     if "error" in data:
         row["error"] = text(data["error"], "machine error", 256)
     for field in ("updated", "cores", "cpu_free_pct", "load_1m", "mem_free_bytes", "mem_total_bytes",
@@ -116,6 +118,9 @@ class Machines:
         try:
             if host == self.directory.host:
                 row = await asyncio.get_running_loop().run_in_executor(None, sample)
+                # What this computer lets others call, and nothing of how.
+                await self.directory.offers.ensure(wait=5)
+                row["interfaces"] = self.directory.offers.summary()
             else:
                 row = checked(await self.directory.network.call(host, {"op": "machine"}))
         except (MeshError, KeyError, TypeError, ValueError, OSError, OverflowError):
@@ -143,8 +148,16 @@ class Machines:
     async def get(self, host):
         return self.current(host) or await asyncio.shield(self.tasks[host])
 
+    def registered(self, host, row):
+        """What a computer offers, as the registry has it: fresher than its sample, and known when it is offline."""
+        known = self.directory.network.offers.get(host)
+        if known and host != self.directory.host and isinstance(row, dict) and "error" not in row:
+            return {**row, "interfaces": summary_of(known["interfaces"])}
+        return row
+
     def for_viewer(self, host, row):
         """Local views may enable local starts. Never change the cached sample sent to peers."""
+        row = self.registered(host, row)
         if host == self.directory.host and row.get("spawn") is False and "error" not in row:
             return {**row, "spawn": policy(local=True)["spawn"]}
         return row

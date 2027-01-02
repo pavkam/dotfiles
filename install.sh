@@ -1159,6 +1159,38 @@ function configure_mesh() {
     roll "Restarting mesh with its new code..." "Restarting mesh"
     { run "$mesh" stop && run "$mesh" start; } || warn "Could not restart mesh. Run 'mesh stop' and 'mesh start'."
   fi
+  configure_mesh_autostart "$mesh"
+}
+
+function configure_mesh_autostart() {
+  # mesh.autostart in config.yaml (default true) says whether Mesh starts at login. Turning it on never stops
+  # or restarts a daemon that runs, and a computer that cannot do it (no launchd or systemd session) is left alone.
+  local mesh=$1 want verb state result summary
+  [ -x "$mesh" ] || return 0
+  want=$(python3 "$DOTFILES_DIR/.config/rex/backend" settings get mesh.autostart 2>>"$LOG_FILE") || want=true
+  case $want in
+    true) verb=on ;;
+    false) verb=off ;;
+    *)
+      warn "Ignoring mesh.autostart in config.yaml: use true or false."
+      return 0
+      ;;
+  esac
+  if ! state=$("$mesh" autostart status 2>>"$LOG_FILE"); then
+    warn "Could not check whether mesh starts at login. See '$LOG_FILE'."
+    return 0
+  fi
+  if ! grep -q '"supported": true' <<<"$state"; then
+    log "Mesh cannot start at login here: $state"
+    return 0
+  fi
+  if ! result=$("$mesh" autostart "$verb" 2>>"$LOG_FILE"); then
+    log "mesh autostart $verb: $result"
+    warn "Could not turn mesh autostart $verb. See '$LOG_FILE'."
+    return 0
+  fi
+  summary=$(python3 -c 'import json, sys; d = json.load(sys.stdin); print(d["summary"] if d["changed"] else "")' <<<"$result") || return 0
+  [ -z "$summary" ] || { log "$summary $result"; ui_notice "$ui_blue" '›' "$summary"; }
 }
 
 function configure_project() {

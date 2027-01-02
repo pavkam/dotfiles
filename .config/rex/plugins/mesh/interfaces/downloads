@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+"""A mesh interface that downloads files onto this computer (docs/mesh-interfaces.md).
+
+Offer it from config.yaml, with the folder it may write to:
+
+  mesh:
+    interfaces:
+      - command: ~/.dotfiles/.config/rex/plugins/mesh/interfaces/downloads
+        callers: linked
+        vars: {dir: ~/Downloads/mesh}
+
+`downloads --schema` describes it. `downloads --call METHOD` runs one call: the call is one JSON object on standard input,
+the result is one JSON value on standard output ({"saved": NAME, "bytes": N} for fetch, a list of names for list) and
+progress goes to standard error. A failure exits 1 and prints {"message": "..."} on standard output and the same line on
+standard error. Mesh checks the parameters first and this tool checks them again, because the schema is a contract and
+not a guard.
+
+Limit what it may fetch. Any caller that may use `fetch` makes THIS computer request any http or https address it names,
+including localhost, the local network and cloud metadata addresses (server-side request forgery). Keep `callers` narrow
+and, for anything other than `local`, list the sites you expect in `hosts` of the `url` parameter below, for example
+"hosts": ["example.org", "cdn.example.org"] (copy the tool to edit the schema, so that an update does not undo it). The
+tool checks the list again for the address and for every redirect. It follows redirects to http and https only, and
+never from https down to http.
+"""
+import json
+import os
+import re
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+NAME = re.compile(r"[A-Za-z0-9._-]{1,80}")
+LIMIT = 4 * 1024 ** 3
+SCHEMA = {
+    "protocol": 1, "interface": "downloads", "version": 1,
+    "description": "Download files onto this computer",
+    "vars": ["dir"],
+    "methods": {
+        "fetch": {
+            "description": "Download a URL into the downloads folder as NAME",
+            "params": {"url": {"type": "url", "schemes": ["https", "http"], "required": True},
+                       "name": {"type": "string", "pattern": "^[A-Za-z0-9._-]{1,80}$", "required": True,
+                                "description": "The file name to save it as"}},
+            "timeout": 3600},
+        "list": {"description": "The files already downloaded, as a list of names", "timeout": 10},
+    },
+}
+
+
+class Failed(Exception):
+    pass
+
+
+def allowed_host(url):
+    hosts = SCHEMA["methods"]["fetch"]["params"]["url"].get("hosts")
+    return not hosts or (urllib.parse.urlsplit(url).hostname or "").lower() in [h.lower() for h in hosts]
+
+
+class Redirects(urllib.request.HTTPRedirectHandler):
+    """Follow redirects to http and https only, and not from https down to http."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        old, new = urllib.parse.urlsplit(req.full_url), urllib.parse.urlsplit(newurl)
+        if new.scheme not in ("http", "https") or (old.scheme == "https" and new.scheme != "https"):
+            raise Failed(f"refused a redirect to {new.scheme}")
+        if not allowed_host(newurl):
+            raise Failed("refused a redirect to a host that is not allowed")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def folder(vars):
+    path = vars.get("dir")
+    if not isinstance(path, str) or not os.path.isabs(path):
+        raise Failed("the variable dir must be an absolute folder")
+    os.makedirs(path, mode=0o700, exist_ok=True)
+    return os.path.realpath(path)
+
+
+def fetch(params, vars):
+    url, name = params.get("url"), params.get("name")
+    if not isinstance(name, str) or not NAME.fullmatch(name) or name.startswith("."):
+        raise Failed("name must be 1 to 80 letters, digits, dots, - or _, and not start with a dot")
+    parts = urllib.parse.urlsplit(url) if isinstance(url, str) else None
+    if not parts or parts.scheme not in ("http", "https") or not parts.hostname or parts.username or parts.password:
+        raise Failed("url must be a plain http or https address")
+    if not allowed_host(url):
+        raise Failed("url must name one of the allowed hosts")
+    target = os.path.join(folder(vars), name)
+    if os.path.lexists(target):
+        raise Failed(f"{name} exists already")
+    opener = urllib.request.build_opener(Redirects)
+    handle, temporary = tempfile.mkstemp(prefix=".part-", dir=os.path.dirname(target))
+    size, last = 0, time.monotonic()
+    try:
+        with os.fdopen(handle, "wb") as out, opener.open(url, timeout=60) as reply:
+            announced = reply.headers.get("Content-Length", "")
+            if announced.isdigit() and int(announced) > LIMIT:
+                raise Failed("the file is larger than 4 GiB")
+            while True:
+                chunk = reply.read(1 << 20)
+                if not chunk:
+                    break
+                size += len(chunk)
+                if size > LIMIT:
+                    raise Failed("the file is larger than 4 GiB")
+                out.write(chunk)
+                if time.monotonic() - last > 5:
+                    last = time.monotonic()
+                    print(f"{size // (1 << 20)} MiB", file=sys.stderr, flush=True)
+        try:
+            os.link(temporary, target)
+            os.unlink(temporary)
+        except FileExistsError:
+            raise Failed(f"{name} exists already") from None
+        except OSError:
+            os.replace(temporary, target)
+    except urllib.error.URLError as error:
+        raise Failed(f"download failed: {error.reason if hasattr(error, 'reason') else error}") from None
+    except OSError as error:
+        raise Failed(f"download failed: {error.strerror or error}") from None
+    finally:
+        if os.path.lexists(temporary):
+            os.unlink(temporary)
+    print(json.dumps({"saved": name, "bytes": size}))
+
+
+def listing(params, vars):
+    path = folder(vars)
+    print(json.dumps([name for name in sorted(os.listdir(path))
+                      if not name.startswith(".") and os.path.isfile(os.path.join(path, name))]))
+
+
+def main(argv):
+    if argv == ["--schema"]:
+        print(json.dumps(SCHEMA))
+        return 0
+    if len(argv) != 2 or argv[0] != "--call" or argv[1] not in ("fetch", "list"):
+        print("usage: downloads --schema | downloads --call fetch|list", file=sys.stderr)
+        return 2
+    try:
+        call = json.loads(sys.stdin.read(1 << 20))
+        if call.get("method") != argv[1] or not isinstance(call.get("params"), dict) or not isinstance(call.get("vars"), dict):
+            raise Failed("the call on standard input does not match the method")
+        {"fetch": fetch, "list": listing}[argv[1]](call["params"], call["vars"])
+    except (Failed, ValueError, AttributeError) as error:
+        print(json.dumps({"message": str(error)}))
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

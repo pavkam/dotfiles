@@ -108,6 +108,8 @@ local function open(kind, id, label)
 end
 
 local function open_item(item)
+  -- A computer's capacity and interfaces open the details of that computer.
+  if item.kind == "interface" then return open("node", item.node.host, item.node.host) end
   open(item.kind == "machine" and "node" or item.kind, item.target or item.id, item.host and model.short(item.target, data.host) or item.label)
 end
 
@@ -120,6 +122,7 @@ local function tree()
       if item.kind == "node" then return item.label .. " " .. (model.system(item.node) or "") end
       -- Without its computer above it, this row would not say whose it is.
       if item.kind == "machine" then return "" end
+      if item.kind == "interface" then return item.label .. " " .. item.interface.description end
       if item.kind == "channel" then return item.label .. " " .. item.channel.description end
       return table.concat({ item.agent.address, item.agent.role, item.agent.description, item.agent.workspace,
         model.openclaw(item.agent) and "openclaw" or "" }, " ")

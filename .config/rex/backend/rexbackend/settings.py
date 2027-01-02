@@ -377,7 +377,25 @@ def problems(data):
         found.append("mesh.cockpit must be a mailbox name")
     if "hosts" in mesh and mesh["hosts"] is not None and not isinstance(mesh["hosts"], list):
         found.append("mesh.hosts must be a list (or [] to link no host)")
+    if mesh.get("autostart") is not None and not isinstance(mesh["autostart"], bool):
+        found.append("mesh.autostart must be true or false")
+    found.extend(_interface_problems(data, mesh.get("interfaces")))
     return found
+
+
+def _interface_problems(data, entries):
+    """mesh.interfaces: the list itself here, each entry and the schema of the tool it names in mesh/interfaces.py.
+    That runs every tool's --schema, so it belongs to checking and never to loading settings."""
+    if entries is None:
+        return []
+    if not isinstance(entries, list):
+        return ["mesh.interfaces must be a list of entries"]
+    try:
+        from .mesh import interfaces
+    except ImportError:
+        return [f"mesh.interfaces[{n}] must be a mapping with a command" for n, e in enumerate(entries)
+                if not isinstance(e, dict) or not isinstance(e.get("command"), (str, list))]
+    return interfaces.check(data)
 
 
 # ── command line ─────────────────────────────────────────────────────────────

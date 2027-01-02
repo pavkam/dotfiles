@@ -7,6 +7,8 @@ from . import MeshError, new_id
 
 RETRY_FOR = 600
 KEEP_FOR = 86400
+# How long the caller keeps what it knows about a call: the reply, and the proof that it sent the call.
+CALL_FOR = 7 * 86400
 # One message every 30 seconds from one agent to another, with room for a short burst.
 PACE = 30
 BURST = 5
@@ -47,6 +49,25 @@ class Store:
                 id TEXT PRIMARY KEY, sender TEXT, recipient TEXT, channel TEXT, message TEXT, created REAL, status TEXT,
                 error TEXT DEFAULT '', changed INTEGER, acked REAL);
             CREATE INDEX IF NOT EXISTS messages_changed ON messages(changed);
+            -- Every call of an interface method that reached this computer: the audit record and, for the calls that
+            -- were allowed, the receipt that a repeat with the same ID gets. Written before the process starts.
+            CREATE TABLE IF NOT EXISTS calls(
+                seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT, caller TEXT, interface TEXT, method TEXT, params TEXT,
+                digest TEXT, verdict TEXT, created REAL, job TEXT, status TEXT, code INTEGER, seconds REAL, answer TEXT);
+            CREATE UNIQUE INDEX IF NOT EXISTS calls_receipt ON calls(caller,id) WHERE verdict='allowed';
+            CREATE INDEX IF NOT EXISTS calls_created ON calls(created);
+            -- The interface calls that this computer sent for its callers, and the replies as they come. It is also
+            -- what this computer confirms when a destination asks whether a call is genuine. Kept seven days.
+            CREATE TABLE IF NOT EXISTS asked(
+                who TEXT, id TEXT, member TEXT, host TEXT, action TEXT, target TEXT, interface TEXT, method TEXT,
+                digest TEXT, finger TEXT, key TEXT DEFAULT '', created REAL, state TEXT, reply TEXT, replied REAL,
+                PRIMARY KEY(who, id));
+            CREATE UNIQUE INDEX IF NOT EXISTS asked_key ON asked(who, key) WHERE key!='';
+            CREATE INDEX IF NOT EXISTS asked_created ON asked(created);
+            CREATE TABLE IF NOT EXISTS jobs(
+                id TEXT PRIMARY KEY, seq INTEGER, cid TEXT, caller TEXT, who TEXT, interface TEXT, method TEXT, status TEXT,
+                created REAL, ended REAL, code INTEGER, pid INTEGER, argv TEXT, dropped INTEGER DEFAULT 0,
+                detached INTEGER DEFAULT 0, notify INTEGER DEFAULT 1);
         """)
         with self.db:
             for key, value in (("node", new_id()), ("changes", "0")):
@@ -96,6 +117,7 @@ class Store:
                                             (now - RETRY_FOR,)).fetchall():
                 self.tracked(ident, "failed", LATE)
             self.db.execute("DELETE FROM messages WHERE created<?", (now - KEEP_FOR,))
+            self.db.execute("DELETE FROM asked WHERE created<?", (now - CALL_FOR,))
 
     def save_launch(self, ident, record):
         with self.db:
@@ -300,6 +322,11 @@ class Store:
         return {"id": ident, "to": json.loads(row["document"])["to"], "status": row["status"],
                 **({"error": row["error"]} if row["error"] else {})}
 
+    def sent_state(self, ident):
+        """How a message of the outbox stands: its status and the reason when it failed. None when there is none."""
+        row = self.db.execute("SELECT status,error FROM outbox WHERE id=?", (ident,)).fetchone()
+        return (row["status"], row["error"]) if row else None
+
     def result(self, ident, status, error=""):
         with self.db:
             self.db.execute("UPDATE outbox SET status=?,error=?,"
@@ -343,6 +370,114 @@ class Store:
                 self.db.execute("UPDATE messages SET error=?,changed=? WHERE id=? AND status='failed'",
                                 (error, self.change(), ident))
             self.tracked(ident, status, error)
+
+    def call_add(self, caller, ident, digest, interface, method, params, verdict, job=None, status=None):
+        """Record a call, before anything runs. The audit row of an allowed call is also its receipt."""
+        with self.db:
+            return self.db.execute("""INSERT INTO calls(id,caller,interface,method,params,digest,verdict,created,job,status)
+                                      VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                                   (ident, caller, interface, method, params, digest, verdict, time.time(), job, status)).lastrowid
+
+    def call_find(self, caller, ident):
+        return self.db.execute("SELECT * FROM calls WHERE caller=? AND id=? AND verdict='allowed'", (caller, ident)).fetchone()
+
+    def call_lookup(self, ident):
+        """The newest call that was let through under this ID, whoever made it. For the user, who may read any."""
+        return self.db.execute("SELECT * FROM calls WHERE id=? AND verdict='allowed' ORDER BY seq DESC LIMIT 1",
+                               (ident,)).fetchone()
+
+    def call_finish(self, seq, status, code, seconds, answer):
+        with self.db:
+            self.db.execute("UPDATE calls SET status=?,code=?,seconds=?,answer=? WHERE seq=?",
+                            (status, code, seconds, answer, seq))
+
+    def call_answer(self, seq):
+        row = self.db.execute("SELECT answer FROM calls WHERE seq=?", (seq,)).fetchone()
+        return row[0] if row else None
+
+    def call_count(self, interface, since):
+        """Calls of this interface that were let through since then."""
+        return self.db.execute("SELECT count(*) FROM calls WHERE interface=? AND verdict='allowed' AND created>=?",
+                               (interface, since)).fetchone()[0]
+
+    def refused_count(self, caller, since):
+        """Refusals recorded for this caller since then."""
+        return self.db.execute("SELECT count(*) FROM calls WHERE caller=? AND status='refused' AND created>=?",
+                               (caller, since)).fetchone()[0]
+
+    def call_list(self, since=None, caller=None, interface=None, limit=200):
+        """The latest calls, oldest first, without the digest and the answer."""
+        query, args = "SELECT * FROM calls WHERE 1=1", []
+        for column, value in (("created>=?", since), ("caller=?", caller), ("interface=?", interface)):
+            if value is not None:
+                query += f" AND {column}"
+                args.append(value)
+        rows = self.db.execute(query + " ORDER BY seq DESC LIMIT ?", (*args, max(1, min(int(limit), 200)))).fetchall()
+        return [{"seq": r["seq"], "id": r["id"], "time": r["created"], "caller": r["caller"], "interface": r["interface"],
+                 "method": r["method"], "params": json.loads(r["params"] or "{}"), "verdict": r["verdict"],
+                 "status": r["status"], "exit": r["code"], "seconds": r["seconds"], "job": r["job"]} for r in rows[::-1]]
+
+    def job_add(self, ident, seq, cid, caller, who, interface, method, argv, notify):
+        with self.db:
+            self.db.execute("""INSERT INTO jobs(id,seq,cid,caller,who,interface,method,status,created,argv,notify)
+                               VALUES(?,?,?,?,?,?,?,'running',?,?,?)""",
+                            (ident, seq, cid, caller, json.dumps(who), interface, method, time.time(), json.dumps(argv),
+                             int(notify)))
+
+    def job_get(self, ident):
+        return self.db.execute("SELECT * FROM jobs WHERE id=?", (ident,)).fetchone()
+
+    def job_set(self, ident, **fields):
+        if not set(fields) <= {"pid", "detached", "argv"}:
+            raise ValueError("Unknown job field.")
+        with self.db:
+            for column, value in fields.items():
+                self.db.execute(f"UPDATE jobs SET {column}=? WHERE id=?", (value, ident))
+
+    def job_finish(self, ident, status, code, dropped):
+        with self.db:
+            self.db.execute("UPDATE jobs SET status=?,code=?,dropped=?,ended=? WHERE id=?",
+                            (status, code, dropped, time.time(), ident))
+
+    def jobs_lost(self):
+        """A job that was running when the daemon went away did not survive it. Returns those jobs as they were."""
+        with self.db:
+            rows = self.db.execute("SELECT * FROM jobs WHERE status='running'").fetchall()
+            now = time.time()
+            for row in rows:
+                self.db.execute("UPDATE jobs SET status='lost',ended=? WHERE id=?", (now, row["id"]))
+                self.db.execute("UPDATE calls SET status='lost',seconds=? WHERE seq=?", (now - row["created"], row["seq"]))
+        return rows
+
+    def calls_prune(self, before):
+        """Forget calls and jobs from before this time. Returns the IDs of the jobs, whose folders can go."""
+        with self.db:
+            gone = [r[0] for r in self.db.execute("SELECT id FROM jobs WHERE created<? AND status!='running'", (before,))]
+            self.db.execute("DELETE FROM jobs WHERE created<? AND status!='running'", (before,))
+            self.db.execute("DELETE FROM calls WHERE created<? AND (job IS NULL OR job NOT IN (SELECT id FROM jobs))",
+                            (before,))
+        return gone
+
+    def job_ids(self):
+        return {row[0] for row in self.db.execute("SELECT id FROM jobs")}
+
+    def asked_add(self, who, ident, member, host, action, target, interface, method, digest, finger, key):
+        with self.db:
+            self.db.execute("""INSERT INTO asked(who,id,member,host,action,target,interface,method,digest,finger,key,created,state)
+                               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'sent')""",
+                            (who, ident, member, host, action, target, interface, method, digest, finger, key or "", time.time()))
+
+    def asked_get(self, who, ident):
+        return self.db.execute("SELECT * FROM asked WHERE who=? AND id=?", (who, ident)).fetchone()
+
+    def asked_key(self, who, key):
+        return self.db.execute("SELECT * FROM asked WHERE who=? AND key=?", (who, key)).fetchone()
+
+    def asked_reply(self, who, ident, reply, state="replied"):
+        """Keep the reply of a call. Returns whether it is the first: a reply that comes again changes nothing."""
+        with self.db:
+            return bool(self.db.execute("UPDATE asked SET reply=?,state=?,replied=? WHERE who=? AND id=? AND reply IS NULL",
+                                        (json.dumps(reply), state, time.time(), who, ident)).rowcount)
 
     def pending_count(self):
         return self.db.execute("SELECT count(*) FROM outbox WHERE status='pending'").fetchone()[0]

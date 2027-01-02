@@ -4,9 +4,11 @@
 
 | Tab | Shows |
 |---|---|
-| Nodes | Every computer, its capacity and launch rules, and its agents with their purpose, role and unread mail |
+| Nodes | Every computer, its capacity and launch rules, the [interfaces](mesh-interfaces.md) it offers to others, and its agents with their purpose, role and unread mail |
 | Channels | Every channel with its agents, its messages of the last day and what it is for. `general` holds everyone and comes last |
 | Traffic | The messages of the last 24 hours between all agents of the mesh, with how far each got. It lists the latest 200 |
+
+A computer that offers interfaces shows an `N interfaces` count on its row while the pane has room, and lists them below it: name, description and number of methods. Its details (Ctrl+D) list them too, and the errors of its own interface files as warnings. The pane only shows interfaces. Calls go through `mesh call`.
 
 Below every tab, the last four messages of all computers show when the pane has room for them under the whole tree, or under ten messages in Traffic. They open like the messages in Traffic, and the arrows reach them from the last row above.
 
@@ -22,7 +24,7 @@ Below every tab, the last four messages of all computers show when the pane has 
 | `mesh` | Python | The command that agents run, linked to `~/.local/bin/mesh` |
 | `backend/rexbackend/mesh/` | Python ([backend](backend.md)) | The commands and the daemon behind them |
 
-The backend modules: `cli` (arguments and output), `service` (daemon and its socket), `directory` (agents, channels, mail), `store` (SQLite), `network` (links and routes), `rex` (panes and forwards), `identity` (who runs a command), `hook` (what the session hooks do), `boards` (task boards between computers) and `overview` (what the pane shows).
+The backend modules: `cli` (arguments and output), `service` (daemon and its socket), `directory` (agents, channels, mail), `store` (SQLite), `network` (links and routes), `rex` (panes and forwards), `identity` (who runs a command), `hook` (what the session hooks do), `boards` (task boards between computers) and `overview` (what the pane shows) and `autostart` (starting at login), and `interfaces`, `invoke`, `offers`, `calls` and `notice` (interface calls).
 
 ## Why agents run a command and not an action
 
@@ -39,6 +41,17 @@ Rex sees a new agent about half a second after its start hook began. The hook re
 ## Links
 
 One daemon dials the others through `rex forward`, one forward for each host in `rex hosts`. The forward uses the same local path every time, so Rex takes over one that a sleeping computer left behind. It ends with the daemon, also when the daemon is killed.
+
+## Interfaces
+
+A computer can offer named interfaces of methods, each a tool of its own that describes itself with `--schema` and runs a call with `--call METHOD`. Other computers and agents find them in the **registry** (`mesh interfaces`, `mesh interface`) and call them with `mesh call`. The design, the tool protocol and the limits are in [Mesh interfaces](mesh-interfaces.md).
+
+- **Calls are messages.** A call is a `call` message to the system member `call@HOST` of the destination, and the answer is a `reply` message back: stored, retried and routed like mail through any number of computers, and shown in Traffic. `call@HOST` is a roster entry like `fleet@HOST`, takes no mail and is left out of lists. The destination asks the caller's computer over the mesh (`verify-call`) whether it really sent the call, applies the `callers` rule (and `direct: true`, which wants a direct link), runs the tool through `invoke` and sends the reply. A waiting `mesh call` gets the reply itself, otherwise an agent finds it in its inbox and the user with `mesh call --result`. The code is in `calls` (both ends), `notice` (the system member and the words), `content` (the `call` and `reply` kinds) and the table `asked` of `store`.
+- **The registry** travels in the route table: each computer announces the public description of its interfaces with a revision whenever it changes (`offers` decides, `network` carries it). A route that goes away leaves its interfaces in the registry, offline.
+
+## Starting at login
+
+`mesh autostart on` installs a login item that keeps the daemon running across logins and restarts it after a crash: a LaunchAgent on macOS, a systemd user unit on Linux (`--linger` also starts it at boot). The item runs `mesh daemon --login`, which waits for Rex, clears the `stopped` marker and runs the daemon in the foreground, or exits at once when a daemon already runs. `mesh autostart status` and `mesh status` show the state, and the installer applies `mesh.autostart` (default true). The design is in [Mesh interfaces](mesh-interfaces.md#starting-at-login), where [autostart.py](../backend/rexbackend/mesh/autostart.py) and its tests are described.
 
 ## Task boards
 

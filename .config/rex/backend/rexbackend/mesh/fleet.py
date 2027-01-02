@@ -6,7 +6,7 @@ The sender is `fleet@HOST`, which is no agent and takes no mail, like `project@H
 import hashlib
 import json
 
-from . import MeshError, name, token
+from . import MeshError, name, notice, token
 
 STATES = ("warning", "recovered")
 # In the order that a message names them.
@@ -68,8 +68,9 @@ def member(host):
 
 
 def is_system(entry):
-    """Agents are named after their pane and a UUID, so none is ever called fleet."""
-    return entry.get("agent") == "fleet" and entry.get("from") == ENDPOINT
+    """Agents are named after their pane and a UUID, so none is ever called fleet or call. Every system sender
+    (`call@HOST` of interface calls too) is left out of lists and takes no mail."""
+    return ((entry.get("agent"), entry.get("from")) == ("fleet", ENDPOINT)) or notice.is_system(entry)
 
 
 def digest(event):

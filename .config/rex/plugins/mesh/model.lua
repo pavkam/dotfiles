@@ -172,6 +172,29 @@ local function names(node, key)
   return list
 end
 
+-- The interfaces a computer offers to others, as its sample lists them. Older daemons send none.
+function M.interfaces(node)
+  local list = {}
+  local offered = type(node.machine) == "table" and node.machine.interfaces or node.interfaces
+  if type(offered) ~= "table" then return list end
+  for _, entry in ipairs(offered) do
+    if type(entry) == "table" and type(entry.name) == "string" and entry.name ~= "" then
+      list[#list + 1] = { name = one_line(entry.name), description = type(entry.description) == "string" and one_line(entry.description) or "",
+        methods = type(entry.methods) == "number" and math.max(0, math.floor(entry.methods)) or nil }
+    end
+  end
+  return list
+end
+
+-- What is wrong with this computer's own interface files, one text each. Only the daemon that reads them knows.
+function M.interface_errors(data)
+  local found = type(data.errors) == "table" and data.errors.interfaces
+  local list = {}
+  if type(found) ~= "table" then return list end
+  for _, text in ipairs(found) do list[#list + 1] = one_line(tostring(text)) end
+  return list
+end
+
 local systems = { linux = { "Linux", "os_linux" }, macos = { "macOS", "os_apple" }, darwin = { "macOS", "os_apple" },
   windows = { "Windows", "os_windows" }, ios = { "iOS", "os_phone" }, ipados = { "iPadOS", "os_phone" },
   android = { "Android", "os_phone" } }
@@ -279,6 +302,10 @@ function M.nodes(data)
     if type(node.machine) == "table" then
       children[1] = { id = node.host .. "/machine", target = node.host, kind = "machine", node = node, label = node.host }
     end
+    for _, entry in ipairs(M.interfaces(node)) do
+      children[#children + 1] = { id = node.host .. "/interface/" .. entry.name, target = node.host .. " " .. entry.name,
+        kind = "interface", node = node, interface = entry, label = entry.name }
+    end
     for _, agent in ipairs(node.agents) do
       children[#children + 1] = { id = agent.address, kind = "agent", agent = agent, here = data.host,
         label = M.short(agent.address, node.host) }
@@ -348,6 +375,11 @@ function M.row(item, data, width)
     end
   end
   local system, kind = M.system(item.node)
+  local offered = #M.interfaces(item.node)
+  if offered > 0 then
+    local said = " " .. (G.sep + count(offered, "interface"))
+    if ui.width(item.label) + ui.width(said) + ui.measure(detail) + 12 <= width then detail[#detail + 1] = { said, "muted" } end
+  end
   -- The icon says it too, so the name of the system is the first to go.
   if system and ui.width(item.label) + ui.width(system) + ui.measure(detail) + 12 <= width then
     table.insert(detail, 1, { system + G.sep + "", "muted" })
@@ -389,6 +421,24 @@ function M.who(item, room, selected, bare)
   return after
 end
 
+-- An interface below its computer: its name, what it is for and how many methods it has, in one row.
+local function interface_row(item, width, selected)
+  local entry = item.interface
+  local mark = icon("interface") .. " "
+  local room = math.max(1, width - ui.width(mark) - 1)
+  local detail = entry.methods and { { count(entry.methods, "method"), "muted" } } or {}
+  -- A name is worth more than its method count.
+  if room - ui.measure(detail) - 1 < math.min(16, ui.width(entry.name)) then detail = {} end
+  local spare = room - ui.width(entry.name) - ui.measure(detail) - 4
+  if spare >= 12 and entry.description ~= "" then
+    table.insert(detail, 1, { ui.fit_head(entry.description, spare) + G.sep + "", "muted" })
+  end
+  local name = ui.fit_head(entry.name, math.max(1, room - ui.measure(detail) - 1))
+  local line = { { mark, "accent" }, { name, selected and "selected" or "title", width = math.max(ui.width(name), room - ui.measure(detail)) } }
+  for _, span in ipairs(detail) do line[#line + 1] = span end
+  return { line }
+end
+
 local function pad(line, cells) line[#line + 1] = { "", width = math.max(0, cells - ui.measure(line)) } end
 
 -- An agent's name, role and purpose: in one row on a wide pane, otherwise with the purpose below the name.
@@ -426,6 +476,7 @@ end
 function M.leaf(item, data, width, pane, selected)
   local wide = pane >= M.wide
   if item.kind == "agent" then return agent_rows(item, width, wide, selected) end
+  if item.kind == "interface" then return interface_row(item, width, selected) end
   if item.kind ~= "machine" then
     -- It lines up with the computers and channels that have an arrow.
     local line = M.branch(item, data, pane, selected)
@@ -562,6 +613,21 @@ local function policy_section(node)
   return { title = "Policy", fields = with_icons(fields) }
 end
 
+local function interfaces_section(node, data)
+  local fields, paragraphs = {}, {}
+  for i, entry in ipairs(M.interfaces(node)) do
+    local value = { { entry.description ~= "" and entry.description or "No description", entry.description ~= "" and "text" or "muted" } }
+    if entry.methods then value[2] = { " " .. (G.sep + count(entry.methods, "method")), "muted" } end
+    fields[i] = { label = entry.name, value = value, icon = icon("interface") }
+  end
+  if node.host == data.host then
+    for _, text in ipairs(M.interface_errors(data)) do
+      paragraphs[#paragraphs + 1] = { { icon("warning") .. " ", "warning" }, { text, "warning" } }
+    end
+  end
+  return { title = "Interfaces", fields = fields, paragraphs = #paragraphs > 0 and paragraphs or nil }
+end
+
 local builders = {}
 
 function builders.node(data, id)
@@ -573,7 +639,7 @@ function builders.node(data, id)
   if problem ~= "" then fields[#fields + 1] = { label = "Problem", value = { { problem, "warning" } } } end
   if #node.path > 2 then fields[#fields + 1] = { label = "Route", value = table.concat(node.path, " " .. G.arrow_right:pad()) } end
   fields[#fields + 1] = { label = "Last day", value = count(node.messages, "message") }
-  return { fields = with_icons(fields), sections = { capacity_section(node), policy_section(node),
+  return { fields = with_icons(fields), sections = { capacity_section(node), policy_section(node), interfaces_section(node, data),
     agents_section(data, node.agents, node.host),
     posts_section(data, function(post)
       if post.from:match("@([^@]*)$") == id then return true end

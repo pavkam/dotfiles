@@ -29,6 +29,17 @@ TYPES = {
 # These only light the user's lamp, so they have no page for anything else.
 SIGNALS = {"progress", "working", "meeting", "person"}
 KEYS = {"type", "emoji", "project", "choices", "details", "facts", "links", "attachments", "value", "reply_channel"}
+# The two kinds of message that carry an interface call and its reply. They have no other content.
+CALL_KEYS = {"call", "reply"}
+CALL_ID = re.compile(r"[0-9a-f]{32}")
+CALL_REQUIRED = {"call": ("action", "id", "caller", "interface", "method"), "status": ("action", "id", "caller", "target"),
+                 "cancel": ("action", "id", "caller", "target")}
+CALL_OPTIONAL = {"call": ("params", "dry_run"), "status": ("logs",), "cancel": ()}
+NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
+ADDRESS = re.compile(r"[^@\s]{1,80}@[^@\s]{1,63}")
+PARAMS = 64 * 2**10
+REPLY = 256 * 2**10
+DEPTH = 6
 DETAILS, FACTS, LINKS, FILES, CHARTS = 50_000, 12, 6, 8, 4
 FILES_SIZE = 8 * 2**20      # all files together, before base64
 TEXT_SIZE = 512 * 2**10     # everything else together, as JSON
@@ -182,8 +193,110 @@ CHECKS = {
 }
 
 
+def json_value(value, depth=DEPTH):
+    """A JSON value of bounded depth, with finite numbers and text keys."""
+    if value is None or isinstance(value, (str, bool, int)):
+        return True
+    if isinstance(value, float):
+        return value == value and abs(value) != float("inf")
+    if depth <= 0:
+        return False
+    if isinstance(value, list):
+        return all(json_value(one, depth - 1) for one in value)
+    return isinstance(value, dict) and all(isinstance(k, str) and json_value(v, depth - 1) for k, v in value.items())
+
+
+def sized(value, most, label):
+    try:
+        if not json_value(value) or len(json.dumps(value, ensure_ascii=False, allow_nan=False).encode()) > most:
+            raise MeshError(f"{label} must be JSON of up to {most // 2**10} KiB.")
+    except (ValueError, TypeError, RecursionError):
+        raise MeshError(f"{label} must be JSON.") from None
+    return value
+
+
+def caller_of(value):
+    """Who a call is for: an agent's address, or the user."""
+    if value == {"human": True}:
+        return value
+    if isinstance(value, dict) and set(value) == {"address"} and isinstance(value["address"], str) \
+            and ADDRESS.fullmatch(value["address"]):
+        return value
+    raise MeshError("Invalid caller of a call.")
+
+
+def call_request(value):
+    """One request to a computer's interfaces: a call, or a question about a call of the same caller."""
+    if not isinstance(value, dict) or value.get("action") not in CALL_REQUIRED:
+        raise MeshError("Invalid call request.")
+    action = value["action"]
+    found = {"action": action}
+    fields(value, "call request", CALL_REQUIRED[action], CALL_OPTIONAL[action])
+    for key in ("id", "target"):
+        if key in value:
+            if not isinstance(value[key], str) or not CALL_ID.fullmatch(value[key]):
+                raise MeshError("A call ID is 32 lowercase hexadecimal digits.")
+            found[key] = value[key]
+    found["caller"] = caller_of(value.get("caller"))
+    if action == "call":
+        for key in ("interface", "method"):
+            if not isinstance(value.get(key), str) or not NAME.fullmatch(value[key]):
+                raise MeshError(f"Invalid {key} name.")
+            found[key] = value[key]
+        params = {} if value.get("params") is None else value["params"]
+        if not isinstance(params, dict):
+            raise MeshError("The parameters are an object.")
+        found["params"] = sized(params, PARAMS, "The parameters")
+        if "dry_run" in value:
+            if not isinstance(value["dry_run"], bool):
+                raise MeshError("dry_run is true or false.")
+            found["dry_run"] = value["dry_run"]
+    elif action == "status":
+        if "logs" in value:
+            if not isinstance(value["logs"], bool):
+                raise MeshError("logs is true or false.")
+            found["logs"] = value["logs"]
+    return found
+
+
+def call_reply(value):
+    """The answer to a call, as Mesh packages it: ok, and a result or an error."""
+    fields(value, "reply", ("call", "ok"), ("interface", "method", "result", "error", "exit", "seconds"))
+    if not isinstance(value["call"], str) or not CALL_ID.fullmatch(value["call"]) or not isinstance(value["ok"], bool):
+        raise MeshError("Invalid reply.")
+    found = {"call": value["call"], "ok": value["ok"]}
+    for key in ("interface", "method"):
+        if key in value:
+            found[key] = text(value[key], key, 64, empty=True)
+    if value["ok"]:
+        if "error" in value:
+            raise MeshError("Invalid reply.")
+    else:
+        error = fields(value.get("error"), "error", ("code", "message"), ("detail",))
+        found["error"] = {"code": text(error["code"], "the code of an error", 64),
+                          "message": text(error["message"], "the message of an error", 2000, empty=True)}
+        if "detail" in error:
+            found["error"]["detail"] = error["detail"]
+    if "result" in value:
+        found["result"] = value["result"]
+    if "exit" in value:
+        if isinstance(value["exit"], bool) or not isinstance(value["exit"], int):
+            raise MeshError("Invalid exit code.")
+        found["exit"] = value["exit"]
+    if "seconds" in value:
+        if isinstance(value["seconds"], bool) or not isinstance(value["seconds"], (int, float)) or not 0 <= value["seconds"] < 1e9:
+            raise MeshError("Invalid duration.")
+        found["seconds"] = value["seconds"]
+    return sized(found, REPLY, "A reply")
+
+
 def validate(obj):
     """The content as a new dict with only known keys, without empty ones. Raises MeshError for anything else."""
+    if isinstance(obj, dict) and set(obj) & CALL_KEYS:
+        # A call or a reply is the whole content: there is no text, no file and no choice beside it.
+        if len(obj) != 1:
+            raise MeshError("A call or a reply carries nothing else.")
+        return {"call": call_request(obj["call"])} if "call" in obj else {"reply": call_reply(obj["reply"])}
     if not isinstance(obj, dict) or not set(obj) <= KEYS:
         raise MeshError("Unknown message content.")
     found = {key: CHECKS[key](given) for key, given in obj.items() if given not in (None, [], "")}

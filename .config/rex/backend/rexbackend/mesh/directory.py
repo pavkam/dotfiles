@@ -5,16 +5,21 @@ import json
 import logging
 import re
 import secrets
+import tempfile
 import time
+from pathlib import Path
 
 from . import GENERAL, MAX_CHANNELS, MAX_FRAME, UNKNOWN, MeshError, Refused, Unreachable, encode, message_text, name, new_id, text, token
-from . import fleet, content, eligible_address
+from . import fleet, content, eligible_address, notice
 from .backend import Gone
 from .boards import PATIENCE, Boards
+from .calls import Calls
 from .dispatch import Dispatch
 from .identity import Caller
+from .invoke import Invoker
 from .machines import Machines
 from .network import Network
+from .offers import Offers
 from .openclaw import OpenClaw, standing
 from .overview import Traffic, overview
 from .store import BURST, RETRY_FOR, Store
@@ -43,6 +48,10 @@ SETTLE = (0.5,) * 10 + (2,) * 10
 ABOUT_GENERAL = "Use this channel to reach every agent on the mesh"
 # How long a fleet command waits to report what was delivered. The rest stays queued.
 FLEET_WAIT = 3
+# How often the calls of interfaces are tidied: old jobs and logs go, lost jobs are reported.
+TIDY = 300
+# The commands about calls. The first three wait for a reply, and hold their connection open for it.
+CALL_OPS = ("call", "call_status", "call_cancel", "call_result")
 
 
 def unique(endpoint):
@@ -93,7 +102,7 @@ def seats(members):
 
 
 class Directory:
-    def __init__(self, host, path, backend, openclaw=None):
+    def __init__(self, host, path, backend, openclaw=None, home=None):
         self.host = host
         self.backend = backend
         self.store = Store(path)
@@ -120,6 +129,25 @@ class Directory:
         self.network = Network(host, self)
         self.machines = Machines(self)
         self.dispatch = Dispatch(self)
+        self.offers = Offers(self)
+        self.calls = Calls(self)
+        # Where the jobs of interface calls keep their logs. A daemon gives its state folder. A directory without one
+        # (a test) makes its own, and starts the invoker when a call first needs it.
+        self.home, self.scratch, self.running = home, None, None
+        if home:
+            self.running = self.start_invoker(home)
+
+    def start_invoker(self, home):
+        return Invoker(self.store, home, self.host, self.offers.catalog, on_lost=self.calls.lost)
+
+    @property
+    def invoker(self):
+        if self.running is None:
+            if not self.home:
+                self.scratch = tempfile.TemporaryDirectory(prefix="mesh-calls-")
+                self.home = Path(self.scratch.name)
+            self.running = self.start_invoker(self.home)
+        return self.running
 
     def local(self):
         # A machine's short hostname can change between daemon starts.
@@ -413,13 +441,21 @@ class Directory:
         return {"op": op, "from": source["address"], "source": source["id"],
                 "to": target["address"], "target": target["id"], **args}
 
-    async def receive(self, origin, doc):
-        """The peer protocol deliberately cannot join, leave, run commands or change a mailbox."""
+    async def receive(self, origin, doc, hops=None):
+        """The peer protocol deliberately cannot join, leave, run commands or change a mailbox. hops is how many
+        computers the request crossed with both ends (2: it came over a direct link)."""
         op = doc.get("op")
         if op == "machine":
             return await self.machines.get(self.host)
         if op == "verify-dispatch":
             return self.dispatch.verify(origin, doc)
+        # Whether this computer sent this call. Only the computer that the call went to gets an answer.
+        if op == "verify-call":
+            return self.calls.confirm(origin, doc)
+        # What this computer publishes to the others: the read request that repairs the registry.
+        if op == "interfaces":
+            await self.offers.ensure()
+            return self.offers.announced()
         # The Mesh pane shows the user the messages of every computer.
         if op == "traffic":
             return self.traffic.answer(doc["node"], doc["after"])
@@ -451,11 +487,15 @@ class Directory:
             self.store.receive_ack(target["id"], ident, source["id"], doc.get("rejected") is True)
             return {"status": "acknowledged"}
         channel = doc.get("channel")
+        payload = {}
+        if op == "mail" and (notice.is_system(target) or not fleet.is_system(target)):
+            payload = content.validate(doc["content"])
+        if set(payload) & content.CALL_KEYS:
+            return self.incoming(origin, hops, source, target, doc, ident, payload)
         if fleet.is_system(target):
             raise MeshError("This sender takes no mail.")
         if channel is not None and name(channel, "channel") not in target["channels"]:
             raise MeshError(f"The recipient left {channel}.")
-        payload = content.validate(doc["content"]) if op == "mail" else {}
         if payload.get("reply_channel") and payload["reply_channel"] not in source["channels"]:
             raise MeshError("The sender is not in the reply channel.")
         if doc.get("reply_to"):
@@ -468,10 +508,54 @@ class Directory:
             self.store.used(channel)
         return {"status": "received"}
 
+    def incoming(self, origin, hops, source, target, doc, ident, payload):
+        """A message that carries a call or a reply. Calls go to the system member of this computer, replies to the
+        agent that called, or to the system member for the user."""
+        if "call" in payload:
+            if not notice.is_system(target):
+                raise MeshError("Calls are sent to call@HOST.")
+            return self.calls.incoming(origin, hops, source, doc, ident, payload["call"])
+        return self.calls.reply_in(origin, source, target, ident, payload["reply"])
+
     def register_fleet(self):
         """The system sender of this computer, on demand. It is a member of the roster, so other computers accept its
         messages and acknowledgements as those of any agent, and it has no pane, no mailbox and no channel."""
-        member = fleet.member(self.host)
+        return self.register_system(fleet.member(self.host))
+
+    def who(self, args, caller):
+        """The caller of an interface method, and the agent's roster entry (None for the user). An agent proves itself
+        as for any command. A process outside every agent is the user of this computer, as for mesh fleet and the
+        overview."""
+        if caller.program or args.get("agent") is not None:
+            member = self.acting(args, caller)
+            return {"address": member["address"], "agent": member["agent"], "host": member["host"]}, member
+        return {"human": True}, None
+
+    def host_key(self, given):
+        """The name of a computer that the registry or the routes know, also when it is given as its Rex label."""
+        name(given, "host")
+        known = {self.host, *self.network.table, *self.network.offers}
+        if given in known:
+            return given
+        matches = [h for h in known if h.casefold() == given.casefold()]
+        matches += [h for h, label in self.machines.targets().items() if label.casefold() == given.casefold() and h not in matches]
+        if len(matches) == 1:
+            return matches[0]
+        raise MeshError(f"No computer {given[:40]} is known. Check mesh machines.")
+
+    async def discover(self, args, caller):
+        """Interfaces of this computer and of the others, and the record of calls."""
+        who, _ = self.who(args, caller)
+        op = args["op"]
+        if op == "calls":
+            return self.offers.audit(args, who)
+        if op == "interface":
+            return await self.offers.detail(args, who)
+        return await self.offers.listing(args, who)
+
+    def register_system(self, member):
+        """A system sender of this computer, on demand. It is in the roster, so other computers accept its messages and
+        acknowledgements as those of any agent, and it has no pane, no mailbox and no channel."""
         if not self.store.registration(member["id"]):
             self.store.join(self.validate(member, self.host), fleet.OWNER)
             self.network.refresh()
@@ -652,7 +736,7 @@ class Directory:
             for writer in writers:
                 writer.write(encode(entry(row)))
 
-    async def command(self, args, caller=Caller()):
+    async def command(self, args, caller=Caller(), reader=None):
         op = args["op"]
         if op == "join":
             member = await self.join(args, caller)
@@ -674,13 +758,20 @@ class Directory:
         if op == "routes":
             return self.network.status()["routes"]
         if op == "status":
-            return {**self.network.status(), "agents": len(self.members), "local": len(self.local()),
-                    "pending": self.store.pending_count(), "notice_if": True,
-                    **({"cockpit": self.cockpit.health} if self.cockpit else {}),
-                    **({"openclaw": self.openclaw.status()} if self.openclaw.ids or self.openclaw.error else {})}
+            status = {**self.network.status(), "agents": len(self.members), "local": len(self.local()),
+                      "pending": self.store.pending_count(), "notice_if": True,
+                      **({"cockpit": self.cockpit.health} if self.cockpit else {}),
+                      **({"openclaw": self.openclaw.status()} if self.openclaw.ids or self.openclaw.error else {})}
+            await self.offers.ensure(wait=5)
+            offered = self.offers.status()
+            status["errors"] = {**status["errors"], **offered.pop("problems", {})}
+            return {**status, **offered}
         # The user looks at their own mesh here. Only agents need to prove who they are.
         if op == "overview":
-            return overview(self)
+            self.offers.touch()
+            found = overview(self)
+            problems = self.offers.problems()
+            return {**found, "errors": {"interfaces": problems}} if problems else found
         if op == "text":
             return {"message": await self.traffic.text(token(args["id"]))}
         # From the tasks backend of this account, for an agent or for the user's own pane.
@@ -695,6 +786,10 @@ class Directory:
             return self.boards.notice_if(args)
         if op == "fleet":
             return await self.fleet(args, caller)
+        if op in CALL_OPS:
+            return await self.calls.request(args, *self.who(args, caller), reader)
+        if op in ("interfaces", "interface", "calls"):
+            return await self.discover(args, caller)
         if op == "arrive":
             return self.arrive(caller, args.get("description"))
         if op == "leave":
@@ -836,10 +931,36 @@ class Directory:
             await self.retry_batch()
             await asyncio.sleep(3)
 
+    async def tidy(self):
+        """Tidy old jobs and their logs, and tell the callers of the jobs that the last daemon lost. The first pass
+        comes at once, and later ones every few minutes."""
+        invoker = self.invoker
+        while True:
+            try:
+                await invoker.housekeeping()
+            except Exception:
+                logging.exception("Could not tidy the interface calls")
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(self.stopping.wait(), TIDY)
+            if self.stopping.is_set():
+                return
+
+    async def stop_calls(self):
+        """End what still runs for callers, and report it."""
+        if self.running is not None:
+            await self.running.shutdown()
+        if self.scratch:
+            self.scratch.cleanup()
+
     async def maintain(self):
-        pruned = time.monotonic()
+        pruned = looked = time.monotonic()
+        self.offers.touch()
         while True:
             now = time.monotonic()
+            if now >= looked + 2:
+                # A changed tool or config is announced to the mesh within a few seconds, with nobody asking.
+                looked = now
+                self.offers.touch()
             if self.departures:
                 self.flush_departures(self.network.table)
             if now >= pruned + 60:
