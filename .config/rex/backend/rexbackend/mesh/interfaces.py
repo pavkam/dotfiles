@@ -1,4 +1,4 @@
-"""What this computer offers to the mesh: the tools that config.yaml names, their schemas, caller rules and parameters.
+"""What this computer offers to the mesh: the tools that config.yaml names, their schemas and parameters.
 
 The design is docs/mesh-interfaces.md. This module only asks, reads and checks. invoke.py runs what it describes.
 
@@ -15,16 +15,11 @@ The design is docs/mesh-interfaces.md. This module only asks, reads and checks. 
       One tool on its own, for `mesh interface check`: runs its --schema and validates it the way load() does.
 
   Catalog
-      names(), interface(name), find(interface, method) -> Method (raises InterfaceError),
-      allows(caller, interface, host) -> True, or a string that says why not. Test the result with `is True`:
-          a reason is text and so it is truthy.
-      direct(interface) -> bool   the entry says `direct: true`: only a computer that is a direct link of this one may
-          call it. The wiring enforces it, with the verification over that link; False for an unknown interface.
-      summary(remote=True)  [{"name", "description", "methods": N}], for what other computers may see
-      public(remote=True)   every method with parameters, types, defaults, timeouts and max_running. No command, no
-                            variable, no rule, no `direct` and no folder
-      describe_local()      the same for the user of this computer, with the command, the rule, `direct` and the
-                            variables' names
+      names(), interface(name), find(interface, method) -> Method (raises InterfaceError)
+      summary()         [{"name", "description", "methods": N}], for what other computers see
+      public()          every method with parameters, types, defaults, timeouts and max_running. No command, no variable
+                        and no folder
+      describe_local()  the same for the user of this computer, with the command and the variables' names
 
   Method.validate(params) -> dict    coerced values with defaults; raises InterfaceError naming the parameter
   Method.payload(params, vars, caller, call_id) -> bytes
@@ -33,12 +28,11 @@ The design is docs/mesh-interfaces.md. This module only asks, reads and checks. 
 
 Schema and config entry are as in the design. A method has description, params, timeout (seconds, default 60, at most
 86400) and max_running. mode, result, ok_codes and notify do not exist: a schema that carries them is refused as unknown
-fields. The entry takes command, callers, methods, direct, vars and max_per_hour.
+fields. The entry takes command, methods and vars. Every offered interface is offered to every computer of the mesh.
 
-A caller is {"address": "agent@host", "host": "host", "agent": "agent", "human": False} or {"human": True}.
-caller_key(caller) names it for the audit, and caller_clean(caller) is the plain JSON form that the records keep.
-A human who calls from another computer must carry {"human": True, "host": that computer}: a human without a
-host is the user at this computer. `host` given to allows() is this computer's own name.
+A caller is {"address": "agent@host", "host": "host", "agent": "agent", "human": False} or {"human": True, "host": host}:
+a human without a host is the user at this computer. caller_key(caller) names it for the audit, and caller_clean(caller)
+is the plain JSON form that the records keep.
 """
 import contextlib
 import hashlib
@@ -61,7 +55,6 @@ from .. import settings
 NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 VARIABLE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,31}")
 HOST = re.compile(r"[a-z0-9][a-z0-9._-]{0,62}")
-PATTERN = re.compile(r"[A-Za-z0-9._@*-]{1,128}")
 ADDRESS = re.compile(r"([^@\s]+)@([^@\s]+)")
 SITE = re.compile(r"[A-Za-z0-9.-]+(?::[0-9]{1,5})?|\[[0-9A-Fa-f:.]+\](?::[0-9]{1,5})?")
 MAX_ENTRIES = 16
@@ -84,7 +77,7 @@ EXTRA = {"string": {"pattern", "min_length", "max_length", "allow_dash"}, "text"
          "url": {"schemes", "hosts"}, "path": {"root", "must_exist"}}
 SCHEMA_KEYS = {"protocol", "interface", "version", "description", "vars", "methods"}
 METHOD_KEYS = {"description", "params", "timeout", "max_running"}
-ENTRY_KEYS = {"command", "callers", "methods", "direct", "vars", "max_per_hour"}
+ENTRY_KEYS = {"command", "methods", "vars"}
 NUMBER = re.compile(r"-?[0-9]{1,18}(?:\.[0-9]{1,18})?")
 WHOLE = re.compile(r"-?[0-9]{1,18}")
 
@@ -444,70 +437,16 @@ class Method:
 
     def payload(self, params, vars, caller, call_id):
         """What the tool reads on standard input. Only the variables that its schema lists go with it."""
+        listed = self.interface.needs
         body = {"call": call_id, "method": self.name, "params": params,
-                "vars": {name: vars[name] for name in sorted(self.interface.needs) if name in vars},
+                "vars": {name: vars[name] for name in sorted(listed) if name in vars},
                 "caller": caller_payload(caller)}
         return json.dumps(body, allow_nan=False).encode()
 
     def public(self, local=False):
-        return {"name": self.name, "description": self.description, "params": [p.public(local) for p in self.params.values()],
-                "timeout": self.timeout, "max_running": self.max_running}
-
-
-class Rule:
-    """Who may call an interface: the callers field of its entry."""
-
-    def __init__(self, spec, where):
-        self.local = self.linked = self.human = False
-        self.hosts, self.agents = (), ()
-        self.spec = spec
-        if spec in (None, "local"):
-            self.local, self.spec = True, "local"
-        elif spec == "linked":
-            self.linked = True
-        elif isinstance(spec, dict):
-            _only(spec, {"hosts", "agents", "human"}, where)
-            self.human = _flag(spec.get("human", False), where, "human") if "human" in spec else False
-            if spec.get("hosts") is not None:
-                self.hosts = tuple(h.casefold() for h in _names(spec["hosts"], where, "hosts", HOST, fold=True))
-            if spec.get("agents") is not None:
-                patterns = _names(spec["agents"], where, "agents", PATTERN)
-                # A pattern with an @ is matched against the whole address, any other against the agent name.
-                self.agents = tuple((re.compile(".*".join(map(re.escape, p.casefold().split("*"))), re.S), "@" in p)
-                                    for p in patterns)
-            if not (self.human or self.hosts or self.agents):
-                raise _fail(where, "callers needs at least one of hosts, agents or human: true")
-        else:
-            raise _fail(where, "callers must be local, linked, or a mapping with hosts, agents and human")
-
-    @property
-    def remote(self):
-        """Whether another computer might be allowed to call."""
-        return not self.local
-
-    def allows(self, caller, host):
-        who = _who(caller)
-        if who is None:
-            return "The caller is not a registered agent or the user."
-        kind, agent, where = who
-        here = host.casefold()
-        if self.local:
-            if where in (None, here):
-                return True
-            return "Only callers on this computer may use it."
-        if self.linked:
-            return True
-        if kind == "human":
-            return True if self.human else "The user may not call it."
-        if self.hosts and where not in self.hosts:
-            return "Callers on that computer may not use it."
-        if self.agents:
-            address = f"{agent}@{where}".casefold()
-            if not any(pattern.fullmatch(address if whole else agent.casefold()) for pattern, whole in self.agents):
-                return "That agent may not use it."
-        elif not self.hosts:
-            return "Agents may not use it."
-        return True
+        out = {"name": self.name, "description": self.description, "params": [p.public(local) for p in self.params.values()],
+               "timeout": self.timeout, "max_running": self.max_running}
+        return out
 
 
 class Interface:
@@ -535,18 +474,19 @@ class Interface:
             if not isinstance(key, str) or not NAME.fullmatch(key):
                 raise _fail(where, f"invalid method name {str(key)[:40]!r}")
             methods[key] = Method(self, key, spec, where)
+        self.needs = set()
         listed = data.get("vars")
-        self.needs = set(_names(listed, where, "vars", VARIABLE)) if listed else set()
         if listed is not None and not isinstance(listed, list):
             raise _fail(where, "vars must be a list of names")
+        if listed:
+            self.needs = set(_names(listed, where, "vars", VARIABLE))
         self.methods = methods
-        self.rule, self.limit, self.vars, self.direct = Rule(None, ""), 60, {}, False
+        self.vars = {}
         if strict:
             self._entry(entry, home)
 
     def _entry(self, entry, home):
         here = "config.yaml entry"
-        self.rule = Rule(entry.get("callers"), f"{here}, callers")
         chosen = entry.get("methods")
         if chosen is not None:
             chosen = _names(chosen, here, "methods", NAME)
@@ -554,16 +494,17 @@ class Interface:
             if missing:
                 raise _fail(here, f"methods names {', '.join(missing)}, which {self.name} does not have")
             self.methods = {m: self.methods[m] for m in chosen}
-        self.limit = _int(entry.get("max_per_hour", 60), here, "max_per_hour", 1, 100000)
-        self.direct = _flag(entry.get("direct", False), here, "direct")
         given = entry.get("vars")
         if given is not None and not isinstance(given, dict):
             raise _fail(here, "vars must be a mapping of names to values")
         for key, value in (given or {}).items():
             if not isinstance(key, str) or not VARIABLE.fullmatch(key):
                 raise _fail(here, f"invalid variable name {str(key)[:40]!r}")
-            if isinstance(value, bool) or not isinstance(value, (str, int)) or not str(value).isprintable() or len(str(value)) > 1024:
-                raise _fail(here, f"variable '{key}' must be a printable string")
+            if isinstance(value, bool):
+                self.vars[key] = value
+                continue
+            if not isinstance(value, (str, int)) or not str(value).isprintable() or len(str(value)) > 1024:
+                raise _fail(here, f"variable '{key}' must be a printable string, a whole number, true or false")
             self.vars[key] = _home(str(value), home)
         missing = sorted(self.needs - set(self.vars))
         if missing:
@@ -602,32 +543,18 @@ class Catalog:
             raise InterfaceError(f"{interface} has no method {str(method)[:40]}.")
         return found
 
-    def allows(self, caller, interface, host):
-        found = self.interfaces.get(interface) if isinstance(interface, str) else None
-        if not found:
-            return "No such interface."
-        return found.rule.allows(caller, host)
+    def summary(self):
+        return [{"name": i.name, "description": i.description, "methods": len(i.methods)}
+                for i in map(self.interfaces.get, self.names())]
 
-    def direct(self, interface):
-        """Whether the entry takes calls only from a computer that is a direct link of this one. False when unknown."""
-        found = self.interfaces.get(interface) if isinstance(interface, str) else None
-        return bool(found and found.direct)
-
-    def _shown(self, remote):
-        return [self.interfaces[n] for n in self.names() if not remote or self.interfaces[n].rule.remote]
-
-    def summary(self, remote=True):
-        return [{"name": i.name, "description": i.description, "methods": len(i.methods)} for i in self._shown(remote)]
-
-    def public(self, remote=True):
+    def public(self):
         return [{"name": i.name, "version": i.version, "description": i.description,
-                 "methods": [m.public() for m in i.methods.values()]} for i in self._shown(remote)]
+                 "methods": [m.public() for m in i.methods.values()]} for i in map(self.interfaces.get, self.names())]
 
     def describe_local(self):
         return [{"name": i.name, "version": i.version, "description": i.description, "command": list(i.command),
-                 "callers": i.rule.spec, "direct": i.direct, "max_per_hour": i.limit, "vars": sorted(i.vars),
-                 "methods": [m.public(local=True) for m in i.methods.values()]}
-                for i in self._shown(False)]
+                 "vars": sorted(i.vars), "methods": [m.public(local=True) for m in i.methods.values()]}
+                for i in map(self.interfaces.get, self.names())]
 
 
 def _home(value, home):

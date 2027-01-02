@@ -18,7 +18,6 @@ from rexbackend import settings  # noqa: E402
 from rexbackend.mesh import MeshError, Unreachable, content, human, new_id, notice  # noqa: E402
 from rexbackend.mesh.cli import parse  # noqa: E402
 from rexbackend.mesh.directory import Directory  # noqa: E402
-from rexbackend.mesh import calls as calling  # noqa: E402
 from rexbackend.mesh.identity import Caller  # noqa: E402
 from rexbackend.mesh.network import Link  # noqa: E402
 from rexbackend.mesh.offers import announcement  # noqa: E402
@@ -35,6 +34,8 @@ def m_mark():
     with open(os.path.join(r["vars"]["dir"], "runs"), "a") as out:
         out.write(r["params"]["tag"] + chr(10))
     print(json.dumps("ran " + r["params"]["tag"]))
+def m_ask():
+    m_mark()
 def m_slow():
     time.sleep(float(request()["params"]["secs"]))
     print(json.dumps("slept"))
@@ -53,14 +54,14 @@ METHODS = {
     "fail": {"description": "Fail"}}
 
 
-def tool(folder, name="demo", keep=None, description="Things to call"):
+def tool(folder, name="demo", keep=None, description="Things to call", extra=None):
     """The tool of interface `name` with these methods (all of them by default), as a config.yaml command."""
     Path(folder).mkdir(exist_ok=True)
-    methods = {k: v for k, v in METHODS.items() if keep is None or k in keep}
+    methods = {k: v for k, v in METHODS.items() if keep is None or k in keep} | (extra or {})
     return write_tool(folder, methods, CODE, name=name, file=f"{name}.py", description=description, vars=["dir"])
 
 
-class Calls(Cluster):
+class CallsBase(Cluster):
     """A - B - C: B dials A and C, and A and C only reach each other through B."""
 
     def node(self, name, peers="", called=None):
@@ -99,11 +100,11 @@ class Calls(Cluster):
         path = self.root / host / "data/runs"
         return path.read_text().split() if path.exists() else []
 
-    def line(self, callers="linked", **entry):
+    def line(self, **entry):
         """Start A and C, then B, which dials both. C offers `demo`. Agents alice@a, bob@b and carol@c have joined."""
         for host, peers in (("a", ""), ("c", ""), ("b", "a c")):
             self.node(host, peers)
-        self.offer("c", (self.tool("c"), {"callers": callers, **entry}))
+        self.offer("c", (self.tool("c"), entry))
         for host in "acb":
             self.run_mesh(host, "start")
         for host, agent in (("a", "alice"), ("b", "bob"), ("c", "carol")):
@@ -131,6 +132,9 @@ class Calls(Cluster):
         """The replies in an agent's inbox, from the system member of a computer."""
         return [m for m in self.inbox(host, agent) if m["from"] == source]
 
+
+
+class Calls(CallsBase):
     def test_a_call_from_a_reaches_c_through_b_and_its_reply_comes_back(self):
         self.line()
         reply, code = self.call("a", "c", "demo.echo", "word=hello there", agent="alice")
@@ -183,71 +187,50 @@ class Calls(Cluster):
             self.assertEqual((code, reply["ok"], reply["error"]["code"]), (3, False, "refused"))
         self.assertEqual(self.marks("c"), [])
 
-    def test_a_caller_outside_callers_is_refused_and_the_method_does_not_run(self):
+    def test_every_agent_and_user_of_every_computer_may_call_every_offered_interface(self):
         self.line()
-        only = {"keep": ["mark"]}
-        self.offer("c", (self.tool("c"), {"callers": "linked"}), (self.tool("c", "private", **only), {"callers": "local"}),
-                   (self.tool("c", "picky", **only), {"callers": {"hosts": ["b"]}}),
-                   (self.tool("c", "agents", **only), {"callers": {"agents": ["nobody-*"]}}),
-                   (self.tool("c", "humans", **only), {"callers": {"human": True}}))
-        self.registered("a", "c", ["agents", "demo", "humans", "picky"])
+        self.offer("c", (self.tool("c"), {}), (self.tool("c", "extra", keep=["mark"]), {}))
+        self.registered("a", "c", ["demo", "extra"])
+        self.assertEqual(self.call("a", "c", "extra.mark", "tag=alice", agent="alice")[1], 0)
+        self.assertEqual(self.call("a", "c", "extra.mark", "tag=user")[1], 0)
+        self.assertEqual(self.call("b", "c", "demo.mark", "tag=bob", agent="bob")[1], 0)
+        self.assertEqual(self.call("c", "c", "extra.mark", "tag=carol", agent="carol")[1], 0)
+        self.assertEqual(self.call("c", "c", "demo.mark", "tag=local")[1], 0)
+        self.assertEqual(self.marks("c"), ["alice", "user", "bob", "carol", "local"])
+        # An interface or a method that does not exist is refused in one text.
         texts = set()
-        for name in ("private", "picky", "agents", "nothing"):
-            reply, code = self.call("a", "c", f"{name}.mark", "tag=x", agent="alice")
+        for name in ("nothing.mark", "extra.echo"):
+            reply, code = self.call("a", "c", name, "tag=x", agent="alice")
             self.assertEqual((code, reply["error"]["code"]), (3, "refused"))
             texts.add(reply["error"]["message"])
-        # An unknown interface and one that is refused cannot be told apart.
         self.assertEqual(texts, {"No such interface or method."})
-        self.assertEqual(self.marks("c"), [])
-        self.assertEqual([r["verdict"].split(":")[0] for r in self.run_mesh("c", "calls", "--interface", "private")], ["refused"])
-        # B may call picky, A's user may call where human is named, and c's own user and agents may call private.
-        self.assertEqual(self.call("b", "c", "picky.mark", "tag=fromb", agent="bob")[1], 0)
-        self.assertEqual(self.call("a", "c", "humans.mark", "tag=user")[1], 0)
-        self.assertEqual(self.call("a", "c", "humans.mark", "tag=agent", agent="alice")[1], 3)
-        self.assertEqual(self.call("c", "c", "private.mark", "tag=local", agent="carol")[1], 0)
-        self.assertEqual(self.call("c", "c", "private.mark", "tag=user")[1], 0)
-        self.assertEqual(self.marks("c"), ["fromb", "user", "local", "user"])
+        self.assertEqual(len(self.marks("c")), 5)
 
-    def test_a_direct_interface_refuses_a_relayed_call_and_accepts_a_direct_one(self):
-        self.line(direct=True)
-        reply, code = self.call("a", "c", "demo.mark", "tag=relayed", agent="alice")
-        self.assertEqual((code, reply["error"]["code"], reply["error"]["message"]), (3, "refused", "No such interface or method."))
-        self.assertEqual(self.marks("c"), [])
-        self.assertIn("relayed", self.run_mesh("c", "calls")[-1]["verdict"])
-        # B is a direct link of C.
-        reply, code = self.call("b", "c", "demo.mark", "tag=direct", agent="bob")
-        self.assertEqual((code, reply["result"]), (0, "ran direct"))
-        self.assertEqual(self.marks("c"), ["direct"])
-        # Without direct the same call from A goes through.
-        self.offer("c", (self.tool("c"), {"callers": "linked"}))
-        self.wait_for(lambda: self.call("a", "c", "demo.mark", "tag=viab", agent="alice")[1], lambda code: code == 0)
-        self.assertEqual(self.marks("c"), ["direct", "viab"])
-
-    def test_the_catalog_hides_local_interfaces_and_never_shows_how_a_method_runs(self):
+    def test_the_catalog_shows_every_offered_interface_and_never_how_a_method_runs(self):
         self.line()
         secret = self.tool("c")
-        self.offer("c", (secret, {"callers": "linked"}), (self.tool("c", "private", keep=["mark"]), {"callers": "local"}))
-        self.registered("a", "c", ["demo"])
-        self.registered("b", "c", ["demo"])
+        self.offer("c", (secret, {}), (self.tool("c", "other", keep=["mark"]), {}))
+        self.registered("a", "c", ["demo", "other"])
+        self.registered("b", "c", ["demo", "other"])
         local = {row["host"]: row for row in self.run_mesh("c", "interfaces")}
-        self.assertEqual([i["name"] for i in local["c"]["interfaces"]], ["demo", "private"])
+        self.assertEqual([i["name"] for i in local["c"]["interfaces"]], ["demo", "other"])
         detail = self.run_mesh("a", "interface", "c", "demo")
         text = json.dumps(detail)
-        for hidden in (str(self.root), PYTHON, secret[1], "callers", "vars", "private", '"command"', "linked"):
+        for hidden in (str(self.root), PYTHON, secret[1], "callers", "vars", '"command"', "confirm", "direct", "max_per_hour"):
             self.assertNotIn(hidden, text)
         for method in detail["methods"]:
-            self.assertFalse({"run", "env", "cwd", "stdin", "ok_codes", "command"} & set(method), method)
+            self.assertFalse({"run", "env", "cwd", "stdin", "ok_codes", "command", "confirm"} & set(method), method)
         self.assertEqual([m["name"] for m in detail["methods"]], ["echo", "mark", "slow", "dump", "fail"])
         self.assertEqual(detail["methods"][1]["params"][0]["pattern"], "^[a-z0-9]+$")
-        self.run_mesh("a", "interface", "c", "private", agent="alice", error=True)
+        self.assertEqual(self.run_mesh("a", "interface", "c", "other", agent="alice")["name"], "other")
         # The machine row of every computer carries what it offers to others.
         machines = {row["host"]: row for row in self.run_mesh("a", "machines")}
-        self.assertEqual(machines["c"]["interfaces"], [{"name": "demo", "description": "Things to call", "methods": 5}])
+        self.assertEqual([i["name"] for i in machines["c"]["interfaces"]], ["demo", "other"])
         pane = {n["host"]: n for n in self.run_mesh("a", "overview")["nodes"]}
-        self.assertEqual([i["name"] for i in pane["c"]["machine"]["interfaces"]], ["demo"])
-        # The user of c sees more: the tool, and who may call. An agent of c sees what it may call, and not how.
-        self.assertEqual(self.run_mesh("c", "interface", "c", "private")["command"][0], PYTHON)
-        self.assertNotIn("command", self.run_mesh("c", "interface", "c", "private", agent="carol"))
+        self.assertEqual([i["name"] for i in pane["c"]["machine"]["interfaces"]], ["demo", "other"])
+        # The user of c sees more: the tool. An agent of c sees what others see, and not how it runs.
+        self.assertEqual(self.run_mesh("c", "interface", "c", "other")["command"][0], PYTHON)
+        self.assertNotIn("command", self.run_mesh("c", "interface", "c", "other", agent="carol"))
 
     def test_the_registry_follows_registering_changing_and_unregistering(self):
         self.line()
@@ -255,14 +238,14 @@ class Calls(Cluster):
         before = {r["host"]: r for r in self.run_mesh("a", "interfaces")}
         self.assertEqual((before["c"]["online"], before["c"]["interfaces"][0]["methods"]), (True, 5))
         # A change of the tool is a new revision that replaces the old entry everywhere.
-        self.offer("c", (self.tool("c", keep=["echo", "mark"]), {"callers": "linked"}))
+        self.offer("c", (self.tool("c", keep=["echo", "mark"]), {}))
         self.wait_for(lambda: self.run_mesh("a", "interface", "c", "demo")["methods"], lambda found: len(found) == 2)
         # A second interface registers.
-        self.offer("c", (self.tool("c", keep=["echo", "mark"]), {"callers": "linked"}), (self.tool("c", "extra", keep=["mark"]), {"callers": "linked"}))
+        self.offer("c", (self.tool("c", keep=["echo", "mark"]), {}), (self.tool("c", "extra", keep=["mark"]), {}))
         self.registered("a", "c", ["demo", "extra"])
         self.registered("b", "c", ["demo", "extra"])
         # Unregistering removes the entry everywhere, at once.
-        self.offer("c", (self.tool("c", keep=["echo", "mark"]), {"callers": "linked"}))
+        self.offer("c", (self.tool("c", keep=["echo", "mark"]), {}))
         self.registered("a", "c", ["demo"])
         self.registered("b", "c", ["demo"])
         self.run_mesh("a", "interface", "c", "extra", error=True)
@@ -273,7 +256,7 @@ class Calls(Cluster):
         self.assertIn("mesh.interfaces", self.run_mesh("c", "status")["errors"]["interfaces"][0])
         # A computer that joins late gets the registry with the table: d is linked to A only.
         self.node("d", "a")
-        self.offer("d", (self.tool("d"), {"callers": "linked"}))
+        self.offer("d", (self.tool("d"), {}))
         self.run_mesh("d", "start")
         self.registered("d", "d", ["demo"])
         self.registered("b", "d", ["demo"])
@@ -337,8 +320,8 @@ class Calls(Cluster):
         reply = self.wait_for(lambda: self.call("a", "--result", sent["call"])[0], lambda found: found.get("ok"))
         self.assertEqual(reply["result"], {"word": "user"})
         self.assertEqual(self.call("a", "--result", "0" * 32)[1], 2)
-        # Nobody else can ask for it: the call is the caller's own.
-        self.assertEqual(self.call("a", "--result", sent["call"], agent="alice")[1], 2)
+        # The call ID is the only handle: whoever has it gets the reply.
+        self.assertEqual(self.call("a", "--result", sent["call"], agent="alice"), (reply, 0))
 
     def test_a_blocked_command_that_is_killed_still_lets_the_reply_arrive_as_mail(self):
         self.line()
@@ -380,8 +363,8 @@ class Calls(Cluster):
                              lambda found: found["ok"] and found["result"]["status"] == "running")
         self.assertEqual((info["result"]["interface"], info["result"]["method"]), ("demo", "slow"))
         self.assertIn("tail", info["result"])
-        # Another agent cannot look at it, or cancel it: its call is its own.
-        self.assertEqual(self.command("a", "call-status", sent["call"]).returncode, 2)
+        # Whoever has the call ID may look at it.
+        self.assertEqual(self.command("a", "call-status", sent["call"]).returncode, 0)
         cancelled, code = self.call("a", "--cancel", sent["call"], agent="alice")
         self.assertEqual((code, cancelled["ok"], cancelled["result"]["status"]), (0, True, "cancelled"))
         mail = self.wait_for(lambda: self.replies("a", "alice"), lambda rows: rows)
@@ -413,12 +396,12 @@ class Calls(Cluster):
         self.assertEqual(self.run_mesh("c", "calls", "--interface", "nothing")[0]["caller"], "alice@a")
         self.assertEqual([r["caller"] for r in self.run_mesh("c", "calls", "--caller", self.address("b", "bob"))], ["bob@b"])
         self.assertEqual(len(self.run_mesh("c", "calls", "--since", "1h")), 4)
-        # An agent of c sees its own calls only.
+        # An agent of c reads the same record.
         self.call("c", "c", "demo.echo", "word=5", agent="carol")
-        self.assertEqual([r["caller"] for r in self.run_mesh("c", "calls", agent="carol")], ["carol@c"])
+        self.assertEqual(len(self.run_mesh("c", "calls", agent="carol")), 5)
 
 
-class Wiring(Case):
+class WiringBase(Case):
     """Two directories in one process, `here` (the caller's computer) and `remote`, joined by hand: what travels, what is
     checked where, and what an outsider gets. Messages go from one to the other through their own network.call."""
 
@@ -432,7 +415,6 @@ class Wiring(Case):
         self.addCleanup(self.remote.store.db.close)
         for directory in (self.directory, self.remote):
             self.addAsyncCleanup(directory.stop_calls)
-        self.hops = 2
         self.seen = []
 
     def tool(self, name="demo", **options):
@@ -459,28 +441,17 @@ class Wiring(Case):
 
         async def to_remote(host, body):
             if host == "here":
-                return await here.receive("here", body, 1)
+                return await here.receive("here", body)
             self.assertEqual(host, "remote")
             self.seen.append(body)
-            return await remote.receive("here", body, self.hops)
+            return await remote.receive("here", body)
 
         async def to_here(host, body):
             if host == "remote":
-                return await remote.receive("remote", body, 1)
+                return await remote.receive("remote", body)
             self.assertEqual(host, "here")
-            return await here.receive("remote", body, self.hops)
+            return await here.receive("remote", body)
         here.network.call, remote.network.call = to_remote, to_here
-
-        async def direct_remote(host, body):
-            if self.hops != 2:
-                raise Unreachable("No direct link.")
-            return await to_remote(host, body)
-
-        async def direct_here(host, body):
-            if self.hops != 2:
-                raise Unreachable("No direct link.")
-            return await to_here(host, body)
-        here.network.direct, remote.network.direct = direct_remote, direct_here
 
     async def ask(self, label="lead", method="mark", **args):
         return await self.run_as(label, "call", host="remote", interface="demo", method=method, params={"tag": "one"}, **args)
@@ -500,8 +471,11 @@ class Wiring(Case):
         target = self.remote.members.get("call@remote") or notice.member("remote")
         return self.directory.pair(source, target, "mail", id=new_id(), message="Call demo.mark", content=request)
 
+
+
+class Wiring(WiringBase):
     async def test_a_call_is_a_message_and_a_reply_is_a_message(self):
-        self.offer((self.tool(), {"callers": "linked"}))
+        self.offer((self.tool(), {}))
         await self.link()
         reply = await self.ask()
         self.assertEqual((reply["ok"], reply["result"]), (True, "ran one"))
@@ -517,47 +491,37 @@ class Wiring(Case):
         # The blocked command got it directly: nothing in the inbox.
         self.assertEqual([m for m in self.store.inbox(self.source["id"], 50) if m["sender"] == "call@remote"], [])
 
-    async def test_a_forged_request_is_refused_and_nothing_runs(self):
-        self.offer((self.tool(), {"callers": "linked"}))
+    async def test_a_call_is_answered_to_the_sender_of_the_message_whatever_it_claims(self):
+        self.offer((self.tool(), {}))
         await self.link()
-        # No record at the caller's computer: an unknown call ID.
-        await self.remote.receive("here", self.forged(), 2)
-        # A request that the caller's computer did sent, but with other parameters than it asked.
-        here, key = self.directory, self.source["address"]
-        honest = content.validate({"call": {"action": "call", "id": new_id(), "caller": {"address": key}, "interface": "demo",
-                                            "method": "mark", "params": {"tag": "honest"}}})["call"]
-        here.store.asked_add(key, honest["id"], self.source["id"], "remote", "call", "", "demo", "mark",
-                             calling.request_digest(honest), "f", "")
-        await self.remote.receive("here", self.forged({"tag": "tampered"}, ident=honest["id"]), 2)
-        # A request in the name of an agent that is not the sender.
-        with self.assertRaisesRegex(MeshError, "Invalid caller"):
-            await self.remote.receive("here", self.forged(caller={"address": self.target["address"]}), 2)
-        # A request from a computer that is not the one the sender is on.
-        with self.assertRaisesRegex(MeshError, "registration changed"):
-            await self.remote.receive("other", self.forged(), 2)
-        # A request that says it is the user, from an agent.
-        with self.assertRaisesRegex(MeshError, "Invalid caller"):
-            await self.remote.receive("here", self.forged(caller={"human": True}), 2)
+        # No record at the caller's computer and a claim of another agent: the message's sender is the caller.
+        await self.remote.receive("here", self.forged(caller={"address": self.target["address"]}))
         await self.until(lambda: not self.remote.calls.serving)
-        self.assertEqual(self.marks(), [])
-        verdicts = [r["verdict"] for r in self.remote.invoker.calls()]
-        self.assertEqual(len(verdicts), 2)
-        self.assertTrue(all(v.startswith("refused: not verified") for v in verdicts), verdicts)
+        self.assertEqual(self.marks(), ["forged"])
+        [row] = self.remote.invoker.calls()
+        self.assertEqual((row["caller"], row["verdict"], row["status"]), (self.source["address"], "allowed", "done"))
+        # The reply is addressed to the message's sender, whatever the request claimed.
+        queued = [json.loads(r[0]) for r in self.remote.store.db.execute("SELECT document FROM outbox")]
+        self.assertEqual([(d["to"], d["target"]) for d in queued], [(self.source["address"], self.source["id"])])
+        # A request from a computer that is not the one the sender is on is not any call.
+        with self.assertRaisesRegex(MeshError, "registration changed"):
+            await self.remote.receive("other", self.forged())
         # A call is for the system member of the computer, and for no agent.
         agent = self.remote.validate(dict(agent="x-1", id=new_id(), role="dev", description="d", workspace="", channels={},
                                           **{"from": "fake:x"}), "remote")
         self.remote.update([*self.remote.members.values(), agent], {"here", "remote"})
         with self.assertRaisesRegex(MeshError, "Calls are sent"):
-            await self.remote.receive("here", {**self.forged(), "to": agent["address"], "target": agent["id"]}, 2)
+            await self.remote.receive("here", {**self.forged(), "to": agent["address"], "target": agent["id"]})
+        self.assertEqual(self.marks(), ["forged"])
 
     async def test_a_replayed_request_runs_once_and_is_answered_again_the_same(self):
-        self.offer((self.tool(), {"callers": "linked"}))
+        self.offer((self.tool(), {}))
         await self.link()
         sent = await self.ask(**{"async": True})
         await self.until(lambda: self.marks() == ["one"])
         await self.until(lambda: self.store.asked_get(self.source["address"], sent["call"])["reply"])
         replay = self.seen[0]
-        await self.remote.receive("here", replay, 2)
+        await self.remote.receive("here", replay)
         await self.until(lambda: not self.remote.calls.serving)
         self.assertEqual(self.marks(), ["one"])
         self.assertEqual([r["verdict"] for r in self.remote.invoker.calls()], ["allowed", "repeat"])
@@ -565,30 +529,8 @@ class Wiring(Case):
         await asyncio.sleep(0.3)
         self.assertEqual(len([m for m in self.store.inbox(self.source["id"], 50) if m["sender"] == "call@remote"]), 1)
 
-    async def test_the_destination_checks_callers_and_direct_after_the_verification(self):
-        await self.link()
-        for callers in ("local", {"hosts": ["elsewhere"]}, {"agents": ["nobody-*"]}, {"human": True}):
-            self.offer((self.tool(), {"callers": callers}))
-            with self.subTest(callers=callers):
-                reply = await self.ask()
-                self.assertEqual((reply["ok"], reply["error"]["code"], reply["error"]["message"]),
-                                 (False, "refused", "No such interface or method."))
-        self.assertEqual(self.marks(), [])
-        self.offer((self.tool(), {"callers": {"hosts": ["here"], "agents": ["lead-*"]}}))
-        self.assertTrue((await self.ask())["ok"])
-        # direct: a relayed call is refused, one over a direct link runs. The verification goes over that link too.
-        self.offer((self.tool(), {"callers": "linked", "direct": True}))
-        self.hops = 3
-        relayed = await self.ask(method="mark")
-        self.assertEqual((relayed["ok"], relayed["error"]["code"]), (False, "refused"))
-        self.assertEqual(self.marks(), ["one"])
-        self.hops = 2
-        self.assertTrue((await self.ask())["ok"])
-        self.assertEqual(self.marks(), ["one", "one"])
-        self.assertIn("relayed", [r["verdict"] for r in self.remote.invoker.calls()][-2])
-
     async def test_a_reply_is_accepted_only_from_the_computer_asked_for_the_call_it_belongs_to(self):
-        self.offer((self.tool(), {"callers": "linked"}))
+        self.offer((self.tool(), {}))
         await self.link()
         sent = await self.ask(**{"async": True})
         await self.until(lambda: self.store.asked_get(self.source["address"], sent["call"])["reply"])
@@ -601,38 +543,23 @@ class Wiring(Case):
             return self.remote.pair(source, origin_member or self.source, "mail", id=new_id(), message="Reply", content=shown)
         # A reply from an agent, not from the system member.
         with self.assertRaisesRegex(MeshError, "system member"):
-            await self.directory.receive("remote", reply_doc(ghost, sent["call"]), 2)
+            await self.directory.receive("remote", reply_doc(ghost, sent["call"]))
         # A reply to a call that was never made, and one from another computer than the call went to.
         with self.assertRaisesRegex(MeshError, "No such call"):
-            await self.directory.receive("remote", reply_doc(system, "a" * 32), 2)
+            await self.directory.receive("remote", reply_doc(system, "a" * 32))
         with self.assertRaisesRegex(MeshError, "registration changed"):
-            await self.directory.receive("other", reply_doc(system, sent["call"]), 2)
+            await self.directory.receive("other", reply_doc(system, sent["call"]))
         # A reply for a call of another caller is not the caller's.
         with self.assertRaisesRegex(MeshError, "No such call"):
-            await self.directory.receive("remote", reply_doc(system, sent["call"], self.target), 2)
+            await self.directory.receive("remote", reply_doc(system, sent["call"], self.target))
         # A second reply to the same call changes nothing.
         before = self.store.asked_get(self.source["address"], sent["call"])["reply"]
-        await self.directory.receive("remote", reply_doc(system, sent["call"], ok=False), 2)
+        await self.directory.receive("remote", reply_doc(system, sent["call"], ok=False))
         self.assertEqual(self.store.asked_get(self.source["address"], sent["call"])["reply"], before)
         self.assertEqual(len([m for m in self.store.inbox(self.source["id"], 50) if m["sender"] == "call@remote"]), 1)
 
-    async def test_the_proof_is_only_given_for_a_call_that_was_sent_to_the_asking_computer(self):
-        await self.link()
-        here, key = self.directory, self.source["address"]
-        request = content.validate({"call": {"action": "call", "id": "b" * 32, "caller": {"address": key}, "interface": "demo",
-                                             "method": "mark", "params": {}}})["call"]
-        here.store.asked_add(key, request["id"], self.source["id"], "remote", "call", "", "demo", "mark",
-                             calling.request_digest(request), "f", "")
-        ask = {"op": "verify-call", "call": request["id"], "caller": request["caller"], "digest": calling.request_digest(request)}
-        self.assertEqual(await here.receive("remote", ask, 2), {"verified": True})
-        for change in ({"digest": "0" * 64}, {"call": "c" * 32}, {"caller": {"address": self.target["address"]}},
-                       {"caller": {"human": True}}, {"caller": "nobody"}, {"call": 5}, {"digest": None}):
-            self.assertEqual(await here.receive("remote", {**ask, **change}, 2), {"verified": False}, change)
-        # Another computer than the one the call went to learns nothing.
-        self.assertEqual(await here.receive("third", ask, 2), {"verified": False})
-
     async def test_the_user_and_agents_are_told_apart_and_a_stranger_is_refused(self):
-        self.offer((self.tool(), {"callers": "local"}))
+        self.offer((self.tool(), {}))
         await self.link()
         here = {"op": "call", "host": "here", "interface": "demo", "method": "echo", "params": {"word": "x"}}
         self.callers["stranger"] = agent_caller("stranger", 555)
@@ -650,8 +577,8 @@ class Wiring(Case):
         reply = await self.until(lambda: self.store.asked_get("human", sent["call"])["reply"])
         self.assertTrue(json.loads(reply)["ok"])
         self.assertEqual((await self.directory.command({"op": "call_result", "id": sent["call"]}, Caller()))["result"], {"word": "x"})
-        with self.assertRaisesRegex(MeshError, "No such call"):
-            await self.run_as("lead", "call_result", id=sent["call"])
+        # The call ID is the only handle: an agent that has it reads the reply too.
+        self.assertEqual((await self.run_as("lead", "call_result", id=sent["call"]))["result"], {"word": "x"})
 
     async def test_calls_to_a_computer_that_is_gone_or_offers_nothing_fail_at_once(self):
         await self.link()
@@ -673,7 +600,7 @@ class Wiring(Case):
         self.assertIn("offline", reply["error"]["message"])
 
     async def test_the_same_id_is_the_same_call_and_another_request_with_it_is_refused(self):
-        self.offer((self.tool(), {"callers": "linked"}))
+        self.offer((self.tool(), {}))
         await self.link()
         first = await self.ask(id="retry-1")
         again = await self.ask(id="retry-1")
@@ -690,7 +617,7 @@ class Wiring(Case):
         big = {"call": "a" * 32, "ok": True, "result": "x" * 300000}
         with self.assertRaises(MeshError):
             content.validate({"reply": big})
-        self.offer((self.tool(), {"callers": "linked"}))
+        self.offer((self.tool(), {}))
         await self.remote.offers.ensure()
         await self.remote.calls.send_reply({"address": self.source["address"], "host": "here"}, self.source["address"], big)
         await self.until(lambda: self.store.asked_get(self.source["address"], "a" * 32) is None or True)
@@ -923,7 +850,7 @@ class Messages(unittest.TestCase):
             "interfaces": [{"host": "b", "online": True, "interfaces": [{"name": "demo", "description": hostile, "methods": 2}],
                             "errors": [{"entry": hostile, "error": hostile}]}, {"host": "c", "online": False, "error": hostile,
                                                                                 "interfaces": [{"name": "x", "methods": 1}]}],
-            "interface": {"host": "b", "name": "demo", "description": hostile, "callers": "linked", "command": ["x", hostile],
+            "interface": {"host": "b", "name": "demo", "description": hostile, "command": ["x", hostile],
                           "methods": [{"name": "m", "timeout": 20, "description": hostile, "params": [
                               {"name": "p", "type": "enum", "values": [hostile], "required": False, "default": hostile}]}]},
             "calls": [{"time": 1.0, "caller": hostile, "interface": "demo", "method": "m", "verdict": "allowed", "status": "done",
@@ -941,7 +868,6 @@ class Messages(unittest.TestCase):
         self.assertIn('"a b"', ready)
         self.assertIn("Nothing was started", ready)
         self.assertIn("no way", human.view("call", {"call": "a", "ok": False, "error": {"code": "failed", "message": "no way"}}))
-
 
 def fleet_is_system(entry):
     from rexbackend.mesh import fleet

@@ -441,17 +441,13 @@ class Directory:
         return {"op": op, "from": source["address"], "source": source["id"],
                 "to": target["address"], "target": target["id"], **args}
 
-    async def receive(self, origin, doc, hops=None):
-        """The peer protocol deliberately cannot join, leave, run commands or change a mailbox. hops is how many
-        computers the request crossed with both ends (2: it came over a direct link)."""
+    async def receive(self, origin, doc):
+        """The peer protocol deliberately cannot join, leave, run commands or change a mailbox."""
         op = doc.get("op")
         if op == "machine":
             return await self.machines.get(self.host)
         if op == "verify-dispatch":
             return self.dispatch.verify(origin, doc)
-        # Whether this computer sent this call. Only the computer that the call went to gets an answer.
-        if op == "verify-call":
-            return self.calls.confirm(origin, doc)
         # What this computer publishes to the others: the read request that repairs the registry.
         if op == "interfaces":
             await self.offers.ensure()
@@ -491,7 +487,7 @@ class Directory:
         if op == "mail" and (notice.is_system(target) or not fleet.is_system(target)):
             payload = content.validate(doc["content"])
         if set(payload) & content.CALL_KEYS:
-            return self.incoming(origin, hops, source, target, doc, ident, payload)
+            return self.incoming(origin, source, target, doc, ident, payload)
         if fleet.is_system(target):
             raise MeshError("This sender takes no mail.")
         if channel is not None and name(channel, "channel") not in target["channels"]:
@@ -508,13 +504,13 @@ class Directory:
             self.store.used(channel)
         return {"status": "received"}
 
-    def incoming(self, origin, hops, source, target, doc, ident, payload):
+    def incoming(self, origin, source, target, doc, ident, payload):
         """A message that carries a call or a reply. Calls go to the system member of this computer, replies to the
         agent that called, or to the system member for the user."""
         if "call" in payload:
             if not notice.is_system(target):
                 raise MeshError("Calls are sent to call@HOST.")
-            return self.calls.incoming(origin, hops, source, doc, ident, payload["call"])
+            return self.calls.incoming(origin, source, doc, ident, payload["call"])
         return self.calls.reply_in(origin, source, target, ident, payload["reply"])
 
     def register_fleet(self):
@@ -548,10 +544,10 @@ class Directory:
         who, _ = self.who(args, caller)
         op = args["op"]
         if op == "calls":
-            return self.offers.audit(args, who)
+            return self.offers.audit(args)
         if op == "interface":
             return await self.offers.detail(args, who)
-        return await self.offers.listing(args, who)
+        return await self.offers.listing(args)
 
     def register_system(self, member):
         """A system sender of this computer, on demand. It is in the roster, so other computers accept its messages and

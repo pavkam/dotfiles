@@ -12,9 +12,8 @@ output, and the reply follows the design's table (package() below):
   another exit and no JSON         {"ok": false, "error": {"code": "failed", "message": last line of standard error
                                    (300 characters), or the default text}, "exit": N}
 
-More codes: refused (unknown interface or method, a caller who may not call, bad or too large parameters, a busy
-method or computer, a rate limit, a call ID in use: one text, and for an unknown method and a caller who may not call
-the same text), timeout, cancelled, lost (the daemon stopped during the call), result_too_large (more than 256 KiB of
+More codes: refused (unknown interface or method, bad or too large parameters, a busy method or computer, a call ID
+in use), timeout, cancelled, lost (the daemon stopped during the call), result_too_large (more than 256 KiB of
 output or JSON; the whole output stays in the log) and limit (killed for more than 256 MiB of output). A process
 that the system ended has a negative exit and the message "the tool was ended by signal N". Every reply also has call,
 interface, method and seconds, and is plain JSON. Standard error is never in a reply: it is in the log.
@@ -27,7 +26,7 @@ interface, method and seconds, and is plain JSON. Standard error is never in a r
                       replies is the wiring's job: nothing is sent from here.
 
   accept(caller, interface, method, params=None, call_id=None, dry_run=False) -> dict   (synchronous, fast, never raises)
-      Checks the rules, the parameters and the limits, writes the audit row and the receipt BEFORE anything starts, and
+      Checks the parameters and the limits, writes the audit row and the receipt BEFORE anything starts, and
       starts the process as a task of the running event loop (call it from the loop). It answers at once:
         {"call": ID, "interface", "method", "status": "running", "new": True}     started just now
         {"call": ID, ..., "status": "running", "new": False}                      a repeat of a call that still runs
@@ -37,26 +36,25 @@ interface, method and seconds, and is plain JSON. Standard error is never in a r
       A repeat is the same ID from the same caller with the same interface, method and parameters (for seven days). It
       never starts a second process. The same ID with other arguments is refused. call_id None makes a fresh ID.
   await wait(caller, call_id) -> reply
-      The final reply of an accepted call: waits for the end of a running one, or returns the stored reply. The wiring
+      The final reply of a call that this caller made: waits for the end of a running one, or returns the stored reply. The wiring
       does `ack = invoker.accept(...)`, answers its request, then sends `await invoker.wait(caller, ID)` onwards as the
       reply message. A task that is cancelled while it waits does not stop the call.
   await call(caller, interface, method, params=None, call_id=None, dry_run=False) -> reply
       accept() and wait() in one: runs the method and returns the final reply (a refusal is a reply too, with ok false).
-  status(caller, call_id, logs=False) -> dict   call, interface, method, status ("running", "done" or the error code),
+  status(call_id, logs=False) -> dict   call, interface, method, status ("running", "done" or the error code),
                                                  exit, started, ended, seconds, host, the last lines of the log as
                                                  tail (or up to 1 MiB as log with logs), log_truncated, and the final
                                                  reply under "reply" once it ended
-  result(caller, call_id) -> dict               the stored final reply, or {"call", "interface", "method", "status":
+  result(call_id) -> dict               the stored final reply, or {"call", "interface", "method", "status":
                                                  "running"} while the call runs (for `mesh call --result`)
-  await cancel(caller, call_id) -> dict         kills the process group of a running call; its state
+  await cancel(call_id) -> dict         kills the process group of a running call; its state
   calls(filters=None) -> [row]                  the audit record, oldest first: since, caller, interface, limit
   await housekeeping()                          call at start and every few minutes: retention, lost calls' on_lost
   await shutdown()                              end what runs; call when the daemon stops. Those calls stay recorded as
                                                 running, so that the next start reports them lost through on_lost
 
-status, result, cancel and wait raise Refused("No such call.") unless the caller made the call or is the user (a
-human; one from another computer only where the interface lets that human call, or when the human made it). The same text
-for an unknown ID. Invalid calls never raise: they are replies.
+status, result and cancel take the call ID and nothing else: whoever has it may read or cancel the call. They raise
+Refused("No such call.") for an unknown ID. Invalid calls never raise: they are replies.
 
 Calls, logs and receipts are kept seven days. A call that was running when the daemon went away is lost.
 """
@@ -83,7 +81,6 @@ LOG = 1024 * 1024
 # The log is cut to its newest megabyte whenever it has grown to twice that.
 COMPACT = 2 * LOG
 MAX_OUTPUT = 256 * 1024 * 1024
-REFUSALS_PER_HOUR = 200
 MAX_JOBS = 16
 KEEP = 7 * 86400
 TERM_GRACE = 2.0
@@ -202,6 +199,7 @@ class Job:
         self.reason = ""
         self.task = None
         self.log = None
+        self.interrupted = False
         # The first RESULT_MAX + 1 bytes of standard output, and how much there was in all.
         self.out = bytearray()
         self.out_total = 0
@@ -259,6 +257,7 @@ class Invoker:
         self.folder = Path(home) / "jobs"
         self.folder.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.active = {}
+        self.closing = False
         # This daemon did not start what the database says is still running. Tell those callers once housekeeping runs.
         self.lost = []
         for row in store.jobs_lost():
@@ -285,10 +284,8 @@ class Invoker:
 
     def refusal(self, who, cid, fingerprint, interface, method, raw, reason, shown=None):
         """The reply to a call that is not let through, and its audit row. reason is for the record, shown for the caller."""
-        # A caller that keeps being refused cannot fill the audit: past the limit it is still refused, unrecorded.
-        if self.store.refused_count(who, time.time() - 3600) < REFUSALS_PER_HOUR:
-            self.store.call_add(who, cid, fingerprint, str(interface)[:64], str(method)[:64], cut(raw),
-                                "refused: " + reason, status="refused")
+        self.store.call_add(who, cid, fingerprint, str(interface)[:64], str(method)[:64], cut(raw), "refused: " + reason,
+                            status="refused")
         reply = self.reply(cid, str(interface)[:64], str(method)[:64], 0, error=("refused", shown or reason))
         return {"call": cid, "interface": reply["interface"], "method": reply["method"], "status": "refused", "new": False,
                 "reply": reply}
@@ -313,9 +310,6 @@ class Invoker:
             found = catalog.find(interface, method)
         except interfaces.InterfaceError:
             return refuse("no such interface or method", GONE)
-        verdict = catalog.allows(caller, interface, self.host)
-        if verdict is not True:
-            return refuse("not allowed: " + verdict, GONE)
         iface = found.interface
         if len(json.dumps(raw, default=str).encode()) > PARAMS_MAX:
             return refuse("parameters too large", f"The parameters are larger than {PARAMS_MAX // 1024} KiB.")
@@ -325,8 +319,9 @@ class Invoker:
             except interfaces.InterfaceError as error:
                 return refuse(f"invalid: {error}", str(error))
             self.store.call_add(who, cid, fingerprint, interface, method, cut(raw), "dry-run", status="ready")
-            return {"call": cid, "interface": interface, "method": method, "ok": True, "status": "ready", "params": shown,
-                    "timeout": found.timeout}
+            ready = {"call": cid, "interface": interface, "method": method, "ok": True, "status": "ready", "params": shown,
+                     "timeout": found.timeout}
+            return ready
         if cid:
             row = self.store.call_find(who, cid)
             if row:
@@ -346,9 +341,6 @@ class Invoker:
         if running >= found.max_running:
             return refuse("method busy", f"{interface}.{method} is running {running} call{'s' if running != 1 else ''} "
                                          f"already, the most it allows at once. Try again later.")
-        if self.store.call_count(interface, time.time() - 3600) >= iface.limit:
-            return refuse("rate limit", f"{interface} has taken {iface.limit} calls in the last hour, its limit. "
-                                        "Try again later.")
         argv = [*iface.command, "--call", found.name]
         ident = new_id()
         # The record comes first: a crash from here on never lets a repeat start a second process.
@@ -379,7 +371,9 @@ class Invoker:
         return await self.wait(caller, ack["call"])
 
     async def wait(self, caller, call_id):
-        row, _ = self.readable(caller, call_id)
+        row = self.store.call_find(interfaces.caller_key(caller), call_id) if isinstance(call_id, str) else None
+        if row is None:
+            row, _ = self.readable(call_id)
         job = self.active.get(row["job"])
         if job:
             await asyncio.wait({job.task})
@@ -413,11 +407,6 @@ class Invoker:
         try:
             self.conclude(job, method, out, None)
             if job.stop.is_set():
-                return
-            # The rule counts again right before the process starts.
-            verdict = self.catalog().allows(job.caller, method.interface.name, self.host)
-            if verdict is not True:
-                out.fail("refused", "The caller may not call this method any more.")
                 return
             # Nothing of the caller is in the environment. The call itself is on standard input.
             env = {"PATH": search_path(), "HOME": str(Path.home()), "LANG": language(), "TMPDIR": str(scratch),
@@ -554,6 +543,7 @@ class Invoker:
             shown = out.code if out.error[0] == "failed" else None
             reply = self.reply(*name, seconds, error=out.error, detail=out.detail, code=shown)
             status = out.error[0]
+        job.interrupted = out.interrupted
         if not out.interrupted:
             dropped = job.log.dropped if job.log else 0
             self.store.job_finish(job.ident, status, out.code, dropped)
@@ -572,19 +562,11 @@ class Invoker:
             return []
         return [line[:LINE] for line in raw.decode(errors="replace").splitlines()[-lines:]]
 
-    def readable(self, caller, call_id):
-        """The call and job rows of a call this caller may read, or Refused. The same text for every other case."""
-        who = interfaces.caller_key(caller)
-        human = interfaces.is_human(caller)
-        row = None
-        if isinstance(call_id, str) and ID.fullmatch(call_id):
-            row = self.store.call_lookup(call_id) if human else self.store.call_find(who, call_id)
+    def readable(self, call_id):
+        """The call and job rows of a call by its ID, or Refused. The ID is the only handle there is."""
+        row = self.store.call_lookup(call_id) if isinstance(call_id, str) and ID.fullmatch(call_id) else None
         job = self.store.job_get(row["job"]) if row and row["job"] else None
         if not job:
-            raise Refused(NO_CALL)
-        # A user on another computer reads what only that user's own calls or this interface's rule lets through.
-        if human and row["caller"] != who and caller.get("host") not in (None, self.host) \
-                and self.catalog().allows(caller, row["interface"], self.host) is not True:
             raise Refused(NO_CALL)
         return row, job
 
@@ -608,24 +590,24 @@ class Invoker:
         out["log_truncated"] = bool(dropped)
         return out
 
-    def status(self, caller, call_id, logs=False):
-        row, job = self.readable(caller, call_id)
+    def status(self, call_id, logs=False):
+        row, job = self.readable(call_id)
         return self.view(row, job, logs)
 
-    def result(self, caller, call_id):
-        row, job = self.readable(caller, call_id)
+    def result(self, call_id):
+        row, job = self.readable(call_id)
         if job["status"] == "running" or not row["answer"]:
             return {"call": job["cid"], "interface": job["interface"], "method": job["method"], "status": "running"}
         return json.loads(row["answer"])
 
-    async def cancel(self, caller, call_id):
-        row, job = self.readable(caller, call_id)
+    async def cancel(self, call_id):
+        row, job = self.readable(call_id)
         live = self.active.get(job["id"])
         if live:
             live.reason = live.reason or "cancelled"
             live.stop.set()
             await asyncio.wait({live.task}, timeout=TERM_GRACE + 8)
-            row, job = self.readable(caller, call_id)
+            row, job = self.readable(call_id)
         return self.view(row, job)
 
     def calls(self, filters=None):
@@ -645,17 +627,18 @@ class Invoker:
             if JOB.fullmatch(path.name) and path.name not in known and path.stat().st_mtime < time.time() - 3600:
                 shutil.rmtree(path, ignore_errors=True)
 
-    async def tell(self, who, reply):
+    async def tell(self, who, reply, patience=10):
         if not self.on_lost:
             return
         try:
             result = self.on_lost(who, reply)
             if inspect.isawaitable(result):
-                await asyncio.wait_for(result, 10)
+                await asyncio.wait_for(result, patience)
         except Exception:
             logging.exception("mesh call notification failed")
 
     async def shutdown(self):
+        self.closing = True
         tasks = []
         for job in list(self.active.values()):
             job.reason = job.reason or "shutdown"

@@ -1,4 +1,4 @@
-"""Mesh interfaces: the tools and their schemas, the config.yaml entries, caller rules, parameters and the payload of a call."""
+"""Mesh interfaces: the tools and their schemas, the config.yaml entries, parameters and the payload of a call."""
 import json
 import os
 import stat
@@ -68,13 +68,13 @@ class Examples(Base):
         for name in ("downloads", "files"):
             self.assertTrue(os.stat(EXAMPLES / name).st_mode & stat.S_IXUSR, name)
         config = {"mesh": {"interfaces": [
-            {"command": str(EXAMPLES / "downloads"), "callers": "linked", "vars": {"dir": "~/Downloads/mesh"}},
+            {"command": str(EXAMPLES / "downloads"), "vars": {"dir": "~/Downloads/mesh"}},
             {"command": [str(EXAMPLES / "files")], "vars": {"dir": "/tmp"}}]}}
         catalog = load(config)
         self.assertEqual(catalog.errors, [])
         self.assertEqual(catalog.names(), ["downloads", "files"])
-        self.assertEqual(catalog.summary(), [{"name": "downloads", "description": "Download files onto this computer", "methods": 2}])
-        self.assertEqual([i["name"] for i in catalog.summary(remote=False)], ["downloads", "files"])
+        self.assertEqual([i["name"] for i in catalog.summary()], ["downloads", "files"])
+        self.assertEqual(catalog.summary()[0], {"name": "downloads", "description": "Download files onto this computer", "methods": 2})
         fetch = catalog.find("downloads", "fetch")
         self.assertEqual((fetch.timeout, fetch.max_running), (3600, 1))
         self.assertEqual(catalog.find("downloads", "list").timeout, 10)
@@ -85,24 +85,21 @@ class Examples(Base):
         self.assertEqual(catalog.interface("downloads").vars["dir"], str(self.home / "Downloads/mesh"))
         self.assertEqual(check_tool(str(EXAMPLES / "files"))["interface"]["vars"], ["dir"])
 
-    def test_the_public_catalog_holds_no_command_no_variable_no_folder_and_no_rule(self):
+    def test_the_public_catalog_holds_no_command_no_variable_and_no_folder(self):
         catalog = load({"mesh": {"interfaces": [
-            {"command": str(EXAMPLES / "downloads"), "callers": "linked", "vars": {"dir": "/secret/place"}},
-            {"command": str(EXAMPLES / "files"), "callers": "linked", "vars": {"dir": "/secret/other"}}]}})
+            {"command": str(EXAMPLES / "downloads"), "vars": {"dir": "/secret/place"}},
+            {"command": str(EXAMPLES / "files"), "vars": {"dir": "/secret/other"}}]}})
+        self.assertEqual([i["name"] for i in catalog.public()], ["downloads", "files"])
         text = json.dumps(catalog.public())
-        for hidden in ("/secret", "linked", "command", '"vars"', str(EXAMPLES), "callers", "ok_codes", "notify", "plugins",
-                       "direct", '"mode"', '"result"'):
+        for hidden in ("/secret", "command", '"vars"', str(EXAMPLES), "callers", "ok_codes", "notify", "plugins", "direct",
+                       "max_per_hour", "confirm", "optional_vars", '"mode"', '"result"'):
             self.assertNotIn(hidden, text, hidden)
         local = json.dumps(catalog.describe_local())
-        for shown in (str(EXAMPLES / "downloads"), "linked", '"direct": false', '"vars": ["dir"]'):
+        for shown in (str(EXAMPLES / "downloads"), '"vars": ["dir"]'):
             self.assertIn(shown, local)
         self.assertNotIn("/secret", local)
-
-    def test_a_local_interface_is_not_in_what_others_see(self):
-        catalog = load({"mesh": {"interfaces": [{"command": str(EXAMPLES / "files"), "vars": {"dir": "/tmp"}}]}})
-        self.assertEqual((catalog.summary(), catalog.public()), ([], []))
-        [local] = catalog.describe_local()
-        self.assertEqual((local["command"], local["callers"], local["vars"]), ([str(EXAMPLES / "files")], "local", ["dir"]))
+        for hidden in ("callers", "direct", "max_per_hour", "confirm"):
+            self.assertNotIn(hidden, local)
 
 
 class Tools(Base):
@@ -253,7 +250,7 @@ class Tools(Base):
     def test_the_offered_methods_can_be_a_subset(self):
         command = self.tool({"a": {}, "b": {}})
         catalog = self.entries({"command": command, "methods": ["b"]})
-        self.assertEqual(catalog.summary(remote=False)[0]["methods"], 1)
+        self.assertEqual(catalog.summary()[0]["methods"], 1)
         self.assertEqual(catalog.find("demo", "b").name, "b")
         with self.assertRaises(InterfaceError):
             catalog.find("demo", "a")
@@ -287,25 +284,17 @@ class Tools(Base):
 
     def test_entry_fields(self):
         command = self.tool()
-        for entry in ({"callers": "everybody"}, {"callers": {}}, {"callers": {"hosts": "laptop"}}, {"callers": {"humans": True}},
-                      {"callers": {"agents": ["a b"]}}, {"callers": {"hosts": ["Lap top"]}}, {"max_per_hour": 0}, {"max_per_hour": "many"},
-                      {"vars": ["a"]}, {"vars": {"a b": "c"}}, {"vars": {"a": "x\ny"}}, {"methods": []},
-                      {"direct": "yes"}, {"direct": 1}, {"direct": "true"}):
+        for entry in ({"vars": ["a"]}, {"vars": {"a b": "c"}}, {"vars": {"a": "x\ny"}}, {"methods": []}):
             self.assertEqual(len(self.entries({"command": command, **entry}).errors), 1, entry)
-        found = self.entries({"command": command, "max_per_hour": 5, "callers": {"hosts": ["laptop"], "human": True}})
-        self.assertEqual((found.errors, found.interface("demo").limit), ([], 5))
-        self.assertEqual(self.entries({"command": command}).interface("demo").limit, 60)
+        found = self.entries({"command": command, "methods": ["go"], "vars": {"a": "b"}})
+        self.assertEqual(found.errors, [])
 
-    def test_direct_is_a_flag_of_the_entry_and_false_by_default(self):
+    def test_callers_direct_and_max_per_hour_are_unknown_keys_like_any_other(self):
         command = self.tool()
-        plain, strict = self.catalog(command), self.catalog(command, direct=True)
-        self.assertEqual((plain.direct("demo"), strict.direct("demo")), (False, True))
-        self.assertIs(strict.direct("nothing"), False)
-        self.assertIs(strict.direct(None), False)
-        self.assertEqual((plain.describe_local()[0]["direct"], strict.describe_local()[0]["direct"]), (False, True))
-        self.assertEqual(self.catalog(command, direct=False).direct("demo"), False)
-        self.assertNotIn("direct", json.dumps(self.catalog(command, callers="linked", direct=True).public()))
-        self.assertIn("direct must be true or false", self.problem(command, direct="yes"))
+        for key, value in (("callers", "linked"), ("callers", {"hosts": ["laptop"]}), ("direct", True), ("max_per_hour", 5),
+                           ("confirm", "human"), ("anything", 1)):
+            problem = self.problem(command, **{key: value})
+            self.assertEqual(problem, f"unknown field '{key}' (expected command, methods, vars)")
 
     def test_the_command_is_a_program_or_a_list_and_never_a_shell_line(self):
         python = sys.executable
@@ -451,12 +440,11 @@ class Reloading(Base):
         block = text[text.index("#   interfaces:"):text.index("#   openclaw:")]
         lines = ["mesh:"] + [line[1:] for line in block.splitlines()]
         entries = settings.parse_yaml("\n".join(lines) + "\n")["mesh"]["interfaces"]
-        self.assertEqual(list(entries[0]), ["command", "callers", "direct", "vars", "methods", "max_per_hour"])
-        self.assertIs(entries[0]["direct"], False)
+        self.assertEqual(list(entries[0]), ["command", "vars", "methods"])
         self.assertEqual(entries[0]["vars"], {"dir": "~/Downloads/mesh"})
         self.assertEqual(entries[0]["methods"], ["fetch", "list"])
         parsed = settings.parse_yaml("mesh:\n  interfaces:\n    - command: [python3, ~/Work/tools/build.py]\n"
-                                     "      callers: {hosts: [laptop], agents: ['release-*']}\n      methods: [run, status]\n")
+                                     "      methods: [run, status]\n")
         self.assertEqual(parsed["mesh"]["interfaces"][0]["command"], ["python3", "~/Work/tools/build.py"])
 
     def test_interfaces_must_be_a_list(self):
@@ -486,6 +474,9 @@ class Reloading(Base):
         failing = self.script("import sys\nprint('no database', file=sys.stderr)\nsys.exit(4)\n")
         [problem] = settings.problems({"mesh": {"interfaces": [{"command": failing}]}})
         self.assertEqual(problem, f"mesh.interfaces {' '.join(failing)}: --schema exited with code 4: no database")
+        for key in ("callers", "direct", "max_per_hour"):
+            [old] = settings.problems({"mesh": {"interfaces": [{"command": self.tool(), key: "linked"}]}})
+            self.assertTrue(old.endswith(f"unknown field '{key}' (expected command, methods, vars)"), old)
         self.assertEqual(settings.problems({"mesh": {"interfaces": "x"}}), ["mesh.interfaces must be a list of entries"])
         self.assertEqual(settings.problems({"mesh": {"autostart": "yes please"}}), ["mesh.autostart must be true or false"])
         self.assertEqual(settings.problems({"mesh": {"autostart": False, "interfaces": []}}), [])
@@ -674,6 +665,42 @@ class Parameters(Base):
         self.assertIn("must stay inside", self.problem(command))
 
 
+class Schemas(Base):
+    """What a schema and a method may say: nothing about who may call, or approvals, or optional variables."""
+
+    def test_approval_fields_are_unknown_fields_of_a_method(self):
+        for word, value in (("confirm", "human"), ("confirm_minutes", 5), ("mode", "auto"), ("approve", True)):
+            self.assertIn(f"unknown field '{word}'", self.problem(self.tool({"go": {"description": "Go", word: value}})))
+        method = self.go(params={"confirm": {"type": "string"}, "mode": {"type": "enum", "values": ["a"]}})
+        self.assertEqual(method.validate({"confirm": "no", "mode": "a"}), {"confirm": "no", "mode": "a"})
+        self.assertNotIn("confirm", method.public())
+
+    def test_optional_vars_are_an_unknown_field_of_the_schema(self):
+        self.assertIn("unknown field 'optional_vars'", self.problem(self.tool(optional_vars=["flag"]), vars={"flag": True}))
+
+    def test_a_variable_may_be_true_or_false_and_other_kinds_are_refused(self):
+        found = self.catalog(self.tool(vars=["a", "b"]), vars={"a": True, "b": False})
+        self.assertEqual({k: v for k, v in found.interface("demo").vars.items()}, {"a": True, "b": False})
+        body = json.loads(found.find("demo", "go").payload({}, found.interface("demo").vars, agent("a"), "c"))
+        self.assertEqual(body["vars"], {"a": True, "b": False})
+        for bad in ([1], {"x": 1}, None, 1.5):
+            self.assertIn("variable 'a'", self.problem(self.tool(vars=["a"]), vars={"a": bad}))
+
+    def test_only_the_variables_the_schema_lists_reach_the_tool(self):
+        found = self.catalog(self.tool(vars=["dir"]), vars={"dir": "/x", "other": "never"})
+        body = json.loads(found.find("demo", "go").payload({}, found.interface("demo").vars, agent("a"), "c1"))
+        self.assertEqual(body["vars"], {"dir": "/x"})
+        self.assertEqual(found.interface("demo").describe()["vars"], ["dir"])
+        self.assertNotIn("optional_vars", found.interface("demo").describe())
+
+    def test_the_example_downloads_tool_is_plain(self):
+        found = self.catalog(str(EXAMPLES / "downloads"), vars={"dir": "/tmp"})
+        self.assertEqual(found.interface("downloads").needs, {"dir"})
+        text = (EXAMPLES / "downloads").read_text()
+        for gone in ("allow_private", "optional_vars", "ipaddress", "getaddrinfo"):
+            self.assertNotIn(gone, text)
+
+
 class Payload(Base):
     def test_the_tool_reads_the_call_params_vars_and_caller_as_json(self):
         command = self.tool({"go": {"params": {"a": {"type": "string", "required": True}, "b": {"type": "integer", "default": 2}}}},
@@ -702,67 +729,11 @@ class Payload(Base):
 
 
 class Callers(Base):
-    def allows(self, rule, caller, host=HERE, **entry):
-        catalog = self.catalog(callers=rule, **entry) if rule is not None else self.catalog()
-        return catalog.allows(caller, "demo", host)
-
-    def test_local_is_the_default_and_means_this_computer(self):
-        self.assertIs(self.allows(None, agent("a", HERE)), True)
-        self.assertIs(self.allows("local", agent("a", "Here")), True)
-        self.assertIs(self.allows("local", HUMAN), True)
-        self.assertNotEqual(self.allows("local", agent("a", "laptop")), True)
-        self.assertNotEqual(self.allows(None, {"human": True, "host": "laptop"}), True)
-        self.assertIs(self.allows("local", {"human": True, "host": HERE}), True)
-
-    def test_linked_is_every_registered_agent_and_the_user(self):
-        self.assertIs(self.allows("linked", agent("a", "laptop")), True)
-        self.assertIs(self.allows("linked", agent("a", HERE)), True)
-        self.assertIs(self.allows("linked", HUMAN), True)
-        self.assertIs(self.allows("linked", {"human": True, "host": "laptop"}), True)
-
-    def test_hosts_and_agents_narrow_it(self):
-        rule = {"hosts": ["Laptop"], "agents": ["release-*"]}
-        self.assertIs(self.allows(rule, agent("release-1", "laptop")), True)
-        self.assertIs(self.allows(rule, agent("RELEASE-x", "laptop")), True)
-        self.assertNotEqual(self.allows(rule, agent("build-1", "laptop")), True)
-        self.assertNotEqual(self.allows(rule, agent("release-1", "desktop")), True)
-        self.assertNotEqual(self.allows(rule, agent("release-1", HERE)), True)
-        self.assertNotEqual(self.allows(rule, HUMAN), True)
-        self.assertIs(self.allows({"hosts": ["laptop"]}, agent("anything", "laptop")), True)
-        self.assertNotEqual(self.allows({"hosts": ["laptop"]}, agent("anything", "desktop")), True)
-        self.assertIs(self.allows({"agents": ["ci-*"]}, agent("ci-7", "anywhere")), True)
-        self.assertNotEqual(self.allows({"agents": ["ci-*"]}, agent("xci-7", "anywhere")), True)
-        self.assertNotEqual(self.allows({"agents": ["ci"]}, agent("ci-7", "anywhere")), True)
-
-    def test_a_pattern_with_an_at_sign_matches_the_address(self):
-        rule = {"agents": ["ci-*@laptop", "ops@*"]}
-        self.assertIs(self.allows(rule, agent("ci-1", "laptop")), True)
-        self.assertIs(self.allows(rule, agent("ops", "other")), True)
-        self.assertNotEqual(self.allows(rule, agent("ci-1", "other")), True)
-        self.assertNotEqual(self.allows(rule, agent("ops2", "other")), True)
-        self.assertNotEqual(self.allows({"agents": ["a.b"]}, agent("axb", "h")), True)
-        self.assertIs(self.allows({"agents": ["a.b"]}, agent("a.b", "h")), True)
-
-    def test_the_user_needs_to_be_named(self):
-        self.assertIs(self.allows({"human": True}, HUMAN), True)
-        self.assertIs(self.allows({"human": True}, {"human": True, "host": "laptop"}), True)
-        self.assertNotEqual(self.allows({"human": True}, agent("a", HERE)), True)
-        self.assertNotEqual(self.allows({"hosts": ["laptop"]}, HUMAN), True)
-        self.assertNotEqual(self.allows({"human": False, "hosts": ["laptop"]}, HUMAN), True)
-
-    def test_a_malformed_caller_is_refused_everywhere(self):
+    def test_a_malformed_caller_has_no_key(self):
         for caller in (None, {}, "a@b", [], {"human": "yes"}, {"human": 1}, {"address": "nobody"}, {"address": "a@b@c"},
                        {"address": "a@b", "host": "other"}, {"address": "a@b", "agent": "x"}, {"address": 5},
                        {"human": True, "host": "bad host"}, {"human": True, "host": 5}):
-            for rule in ("local", "linked", {"human": True}, {"agents": ["*"]}):
-                self.assertNotEqual(self.allows(rule, caller), True, (caller, rule))
-            self.assertEqual(caller_key(caller), "?")
-
-    def test_a_reason_is_text_and_an_unknown_interface_is_a_reason_too(self):
-        catalog = self.catalog()
-        self.assertIsInstance(catalog.allows(agent("a", "laptop"), "demo", HERE), str)
-        self.assertEqual(catalog.allows(HUMAN, "nothing", HERE), "No such interface.")
-        self.assertEqual(catalog.allows(HUMAN, None, HERE), "No such interface.")
+            self.assertEqual(caller_key(caller), "?", caller)
 
     def test_caller_keys(self):
         self.assertEqual(caller_key(agent("a", "Laptop")), "a@laptop")

@@ -13,7 +13,7 @@ import time
 
 from . import UNKNOWN, MeshError, Refused, Unreachable, text
 from . import interfaces, notice
-from .interfaces import Catalog, caller_key
+from .interfaces import Catalog
 
 # The most that a computer may publish to the mesh, and the most that one announcement holds.
 MAX_CATALOG = 512 * 1024
@@ -155,7 +155,7 @@ class Offers:
         """Announce the interfaces to the mesh when they are not the ones announced last: registering, a change and
         unregistering are all the same, a new complete list with a higher revision."""
         directory, catalog = self.directory, self.catalog()
-        public = catalog.public(remote=True)
+        public = catalog.public()
         signature = json.dumps(public, sort_keys=True, ensure_ascii=False)
         if signature == self.signature:
             return
@@ -183,7 +183,7 @@ class Offers:
 
     def announced(self):
         """The announcement of this computer, as a peer asks for it."""
-        return {"revision": self.revision, "interfaces": self.catalog().public(remote=True)}
+        return {"revision": self.revision, "interfaces": self.catalog().public()}
 
     def registry(self):
         """Every interface offered on the mesh, by computer: {host: {"online", "revision", "interfaces"}}. A computer
@@ -192,22 +192,27 @@ class Offers:
         found = {host: {"online": host in network.table, "revision": ann["revision"], "interfaces": ann["interfaces"]}
                  for host, ann in network.offers.items() if host != self.directory.host}
         found[self.directory.host] = {"online": True, "revision": self.revision,
-                                      "interfaces": self.catalog().public(remote=True)}
+                                      "interfaces": self.catalog().public()}
         return found
 
-    def method_timeout(self, host, interface, method):
-        """How long a method may run, as its computer announced it. None when the registry has no such method."""
+    def method_info(self, host, interface, method):
+        """One method as its computer announced it, or {}."""
         found = self.registry().get(host)
         for item in found["interfaces"] if found else ():
             if item["name"] == interface:
                 for one in item["methods"]:
-                    if one.get("name") == method and isinstance(one.get("timeout"), (int, float)):
-                        return one["timeout"]
-        return None
+                    if one.get("name") == method:
+                        return one
+        return {}
+
+    def method_timeout(self, host, interface, method):
+        """How long a method may run, as its computer announced it. None when the registry has no such method."""
+        found = self.method_info(host, interface, method).get("timeout")
+        return found if isinstance(found, (int, float)) and not isinstance(found, bool) else None
 
     def summary(self):
-        """What other computers may see of this one: only interfaces that somebody other than the local user may call."""
-        return self.catalog().summary(remote=True)
+        """What other computers see of this one: the name, description and method count of each interface."""
+        return self.catalog().summary()
 
     def status(self):
         """What mesh status adds: the interfaces on offer and the mistakes, under errors as well for the text view.
@@ -224,12 +229,6 @@ class Offers:
         """What is wrong with this computer's own interfaces, one text each, as `settings check` words it."""
         return [f"mesh.interfaces {item['entry']}: {item['error']}" for item in self.catalog().errors]
 
-    def allowed(self, caller, shown):
-        """What this caller may call, of the interfaces shown. The user of this computer sees everything."""
-        if interfaces.is_human(caller):
-            return shown
-        return [item for item in shown if self.catalog().allows(caller, item["name"], self.directory.host) is True]
-
     async def refresh_from(self, host):
         """Ask one computer for its announcement, and keep it. An answer that fails leaves the registry as it is."""
         try:
@@ -242,15 +241,15 @@ class Offers:
         self.directory.network.accept_offer(host, found)
         return found
 
-    def here(self, caller):
+    def here(self):
         catalog = self.catalog()
         row = {"host": self.directory.host, "local": True, "online": True,
-               "interfaces": self.allowed(caller, catalog.summary(remote=False))}
+               "interfaces": catalog.summary()}
         if catalog.errors:
             row["errors"] = [dict(e) for e in catalog.errors]
         return row
 
-    async def listing(self, args, caller):
+    async def listing(self, args):
         """The computers and the interfaces they offer, from this computer's own registry and without a round trip.
         --refresh asks each computer first, --reload reads this computer's tools again."""
         directory = self.directory
@@ -274,7 +273,7 @@ class Offers:
             if chosen and host != chosen:
                 continue
             if host == directory.host:
-                rows.append(self.here(caller))
+                rows.append(self.here())
                 continue
             online = host in directory.network.table
             rows.append({"host": host, "local": False, "online": online,
@@ -294,7 +293,7 @@ class Offers:
             raise MeshError("Name an interface. See mesh interfaces.")
         if host == directory.host:
             catalog = self.catalog()
-            shown = catalog.describe_local() if interfaces.is_human(caller) else self.allowed(caller, catalog.public(remote=False))
+            shown = catalog.describe_local() if interfaces.is_human(caller) else catalog.public()
         else:
             known = self.registry().get(host)
             if not known:
@@ -306,14 +305,12 @@ class Offers:
         online = host in directory.network.table
         return {"host": host, "online": online, **found}
 
-    def audit(self, args, caller):
-        """The calls this computer received. An agent reads its own calls only."""
+    def audit(self, args):
+        """The calls this computer received."""
         filters = {}
         for key in ("caller", "interface"):
             if args.get(key) is not None:
                 filters[key] = text(args[key], key, 128)
         if args.get("since") is not None:
             filters["since"] = moment(args["since"])
-        if not interfaces.is_human(caller):
-            filters["caller"] = caller_key(caller)
         return self.directory.invoker.calls(filters)

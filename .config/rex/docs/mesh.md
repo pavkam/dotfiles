@@ -7,8 +7,15 @@
 | Nodes | Every computer, its capacity and launch rules, the [interfaces](mesh-interfaces.md) it offers to others, and its agents with their purpose, role and unread mail |
 | Channels | Every channel with its agents, its messages of the last day and what it is for. `general` holds everyone and comes last |
 | Traffic | The messages of the last 24 hours between all agents of the mesh, with how far each got. It lists the latest 200 |
+| Interfaces | Every computer that offers [interfaces](mesh-interfaces.md), online or marked Offline, each interface with its purpose and number of methods, and under it the methods. **Enter** on a method opens its call form |
 
-A computer that offers interfaces shows an `N interfaces` count on its row while the pane has room, and lists them below it: name, description and number of methods. Its details (Ctrl+D) list them too, and the errors of its own interface files as warnings. The pane only shows interfaces. Calls go through `mesh call`.
+A computer that offers interfaces shows an `N interfaces` count on its row while the pane has room, and lists them below it: name, description and number of methods. Its details (Ctrl+D) list them too, and the errors of its own interface files as warnings.
+
+**Interfaces** reads `mesh interfaces` while it shows (again on Ctrl+R and when the Nodes overview says that the interfaces of a computer changed) and `mesh interface HOST NAME` for the methods of each interface, once for each version of it. Interfaces start unfolded, and folded from seven interfaces on. Rows are one line at every width.
+
+**Enter** on a method opens its **call form**, a page of its own: one field for each parameter, of the kind of its type (a line, several lines for `text`, a number, yes or no, a list for `enum`), with `*` on the required ones, the defaults in, the description under the field and the time limit above. Only what is obvious is checked here (required, a number and its range, a choice): the destination checks the rest, and its message is shown as it is. **Ctrl+S** or **Run** sends the call, **Tab** and the arrows move between the fields and **Esc** leaves. A command that the pane starts is outside every coding agent, so the call is the user's own (`human`).
+
+The call runs as `mesh call HOST INTERFACE.METHOD --async --json -` with the parameters as one JSON object on standard input. The pane then asks `mesh call --result ID` about once a second, in the background, until a reply comes or the method's timeout and 35 seconds have passed, and shows `waiting (12 s)`. **Esc** or **Ctrl+X** runs `mesh call --cancel ID` and shows the reply of the stopped call. The answer is a scrollable document: the result as pretty JSON and the seconds it took, or the error code, its message, the tool's `detail` as JSON and, for `unavailable` and `refused`, the next step. **Ctrl+C** copies the JSON, **F5** (or **Ctrl+S**) runs the call again with the same values and **Esc** goes back to the form with its values kept.
 
 Below every tab, the last four messages of all computers show when the pane has room for them under the whole tree, or under ten messages in Traffic. They open like the messages in Traffic, and the arrows reach them from the last row above.
 
@@ -21,6 +28,8 @@ Below every tab, the last four messages of all computers show when the pane has 
 | `init.lua` | Rex | The action and its key |
 | `viewer.lua` | Rex | The tabs and the details pane |
 | `model.lua` | Rex | What the pane says about a reply. No reads, no widgets |
+| `calls.lua` | Rex | What a call needs: the fields of a method's form and what they make, the state of a call while it is polled, its answer as a document. No reads, no widgets |
+| `callform.lua` | Rex | The call form and the page of a call, pushed on the pane |
 | `mesh` | Python | The command that agents run, linked to `~/.local/bin/mesh` |
 | `backend/rexbackend/mesh/` | Python ([backend](backend.md)) | The commands and the daemon behind them |
 
@@ -46,7 +55,7 @@ One daemon dials the others through `rex forward`, one forward for each host in 
 
 A computer can offer named interfaces of methods, each a tool of its own that describes itself with `--schema` and runs a call with `--call METHOD`. Other computers and agents find them in the **registry** (`mesh interfaces`, `mesh interface`) and call them with `mesh call`. The design, the tool protocol and the limits are in [Mesh interfaces](mesh-interfaces.md).
 
-- **Calls are messages.** A call is a `call` message to the system member `call@HOST` of the destination, and the answer is a `reply` message back: stored, retried and routed like mail through any number of computers, and shown in Traffic. `call@HOST` is a roster entry like `fleet@HOST`, takes no mail and is left out of lists. The destination asks the caller's computer over the mesh (`verify-call`) whether it really sent the call, applies the `callers` rule (and `direct: true`, which wants a direct link), runs the tool through `invoke` and sends the reply. A waiting `mesh call` gets the reply itself, otherwise an agent finds it in its inbox and the user with `mesh call --result`. The code is in `calls` (both ends), `notice` (the system member and the words), `content` (the `call` and `reply` kinds) and the table `asked` of `store`.
+- **Calls are messages.** A call is a `call` message to the system member `call@HOST` of the destination, and the answer is a `reply` message back: stored, retried and routed like mail through any number of computers, and shown in Traffic. `call@HOST` is a roster entry like `fleet@HOST`, takes no mail and is left out of lists. The destination runs the tool through `invoke` and sends the reply to the sender of the call. A waiting `mesh call` gets the reply itself, otherwise an agent finds it in its inbox and the user with `mesh call --result`. The code is in `calls` (both ends), `notice` (the system member and the words), `content` (the `call` and `reply` kinds) and the table `asked` of `store`. Every computer may call every interface that another offers: see *Access* in [Mesh interfaces](mesh-interfaces.md#access).
 - **The registry** travels in the route table: each computer announces the public description of its interfaces with a revision whenever it changes (`offers` decides, `network` carries it). A route that goes away leaves its interfaces in the registry, offline.
 
 ## Starting at login
@@ -141,7 +150,7 @@ On a pane of another Rex host, the pane shows the mesh from that computer, which
 
 ## Tests
 
-`tests/mesh_spec.lua` covers the pane. `backend/tests/test_mesh*.py` cover the commands, the protocol and the installer. `MESH_TEST_REX=1` adds real Rex servers.
+`tests/mesh_spec.lua` covers the pane, and `tests/mesh_interfaces_spec.lua` its Interfaces tab, the call form and the poll of a call. `backend/tests/test_mesh*.py` cover the commands, the protocol and the installer. `MESH_TEST_REX=1` adds real Rex servers.
 
 ## Questions, files and replies
 

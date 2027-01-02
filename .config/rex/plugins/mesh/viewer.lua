@@ -99,6 +99,9 @@ if rex.args.detail_kind then
   return page:run{ id = "mesh-detail", app = "rex-mesh" }
 end
 
+local calls = assert(loadfile(ui.plugin_dir() .. "calls.lua"))(ui, model)
+local forms = assert(loadfile(ui.plugin_dir() .. "callform.lua"))(ui, model, calls, command)
+
 local width = 80
 local app
 
@@ -110,6 +113,10 @@ end
 local function open_item(item)
   -- A computer's capacity and interfaces open the details of that computer.
   if item.kind == "interface" then return open("node", item.node.host, item.node.host) end
+  -- In the Interfaces tab a method opens its call form, and the rest the details of its computer.
+  if item.kind == "method" then return forms.open(app, item) end
+  if item.kind == "offer" or item.kind == "offer_host" then return open("node", item.host, item.host) end
+  if item.kind == "note" then return end
   open(item.kind == "machine" and "node" or item.kind, item.target or item.id, item.host and model.short(item.target, data.host) or item.label)
 end
 
@@ -131,6 +138,24 @@ local function tree()
   }
 end
 local nodes, channels = tree(), tree()
+
+-- The Interfaces tab: computers, their interfaces and the methods of each. Enter on a method opens its call form.
+local function offer_tree()
+  local view
+  view = ui.tree{
+    roots = {}, empty = "Loading…", wheel_select = true, search_branches = true, whole_records = true,
+    render_branch = function(item, selected) return model.offer_branch(item, width - ui.width(item.guide or ""), selected) end,
+    render = function(item, w, selected) return model.method_rows(item, w, selected, view.query ~= "") end,
+    search_text = function(item)
+      if item.kind == "method" then return table.concat({ item.host, item.interface.name, item.method.name, item.method.description }, " ") end
+      if item.kind == "offer" then return item.label .. " " .. item.interface.description end
+      return item.kind == "offer_host" and item.label or ""
+    end,
+    on_open = function(_, item) if item.kind == "method" then forms.open(app, item) end end,
+  }
+  return view
+end
+local offers = offer_tree()
 
 local function messages()
   return ui.records{
@@ -176,18 +201,23 @@ local latest = ui.card{
 }
 -- A long problem wraps here when there is nothing else to show.
 local fault = ui.rich_text{ word_wrap = true, hidden = true }
-channels.hidden = true
+channels.hidden, offers.hidden = true, true
 
-local pages = { nodes, channels, traffic }
-local views = { nodes, channels, posts }
+local pages = { nodes, channels, traffic, offers }
+local views = { nodes, channels, posts, offers }
 -- Enter folds a computer or a channel, so its details need their own key. In Traffic Enter opens them.
-local footers = { ui.action_order{ "Ctrl+D", "F5" }, ui.action_order{ "Ctrl+D", "F5" }, ui.action_order{ "F5" } }
+local footers = { ui.action_order{ "Ctrl+D", "F5" }, ui.action_order{ "Ctrl+D", "F5" }, ui.action_order{ "F5" },
+  ui.action_order{ "Ctrl+D", "F5" } }
+-- The Interfaces tab reads the registry and the methods of each interface only while it shows.
+local set_registry
 tabs = ui.tabs{
   focusable = false, divider_badge = host_badge,
-  items = { { label = "&Nodes" }, { label = "&Channels", short = "Chan" }, { label = "&Traffic" } },
+  items = { { label = "&Nodes" }, { label = "&Channels", short = "Chan" }, { label = "&Traffic" },
+    { label = "&Interfaces", short = "Ifaces" } },
   on_change = function(_, _, index)
     for i, page in ipairs(pages) do page.hidden = i ~= index or not fault.hidden end
     app.focus, app.footer_order = views[index], footers[index]
+    set_registry(index == 4)
   end,
 }
 local function view() return views[tabs.index] end
@@ -217,35 +247,105 @@ local function no_posts(_, query)
   return partial() and { title = ("No matches in the latest %d messages"):format(#data.posts), short = "No matches" } or nil
 end
 
+-- The Interfaces tab: the computers that offer interfaces, and the methods of each interface by its signature. A read that
+-- failed has its reason.
+local registry, registry_known, registry_problem, reads = {}, false, nil, {}
+local offer_sig, offers_outdated
+
+local function methods_of(host, entry, computer)
+  local read = reads[model.signature(host, entry, computer)]
+  if not read then return nil end
+  return read.methods, read.error
+end
+
 local function show()
   local can = offer()
   local help = launch.pending and { title = "Starting mesh…" }
     or can == "restart" and { title = model.outdated, key = "F5", hint = "Restart mesh" }
     or can == "start" and { title = model.stopped, key = "F5", hint = "Start mesh" }
     or data and data.stopped and { title = problem, key = "Ctrl+R", hint = "Retry" }
-  for i, empty in ipairs({ "No computers", "No channels", no_posts }) do views[i].empty = help or empty end
+  local none = registry_known and "No computer offers interfaces" or registry_problem or "Loading…"
+  for i, empty in ipairs({ "No computers", "No channels", no_posts, none }) do views[i].empty = help or empty end
   fault.hidden = data ~= nil or help ~= false and help ~= nil or not problem
   if not fault.hidden then
     fault:set_content(ui.detail_document{ title = "Cannot read the mesh", sections = { { paragraphs = { problem } } } }, true)
   end
   for i, page in ipairs(pages) do page.hidden = i ~= tabs.index or not fault.hidden end
+  offers:set_roots(model.offers(registry, methods_of))
   if not data then return end
+  -- The overview lists the interfaces of every computer, so it tells when the registry changed.
+  local signature = model.offer_signature(data)
+  if signature ~= offer_sig then
+    local known = offer_sig ~= nil
+    offer_sig = signature
+    if known and tabs.index == 4 then ui.refetch(app, "interfaces") elseif known then offers_outdated = true end
+  end
   nodes:set_roots(model.nodes(data))
   channels:set_roots(model.channels(data))
   posts:set_items(data.posts)
   recent:set_items({ unpack(data.posts, 1, 4) })
 end
 
+-- The methods of an interface are read once for each signature of it, and again when the tab refreshes.
+local watching = {}
+local function watch_interfaces(found)
+  registry, registry_known = model.registry(found), true
+  local wanted, current = {}, {}
+  for _, computer in ipairs(registry) do
+    for _, entry in ipairs(computer.interfaces) do
+      local host, name = computer.host, "interface " .. computer.host .. "/" .. entry.name
+      local signature = model.signature(host, entry, computer)
+      wanted[name], watching[name], current[signature] = true, true, true
+      app:observe(name, { key = { "mesh", "interface", signature }, stale = 60, keep = 600, fetch = function(exec)
+        local result, err = exec(command("interface", host, entry.name), { timeout = 15, stdin = "" })
+        local reply, why = model.reply(result, err, rex.json.decode)
+        if not reply then return nil, why end
+        return model.interface_methods(reply)
+      end }, function(methods, result)
+        reads[signature] = methods and { methods = methods } or { error = result.error or "Cannot read the methods" }
+        show()
+      end)
+    end
+  end
+  for name in pairs(watching) do
+    if not wanted[name] then
+      watching[name] = nil
+      app:unobserve(name)
+    end
+  end
+  for signature in pairs(reads) do if not current[signature] then reads[signature] = nil end end
+end
+
+-- Reads the registry while the Interfaces tab shows, never for the other tabs.
+function set_registry(on)
+  app:observe("interfaces", { key = { "mesh", "interfaces" }, enabled = on, stale = 5, every = 30, idle_every = 120,
+    fetch = function(exec)
+      local result, err = exec(command("interfaces"), { timeout = 15, stdin = "" })
+      return model.reply(result, err, rex.json.decode)
+    end }, function(found, result)
+    registry_problem = result.error
+    if found then watch_interfaces(found) end
+    show()
+  end)
+  if on and offers_outdated then
+    offers_outdated = nil
+    ui.refetch(app, "interfaces")
+  end
+end
+
 app = ui.app{
-  body = ui.column{ tabs, nodes, channels, traffic, fault, latest },
+  body = ui.column{ tabs, nodes, channels, traffic, offers, fault, latest },
   focus = nodes,
   search = view,
   footer_order = footers[1],
   hints = function()
-    local item = active() ~= recent and tabs.index < 3 and view():current()
-    local enter = item and item.children and (view():is_expanded(item) and "Fold" or "Unfold") or "Open"
+    local item = active() ~= recent and tabs.index ~= 3 and view():current()
+    local enter = item and item.children and (view():is_expanded(item) and "Fold" or "Unfold")
+      or item and item.kind == "method" and "Call" or "Open"
     local hints = { ui.views_hint, { tostring(G.key_enter), enter, action = "open" }, ui.move_hint, ui.refresh_hint, ui.close_hint }
-    if item and (item.kind == "node" or item.kind == "channel") then hints[#hints + 1] = ui.details_hint end
+    if item and (item.kind == "node" or item.kind == "channel" or item.kind == "offer" or item.kind == "offer_host") then
+      hints[#hints + 1] = ui.details_hint
+    end
     local can = offer()
     if can == "start" or can == "restart" then
       hints[#hints + 1] = { "F5", can == "start" and "Start mesh" or "Restart mesh",
@@ -260,7 +360,7 @@ app = ui.app{
   counter = function() return active():counter() end,
   message = function()
     -- An empty view says it in its middle.
-    local wrong = trouble()
+    local wrong = trouble() or tabs.index == 4 and registry_problem or nil
     if wrong then return #view().items > 0 and wrong or nil end
     local item = tabs.index == 1 and nodes:current()
     if item and item.node then
@@ -287,7 +387,7 @@ app = ui.app{
     else
       for _, item in ipairs(view().items) do
         if used > h then break end
-        used = used + (item.children and 1 or #model.leaf(item, data, w, w))
+        used = used + (item.children and 1 or tabs.index == 4 and 1 or #model.leaf(item, data, w, w))
       end
     end
     latest.height = 2 + 2 * #recent.items
@@ -365,5 +465,6 @@ function app:on_key(key, y, x)
   end
 end
 
+set_registry(false)
 follow(app, show)
 app:run{ id = "mesh", app = "rex-mesh" }

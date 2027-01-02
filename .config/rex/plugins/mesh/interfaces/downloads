@@ -6,7 +6,6 @@ Offer it from config.yaml, with the folder it may write to:
   mesh:
     interfaces:
       - command: ~/.dotfiles/.config/rex/plugins/mesh/interfaces/downloads
-        callers: linked
         vars: {dir: ~/Downloads/mesh}
 
 `downloads --schema` describes it. `downloads --call METHOD` runs one call: the call is one JSON object on standard input,
@@ -15,9 +14,8 @@ progress goes to standard error. A failure exits 1 and prints {"message": "..."}
 standard error. Mesh checks the parameters first and this tool checks them again, because the schema is a contract and
 not a guard.
 
-Limit what it may fetch. Any caller that may use `fetch` makes THIS computer request any http or https address it names,
-including localhost, the local network and cloud metadata addresses (server-side request forgery). Keep `callers` narrow
-and, for anything other than `local`, list the sites you expect in `hosts` of the `url` parameter below, for example
+Every computer of the mesh can call `fetch`, so any of them can make THIS computer request any http or https address it
+names. To limit it to the sites you expect, list them in `hosts` of the `url` parameter below, for example
 "hosts": ["example.org", "cdn.example.org"] (copy the tool to edit the schema, so that an update does not undo it). The
 tool checks the list again for the address and for every redirect. It follows redirects to http and https only, and
 never from https down to http.

@@ -78,13 +78,10 @@ menu:
 #     allow_projects: [dotfiles]
 #     deny_projects: []
 #   autostart: true           # start Mesh at login (a LaunchAgent or a systemd user unit); false removes it
-#   interfaces:               # up to 16 tools this computer offers to the mesh, see docs/mesh-interfaces.md
+#   interfaces:               # up to 16 tools this computer offers to every computer of the mesh, see docs/mesh-interfaces.md
 #     - command: ~/.dotfiles/.config/rex/plugins/mesh/interfaces/downloads   # a program, or a list: [python3, ~/tool.py]
-#       callers: linked       # local (default), linked, or {hosts: [laptop], agents: ['release-*'], human: true}
-#       direct: false         # true: only computers that are a direct link of this one may call it, never a relay
 #       vars: {dir: ~/Downloads/mesh}   # values for the tool's own `vars`; callers never see them
 #       methods: [fetch, list]          # offer only these; default all
-#       max_per_hour: 60      # calls this interface accepts per hour, across callers
 #   openclaw:                 # OpenClaw agents the bridge offers as Mesh addresses
 #     cli: ~/bin/openclaw
 #     agents:

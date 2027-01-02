@@ -5,14 +5,13 @@ and retried until the next hop has them, cross any number of computers, and show
 and from the system member `call@HOST`, whose daemon handles them itself. This module is both ends:
 
   The caller's computer    ask()      a command wants a call made: write it down, send it, wait or not
-                           confirm()  a destination asks whether this computer really sent a call
                            reply_in() the reply arrives: to the command that waits, else to the inbox or the table
                            lost()     a call that a restart cut short is reported by the destination's invoker
-  The destination          incoming() a call message arrives: check its sender, then serve() it in the background
-                           serve()    verify with the caller's computer, run through the invoker, send the reply
+  The destination          incoming() a call message arrives: serve() it in the background
+                           serve()    run through the invoker, send the reply to the sender of the message
 
-What a computer knows about the calls it sent is the table `asked` of the store. It is the proof that a destination
-asks for, and it keeps the replies for `mesh call --result`.
+What a computer knows about the calls it sent is the table `asked` of the store. It keeps the replies for
+`mesh call --result`. A call ID is the only handle: whoever has it may ask for the call's status or cancel it.
 """
 import asyncio
 import hashlib
@@ -29,14 +28,11 @@ SLACK = 30
 DEFAULT_TIMEOUT = 60
 # How long a command waits for the answer to a question about a call (status, cancel).
 ASKING = 60
-# A destination that cannot reach the caller's computer for the proof tries again this often, with this long between.
-VERIFY_TRIES = 4
-VERIFY_PAUSE = 2.0
 # The biggest reply: the status of a call with its whole log is cut to this.
 LOG_ROOM = 200 * 1024
 # A reply waits this long for its caller to be known again: two minutes.
 REPLY_TRIES, REPLY_PAUSE = 60, 2.0
-# Calls that are being verified or run at once. More are told to try again, like any message for a busy computer.
+# Calls that are run at once. More are told to try again, like any message for a busy computer.
 MAX_SERVING = 64
 GONE = "No such call."
 CLOSED = object()
@@ -48,7 +44,7 @@ def claim_of(who):
 
 
 def request_digest(request):
-    """What the caller's computer confirms: the whole validated request, nothing else."""
+    """What tells a repeat of a request from another one with the same ID."""
     return hashlib.sha256(json.dumps(request, sort_keys=True, allow_nan=False).encode()).hexdigest()
 
 
@@ -133,9 +129,8 @@ class Calls:
             source = member or directory.register_system(notice.member(directory.host))
             message = directory.pair(source, target, "mail", id=notice.request_id(ident, key),
                                      message=notice.request_text(request), content={"call": request})
-            # Written down before it is sent: this is what the destination asks about.
             store.asked_add(key, ident, (member or {}).get("id", ""), host, request["action"], request.get("target", ""),
-                            interface or "", method or "", request_digest(request), finger, user_id)
+                            interface or "", method or "", finger, user_id)
             # A command that waits is registered before the request leaves, so that no reply can pass it by.
             future = None if unblocked else self.watch(key, ident)
             store.queue_once(message)
@@ -202,26 +197,13 @@ class Calls:
         row = self.found(key, args.get("id"))
         if not row:
             raise Refused(GONE)
-        return self.outcome(key, row["id"]) or {"call": row["id"], "status": "waiting"}
+        return self.outcome(row["who"], row["id"]) or {"call": row["id"], "status": "waiting"}
 
     def found(self, key, ident):
-        """A call of this caller by its ID, or by the --id that it was made with."""
+        """A call by its ID, or by the --id that this caller made it with."""
         if not isinstance(ident, str):
             return None
-        return self.store.asked_get(key, ident) or self.store.asked_key(key, ident)
-
-    def confirm(self, origin, doc):
-        """A destination asks whether this computer sent this exact request for this caller. It answers for the calls
-        it wrote down, to the computer they were sent to, and for no other."""
-        try:
-            caller = content.caller_of(doc.get("caller"))
-            key = interfaces.caller_key(caller)
-            row = self.store.asked_get(key, doc.get("call")) if isinstance(doc.get("call"), str) else None
-        except MeshError:
-            return {"verified": False}
-        ok = bool(row and row["host"] == origin and row["digest"] == doc.get("digest")
-                  and row["created"] > time.time() - 7 * 86400)
-        return {"verified": ok}
+        return self.store.asked_find(ident) or self.store.asked_key(key, ident)
 
     def reply_in(self, origin, source, target, ident, reply):
         """A reply arrives for a call that this computer sent. The command that waits gets it. Otherwise an agent finds
@@ -248,19 +230,11 @@ class Calls:
 
     # --- the destination ------------------------------------------------------------------------------------
 
-    def incoming(self, origin, hops, source, doc, ident, request):
-        """A call message arrives. Its sender must be the caller it names, on the computer it comes from. Nothing
-        runs yet: serve() verifies it with the caller's computer first, in the background, and this answers at once."""
-        claim = request["caller"]
-        if source["host"] != origin:
-            raise MeshError("The sender registration changed.")
+    def incoming(self, origin, source, doc, ident, request):
+        """A call message arrives. Its sender is the caller, and the reply goes back to it."""
         if notice.is_system(source):
-            if claim != {"human": True}:
-                raise MeshError("Invalid caller of a call.")
             who = {"human": True, "host": origin}
         else:
-            if claim != {"address": source["address"]}:
-                raise MeshError("Invalid caller of a call.")
             who = {"address": source["address"], "agent": source["agent"], "host": origin}
         key = interfaces.caller_key(who)
         token = (key, request["id"])
@@ -268,15 +242,15 @@ class Calls:
             if len(self.serving) >= MAX_SERVING:
                 raise Unreachable("This computer is busy with calls. Try again in a moment.")
             self.serving.add(token)
-            task = asyncio.ensure_future(self.serve(origin, hops, who, key, request, token))
+            task = asyncio.ensure_future(self.serve(who, key, request, token))
             self.tasks.add(task)
             task.add_done_callback(self.tasks.discard)
         return {"status": "received"}
 
-    async def serve(self, origin, hops, who, key, request, token):
+    async def serve(self, who, key, request, token):
         reply = None
         try:
-            reply = await self.decide(origin, hops, who, key, request)
+            reply = await self.decide(who, request)
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -285,41 +259,26 @@ class Calls:
                             request.get("method", ""))
         finally:
             self.serving.discard(token)
-        if reply is not None:
+        # A daemon that stops leaves its calls to the next start, which reports them lost.
+        if reply is not None and not self.stopping(reply):
             await self.send_reply(who, key, reply)
 
-    def refusal(self, key, request, reason):
-        """A call that is not let through: the audit says why, and the caller is told the generic words."""
-        self.store.call_add(key, request["id"], "", request.get("interface", request["action"]), request.get("method", ""),
-                            "{}", "refused: " + reason, status="refused")
-        return failure(request["id"], "refused", "No such interface or method.", request.get("interface", ""),
-                       request.get("method", ""))
+    def stopping(self, reply):
+        running = self.directory.running
+        return bool(running and running.closing and not reply.get("ok") and (reply.get("error") or {}).get("code") == "lost")
 
-    async def decide(self, origin, hops, who, key, request):
+    async def decide(self, who, request):
         directory = self.directory
         await directory.offers.ensure()
-        catalog = directory.offers.catalog()
-        action = request["action"]
-        # An entry with direct: true takes calls that came over a direct link, and is verified over that link only.
-        direct = action == "call" and catalog.direct(request["interface"])
-        if direct and (hops is None or hops > 2):
-            return self.refusal(key, request, "relayed call for a direct interface")
-        verified = await self.verify(origin, request, direct)
-        if verified is False:
-            self.store.call_add(key, request["id"], "", request.get("interface", action), request.get("method", ""), "{}",
-                                "refused: not verified with the caller's computer", status="refused")
-            return None
-        if verified is None:
-            return failure(request["id"], "unavailable", "The caller's computer could not be asked to confirm the call.",
-                           request.get("interface", ""), request.get("method", ""))
         invoker = directory.invoker
+        action = request["action"]
         try:
             if action == "call":
                 return await self.run(invoker, who, request)
             if action == "status":
-                found = invoker.status(who, request["target"], bool(request.get("logs")))
+                found = invoker.status(request["target"], bool(request.get("logs")))
                 return self.answer(request, "status", self.fit(found))
-            found = await invoker.cancel(who, request["target"])
+            found = await invoker.cancel(request["target"])
             return self.answer(request, "cancel", found)
         except Refused as error:
             return failure(request["id"], "refused", str(error), request.get("interface", ""), request.get("method", ""))
@@ -330,8 +289,9 @@ class Calls:
         if ack["status"] in ("refused", "finished"):
             return ack["reply"]
         if ack["status"] == "ready":
-            return {"call": request["id"], "interface": ack["interface"], "method": ack["method"], "ok": True,
-                    "result": {"status": "ready", "params": ack["params"], "timeout": ack["timeout"]}, "seconds": 0}
+            ready = {"status": "ready", "params": ack["params"], "timeout": ack["timeout"]}
+            return {"call": request["id"], "interface": ack["interface"], "method": ack["method"], "ok": True, "result": ready,
+                    "seconds": 0}
         return await invoker.wait(who, ack["call"])
 
     @staticmethod
@@ -344,22 +304,6 @@ class Calls:
         if isinstance(found.get("log"), str) and len(found["log"]) > LOG_ROOM:
             found = {**found, "log": found["log"][-LOG_ROOM:], "log_truncated": True}
         return found
-
-    async def verify(self, origin, request, direct):
-        """Ask the caller's computer whether it sent this request. True, False, or None when it could not be asked."""
-        body = {"op": "verify-call", "call": request["id"], "caller": request["caller"], "digest": request_digest(request)}
-        network = self.directory.network
-        for attempt in range(VERIFY_TRIES):
-            try:
-                reply = await (network.direct(origin, body) if direct else network.call(origin, body))
-                return reply.get("verified") is True
-            except Unreachable:
-                if direct and origin not in network.links:
-                    return False
-                await asyncio.sleep(VERIFY_PAUSE * (attempt + 1))
-            except MeshError:
-                return False
-        return None
 
     async def send_reply(self, who, key, reply):
         """The reply goes to the caller's computer as a message, stored and retried until it has it."""

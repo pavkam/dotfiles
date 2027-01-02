@@ -288,11 +288,8 @@ def interface(data):
         text += "\n  " + output.clean(data["description"])
     if data.get("command"):
         text += "\n  " + tag("tool", " ".join(shlex.quote(output.clean(a)) for a in data["command"]))
-    if "callers" in data:
-        text += "\n  " + tag("callers", output.clean(json.dumps(data["callers"], ensure_ascii=False)))
     for method in listed(data.get("methods")):
-        text += "\n\n  " + output.paint(output.clean(method.get("name", "")), "label") + "  " + stamp(
-            f"{method.get('mode', '')}, {method.get('timeout', '')}s, result {method.get('result', '')}")
+        text += "\n\n  " + output.paint(output.clean(method.get("name", "")), "label") + "  " + stamp(f"{method.get('timeout', '')}s")
         if method.get("description"):
             text += "\n    " + output.clean(method["description"])
         for one in listed(method.get("params")):

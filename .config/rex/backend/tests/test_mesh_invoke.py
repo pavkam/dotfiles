@@ -107,12 +107,12 @@ class Base(unittest.IsolatedAsyncioTestCase):
             self.catalog = load(self.config)
         return self.catalog
 
-    def offer(self, schema, code="", callers="linked", errors=False, command=None, **entry):
+    def offer(self, schema, code="", errors=False, command=None, **entry):
         """The tool of the interface demo, with these schema methods and handlers, offered as config.yaml would."""
         command = command or write_tool(self.files, schema, code, vars=["dir"])
         self.touch(command)
         entry.setdefault("vars", {"dir": str(self.dir)})
-        self.config = {"mesh": {"interfaces": [{"command": command, "callers": callers, **entry}]}}
+        self.config = {"mesh": {"interfaces": [{"command": command, **entry}]}}
         self.catalog = load(self.config)
         if not errors:
             self.assertEqual(self.catalog.errors, [])
@@ -213,16 +213,6 @@ class Running(Base):
         self.assertEqual([r["verdict"].split(":")[0] for r in rows], ["refused"] * 3)
         self.assertIn("invalid: Parameter 'url' must use https", rows[0]["verdict"])
         self.assertEqual(rows[0]["status"], "refused")
-
-    async def test_a_caller_that_keeps_being_refused_cannot_fill_the_audit(self):
-        self.offer(methods(get={"params": {"url": {"type": "url", "required": True}}}), "def m_get():\n    pass\n")
-        limit = invoke.REFUSALS_PER_HOUR
-        with mock.patch.object(invoke, "REFUSALS_PER_HOUR", 5):
-            for _ in range(8):
-                reply = await self.call("get", {})
-                self.assertEqual((reply["ok"], self.code(reply)), (False, "refused"))
-            self.assertEqual(len(self.audit()), 5)
-        self.assertGreater(limit, 5)
 
     async def test_paths_stay_inside_their_root_and_reach_the_tool_resolved(self):
         share = self.files / "share"
@@ -546,9 +536,9 @@ def m_bigtext():
 
     async def test_the_reply_is_what_the_record_and_result_keep(self):
         reply = await self.ask("json3")
-        self.assertEqual(self.invoker.result(ME, reply["call"]), reply)
+        self.assertEqual(self.invoker.result(reply["call"]), reply)
         self.assertEqual(await self.invoker.wait(ME, reply["call"]), reply)
-        self.assertEqual(self.invoker.status(ME, reply["call"])["reply"], reply)
+        self.assertEqual(self.invoker.status(reply["call"])["reply"], reply)
         row = self.store.call_find("me@here", reply["call"])
         self.assertEqual((row["status"], row["code"], json.loads(row["answer"])), ("failed", 3, reply))
 
@@ -563,7 +553,7 @@ class Flood(Base):
         self.assertIn("more than", reply["error"]["message"])
         log = self.log(reply)
         self.assertLessEqual(log.stat().st_size, invoke.COMPACT + 65536)
-        view = self.invoker.status(ME, reply["call"], logs=True)
+        view = self.invoker.status(reply["call"], logs=True)
         self.assertTrue(view["log_truncated"])
         self.assertLessEqual(len(view["log"]), invoke.LOG)
         self.assertEqual(set(view["log"].split("\n")[1:-1]), {"0123456789abcdef"})
@@ -572,48 +562,28 @@ class Flood(Base):
 
 
 class Callers(Base):
-    async def test_a_local_interface_answers_nobody_else_and_says_nothing_about_why(self):
-        self.offer(methods(go={}), "def m_go():\n    print('1')\n", callers="local")
-        self.assertTrue((await self.call("go"))["ok"])
-        self.assertTrue((await self.call("go", caller=HUMAN))["ok"])
-        gone = await self.call("go", caller=OTHER)
+    async def test_every_caller_may_call_every_offered_interface(self):
+        self.offer(methods(go={}), "def m_go():\n    print('1')\n")
+        far = {"human": True, "host": "laptop"}
+        for who in (ME, OTHER, HUMAN, far):
+            self.assertTrue((await self.call("go", caller=who))["ok"], who)
+        self.assertEqual([r["caller"] for r in self.audit()], ["me@here", "other@laptop", "human", "human@laptop"])
+        self.assertEqual({r["verdict"] for r in self.audit()}, {"allowed"})
+
+    async def test_an_unknown_interface_or_method_is_refused_in_one_text(self):
+        self.offer(methods(go={}), "def m_go():\n    print('1')\n")
         missing = await self.call("nothing")
         nowhere = self.shaped(await self.invoker.call(ME, "nowhere", "go", {}))
-        for reply in (gone, missing, nowhere):
+        for reply in (missing, nowhere):
             self.assertEqual((reply["ok"], self.code(reply)), (False, "refused"))
-        self.assertEqual(gone["error"]["message"], missing["error"]["message"])
-        self.assertEqual(gone["error"]["message"], nowhere["error"]["message"])
-        self.assertEqual([r["verdict"] for r in self.audit()][2:],
-                         ["refused: not allowed: Only callers on this computer may use it.", "refused: no such interface or method",
-                          "refused: no such interface or method"])
-        self.assertEqual(self.audit()[2]["caller"], "other@laptop")
+        self.assertEqual(missing["error"]["message"], nowhere["error"]["message"])
+        self.assertEqual([r["verdict"] for r in self.audit()], ["refused: no such interface or method"] * 2)
 
-    async def test_linked_hosts_agents_and_human(self):
-        command = self.offer(methods(go={}), "def m_go():\n    print('1')\n")
-        cases = [("linked", (True, True, True)), ({"hosts": ["laptop"]}, (False, True, False)),
-                 ({"agents": ["oth*"]}, (False, True, False)), ({"hosts": ["laptop"], "agents": ["zzz*"]}, (False, False, False)),
-                 ({"human": True}, (False, False, True))]
-        for rule, expected in cases:
-            self.offer(None, callers=rule, command=command)
-            for who, allowed in zip((ME, OTHER, HUMAN), expected):
-                reply = await self.call("go", caller=who)
-                self.assertEqual(reply["ok"], allowed, (rule, who))
-                if not allowed:
-                    self.assertEqual(self.code(reply), "refused")
-
-    async def test_the_rule_counts_again_right_before_the_process_starts(self):
-        command = self.offer(methods(go={}), "def m_go():\n    open(os.path.join(request()['vars']['dir'], 'started'), 'w')\n")
-        strict = load({"mesh": {"interfaces": [{"command": command, "vars": {"dir": str(self.dir)}}]}})
-        calls = []
-
-        def getter():
-            calls.append(1)
-            return self.catalog if len(calls) == 1 else strict
-
-        self.invoker.catalog = getter
-        reply = await self.call("go", caller=OTHER)
-        self.assertEqual((self.code(reply), reply["error"]["message"]), ("refused", "The caller may not call this method any more."))
-        self.assertFalse((self.dir / "started").exists())
+    async def test_a_method_left_out_of_the_entry_is_not_offered(self):
+        command = self.offer(methods(go={}, more={}), "def m_go():\n    print('1')\ndef m_more():\n    print('2')\n")
+        self.offer(None, command=command, methods=["go"])
+        self.assertTrue((await self.call("go"))["ok"])
+        self.assertEqual(self.code(await self.call("more")), "refused")
 
     async def test_config_errors_keep_the_other_interfaces_alive_and_reload_follows_the_files(self):
         def tool(name, text, more=""):
@@ -623,8 +593,7 @@ class Callers(Base):
             return command
 
         demo, other = tool("demo", "one"), tool("other", "two")
-        self.config = {"mesh": {"interfaces": [{"command": demo, "callers": "linked"},
-                                               {"command": [str(self.files / "gone")]}, {"command": other, "callers": "linked"}]}}
+        self.config = {"mesh": {"interfaces": [{"command": demo}, {"command": [str(self.files / "gone")]}, {"command": other}]}}
         self.catalog = load(self.config)
         self.invoker = Invoker(self.store, self.mesh, HERE, self.getter, self.told)
         self.assertEqual(len(self.catalog.errors), 1)
@@ -649,7 +618,7 @@ class Limits(Base):
         self.assertEqual(third["status"], "refused")
         self.assertIn("demo.nap is running 2 calls already", third["reply"]["error"]["message"])
         self.assertEqual(self.invoker.accept(ME, "demo", "other", {})["status"], "running")
-        view = await self.invoker.cancel(ME, first["call"])
+        view = await self.invoker.cancel(first["call"])
         self.assertEqual(view["status"], "cancelled")
         self.assertEqual(self.invoker.accept(ME, "demo", "nap", {})["status"], "running")
         self.assertEqual(self.audit()[2]["verdict"], "refused: method busy")
@@ -663,19 +632,6 @@ class Limits(Base):
             fourth = self.invoker.accept(ME, "demo", "nap2", {})
         self.assertEqual(fourth["status"], "refused")
         self.assertIn("3 calls already", fourth["reply"]["error"]["message"])
-
-    async def test_per_hour_rate_limit_counts_allowed_calls_across_callers(self):
-        self.offer(methods(go={}), "def m_go():\n    print('1')\n", max_per_hour=3)
-        await self.call("go")
-        await self.call("go", caller=OTHER)
-        self.assertEqual(self.code(await self.call("go", {"x": 1})), "refused")
-        await self.call("go", caller=HUMAN)
-        reply = await self.call("go")
-        self.assertEqual(self.code(reply), "refused")
-        self.assertIn("demo has taken 3 calls in the last hour", reply["error"]["message"])
-        self.store.db.execute("UPDATE calls SET created=created-3700")
-        self.assertTrue((await self.call("go"))["ok"])
-
 
 class Retries(Base):
     async def test_the_same_id_with_the_same_arguments_returns_the_first_reply(self):
@@ -702,22 +658,18 @@ class Retries(Base):
         self.assertEqual((again["status"], again["new"], again["call"]), ("running", False, "job-1"))
         await until(lambda: (self.dir / "count").exists())
         self.assertEqual((self.dir / "count").read_text(), "x\n")
-        view = await self.invoker.cancel(ME, "job-1")
+        view = await self.invoker.cancel("job-1")
         self.assertEqual(view["status"], "cancelled")
         ended = self.invoker.accept(ME, "demo", "nap", {}, "job-1")
         self.assertEqual((ended["status"], ended["new"], ended["reply"]["error"]["code"]), ("finished", False, "cancelled"))
         self.assertEqual(ended["reply"], view["reply"])
         self.assertEqual((self.dir / "count").read_text(), "x\n")
 
-    async def test_a_repeat_after_the_end_returns_the_final_reply_and_a_revoked_caller_gets_nothing(self):
-        command = self.offer(methods(go={}), COUNT)
+    async def test_a_repeat_after_the_end_returns_the_final_reply(self):
+        self.offer(methods(go={}), COUNT)
         first = await self.call("go", call_id="late-1")
         again = self.invoker.accept(ME, "demo", "go", {}, "late-1")
         self.assertEqual((again["status"], again["reply"]), ("finished", first))
-        self.offer(None, callers="local", command=command)
-        refused = self.invoker.accept(OTHER, "demo", "go", {}, "late-1")
-        self.assertEqual(refused["status"], "refused")
-        self.assertNotIn("result", refused["reply"])
 
     async def test_a_waiter_that_gives_up_does_not_stop_the_call_and_another_can_wait_for_the_reply(self):
         self.offer(methods(go={}), "def m_go():\n    time.sleep(0.5)\n    print('7')\n")
@@ -745,9 +697,9 @@ class Retries(Base):
         mine = await self.call("go", call_id="same")
         theirs = await self.call("go", caller=OTHER, call_id="same")
         self.assertEqual((mine["result"], theirs["result"]), ("done", "done"))
-        self.assertEqual(self.invoker.result(OTHER, "same")["call"], "same")
-        with self.assertRaises(Refused):
-            self.invoker.result({"address": "third@laptop", "host": "laptop", "agent": "third"}, "same")
+        self.assertEqual(await self.invoker.wait(ME, "same"), mine)
+        self.assertEqual(await self.invoker.wait(OTHER, "same"), theirs)
+
 
 
 class Reading(Base):
@@ -757,56 +709,42 @@ class Reading(Base):
                    "    print('three', file=sys.stderr)\n")
         ack = self.invoker.accept(ME, "demo", "work", {})
         call = ack["call"]
-        self.assertEqual(self.invoker.result(ME, call), {"call": call, "interface": "demo", "method": "work", "status": "running"})
-        view = self.invoker.status(ME, call)
+        self.assertEqual(self.invoker.result(call), {"call": call, "interface": "demo", "method": "work", "status": "running"})
+        view = self.invoker.status(call)
         self.assertEqual((view["status"], view["interface"], view["method"], view["call"], view["host"]), ("running", "demo", "work", call, "here"))
         self.assertNotIn("reply", view)
         reply = await self.invoker.wait(ME, call)
         self.assertEqual(self.code(reply), "invalid_output")
-        view = self.invoker.status(ME, call)
+        view = self.invoker.status(call)
         self.assertEqual((view["status"], view["reply"]), ("invalid_output", reply))
         self.assertEqual(sorted(view["tail"]), ['one', 'three', '{"two": 2}'])
-        logs = self.invoker.status(ME, call, logs=True)
+        logs = self.invoker.status(call, logs=True)
         self.assertEqual(sorted(logs["log"].split("\n")[:-1]), ['one', 'three', '{"two": 2}'])
         self.assertFalse(logs["log_truncated"])
-        self.assertEqual(self.invoker.result(ME, call), reply)
+        self.assertEqual(self.invoker.result(call), reply)
 
-    async def test_only_the_caller_the_user_and_nobody_else_may_read(self):
+    async def test_a_call_id_is_the_only_handle(self):
         self.offer(methods(go={}), "def m_go():\n    print('1')\n")
         reply = await self.call("go")
         call = reply["call"]
-        for bad in (OTHER, {"address": "x@here", "host": "here", "agent": "x"}, None, {}):
+        self.assertEqual(self.invoker.result(call), reply)
+        self.assertEqual(self.invoker.status(call)["call"], call)
+        self.assertEqual((await self.invoker.cancel(call))["call"], call)
+        self.assertEqual(await self.invoker.wait(OTHER, call), reply)
+        for bad in ("nothing-here", "x" * 64, None, {}):
             for read in (self.invoker.status, self.invoker.result):
                 with self.assertRaises(Refused) as caught:
-                    read(bad, call)
+                    read(bad)
                 self.assertEqual(str(caught.exception), "No such call.")
-            with self.assertRaises(Refused):
-                await self.invoker.cancel(bad, call)
-            with self.assertRaises(Refused):
-                await self.invoker.wait(bad, call)
-        self.assertEqual(self.invoker.result(HUMAN, call), reply)
-        self.assertEqual(self.invoker.status({"human": True, "host": "here"}, call)["call"], call)
-
-    async def test_a_user_of_another_computer_reads_only_what_the_interface_lets_that_user_call(self):
-        command = self.offer(methods(go={}), "def m_go():\n    print('1')\n", callers="linked")
-        reply = await self.call("go")
-        far = {"human": True, "host": "laptop"}
-        self.assertEqual(self.invoker.result(far, reply["call"]), reply)
-        self.offer(None, callers="local", command=command)
-        with self.assertRaises(Refused):
-            self.invoker.result(far, reply["call"])
-        self.assertEqual(self.invoker.result(HUMAN, reply["call"]), reply)
-        own = await self.call("go", caller=far)
-        self.assertEqual(self.code(own), "refused")
 
     async def test_call_ids_are_checked_when_reading(self):
         self.offer(methods(go={}), "def m_go():\n    print('1')\n")
         for bad in ("../x", "", "a" * 70, None, 5, "nothing-here"):
             for read in (self.invoker.status, self.invoker.result):
                 with self.assertRaises(Refused):
-                    read(HUMAN, bad)
+                    read(bad)
             with self.assertRaises(Refused):
-                await self.invoker.cancel(HUMAN, bad)
+                await self.invoker.cancel(bad)
             with self.assertRaises(Refused):
                 await self.invoker.wait(HUMAN, bad)
 
@@ -815,38 +753,35 @@ class Reading(Base):
         reply = await self.call("go", {"x": 1}, call_id="no-1")
         self.assertEqual(self.code(reply), "refused")
         with self.assertRaises(Refused):
-            self.invoker.status(ME, "no-1")
+            self.invoker.status("no-1")
 
 
 class Cancelling(Base):
     async def test_cancel_kills_the_group_and_the_reply_says_cancelled(self):
-        self.offer(methods(stubborn={}), STUBBORN, max_per_hour=100)
+        self.offer(methods(stubborn={}), STUBBORN)
         ack = self.invoker.accept(ME, "demo", "stubborn", {})
         waiter = asyncio.ensure_future(self.invoker.wait(ME, ack["call"]))
         await until(lambda: (self.dir / "child.pid").exists())
         child = int((self.dir / "child.pid").read_text())
-        for bad in (OTHER, {"address": "x@here", "host": "here", "agent": "x"}):
-            with self.assertRaises(Refused):
-                await self.invoker.cancel(bad, ack["call"])
         self.assertTrue(alive(child))
-        view = await self.invoker.cancel(ME, ack["call"])
+        view = await self.invoker.cancel(ack["call"])
         self.assertEqual(view["status"], "cancelled")
         self.assertEqual(view["reply"]["error"], {"code": "cancelled", "message": "Cancelled."})
         self.assertEqual(self.shaped(await waiter), view["reply"])
         await until(lambda: not alive(child))
-        again = await self.invoker.cancel(ME, ack["call"])
+        again = await self.invoker.cancel(ack["call"])
         self.assertEqual(again["status"], "cancelled")
         second = self.invoker.accept(ME, "demo", "stubborn", {})
-        view = await self.invoker.cancel(HUMAN, second["call"])
+        view = await self.invoker.cancel(second["call"])
         self.assertEqual(view["status"], "cancelled")
-        self.assertEqual(self.invoker.status({"human": True, "host": "laptop"}, second["call"])["status"], "cancelled")
+        self.assertEqual(self.invoker.status(second["call"])["status"], "cancelled")
 
     async def test_a_timeout_is_a_state(self):
         self.offer(methods(nap={"timeout": 1}), "def m_nap():\n    time.sleep(30)\n")
         ack = self.invoker.accept(ME, "demo", "nap", {})
         reply = await self.invoker.wait(ME, ack["call"])
         self.assertEqual(self.code(reply), "timeout")
-        self.assertEqual(self.invoker.status(ME, ack["call"])["status"], "timeout")
+        self.assertEqual(self.invoker.status(ack["call"])["status"], "timeout")
 
 
 class Restarts(Base):
@@ -866,7 +801,7 @@ class Restarts(Base):
         proc, ident = self.orphan(["sleep", "300"])
         restarted = Invoker(self.store, self.mesh, HERE, self.getter, self.told)
         self.assertEqual(proc.wait(timeout=5), -9)
-        view = restarted.status(ME, "orphan-1")
+        view = restarted.status("orphan-1")
         self.assertEqual((view["status"], view["tail"]), ("lost", ["before the crash"]))
         self.assertEqual(self.lost, [])
         await restarted.housekeeping()
@@ -876,7 +811,7 @@ class Restarts(Base):
         self.assertEqual((reply["ok"], reply["error"]["code"], reply["call"], reply["interface"], reply["method"]),
                          (False, "lost", "orphan-1", "demo", "go"))
         self.shaped(reply)
-        self.assertEqual(restarted.result(ME, "orphan-1"), reply)
+        self.assertEqual(restarted.result("orphan-1"), reply)
         self.assertEqual(view["reply"], reply)
         self.assertEqual(self.audit()[0]["status"], "lost")
 
@@ -907,7 +842,7 @@ class Restarts(Base):
         await restarted.housekeeping()
         [(_, reply)] = self.lost
         self.assertEqual((reply["call"], reply["error"]["code"]), ("stop-1", "lost"))
-        self.assertEqual(restarted.result(ME, "stop-1"), reply)
+        self.assertEqual(restarted.result("stop-1"), reply)
 
     async def test_a_script_tool_is_recognised_after_a_crash_by_the_command_line_it_really_had(self):
         body = ("#!%s\nimport sys, time\nif sys.argv[1:] == ['--schema']:\n    import json\n"
@@ -979,7 +914,7 @@ class Restarts(Base):
         self.assertFalse(stray.exists())
         self.assertTrue(fresh.exists() and (self.mesh / "jobs" / "notes").exists())
         with self.assertRaises(Refused):
-            self.invoker.status(ME, old["call"])
+            self.invoker.status(old["call"])
 
 
 class Records(Base):
@@ -1006,7 +941,7 @@ class Records(Base):
         self.assertEqual(len(self.audit(limit=5000)), 200)
 
     async def test_a_human_from_another_computer_is_named_with_its_computer(self):
-        self.offer(methods(go={}), "def m_go():\n    print(json.dumps(request()['caller']))\n", callers={"human": True})
+        self.offer(methods(go={}), "def m_go():\n    print(json.dumps(request()['caller']))\n")
         reply = await self.call("go", caller={"human": True, "host": "Laptop"})
         self.assertEqual(self.audit()[0]["caller"], "human@laptop")
         self.assertEqual(reply["result"], {"address": "human@laptop", "host": "laptop", "human": True})
@@ -1029,8 +964,8 @@ class Examples(Base):
         (self.root / "outside").mkdir()
         (self.share / "link").symlink_to(self.root / "outside")
         self.config = {"mesh": {"interfaces": [
-            {"command": str(EXAMPLES / "files"), "callers": "linked", "vars": {"dir": str(self.share)}},
-            {"command": str(EXAMPLES / "downloads"), "callers": "linked", "vars": {"dir": str(self.dir / "dl")}}]}}
+            {"command": str(EXAMPLES / "files"), "vars": {"dir": str(self.share)}},
+            {"command": str(EXAMPLES / "downloads"), "vars": {"dir": str(self.dir / "dl")}}]}}
         self.catalog = load(self.config)
         self.assertEqual(self.catalog.errors, [])
         self.invoker = Invoker(self.store, self.mesh, HERE, self.getter, self.told)

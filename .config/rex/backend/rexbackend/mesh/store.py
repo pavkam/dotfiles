@@ -56,11 +56,10 @@ class Store:
                 digest TEXT, verdict TEXT, created REAL, job TEXT, status TEXT, code INTEGER, seconds REAL, answer TEXT);
             CREATE UNIQUE INDEX IF NOT EXISTS calls_receipt ON calls(caller,id) WHERE verdict='allowed';
             CREATE INDEX IF NOT EXISTS calls_created ON calls(created);
-            -- The interface calls that this computer sent for its callers, and the replies as they come. It is also
-            -- what this computer confirms when a destination asks whether a call is genuine. Kept seven days.
+            -- The interface calls that this computer sent for its callers, and the replies as they come. Kept seven days.
             CREATE TABLE IF NOT EXISTS asked(
                 who TEXT, id TEXT, member TEXT, host TEXT, action TEXT, target TEXT, interface TEXT, method TEXT,
-                digest TEXT, finger TEXT, key TEXT DEFAULT '', created REAL, state TEXT, reply TEXT, replied REAL,
+                finger TEXT, key TEXT DEFAULT '', created REAL, state TEXT, reply TEXT, replied REAL,
                 PRIMARY KEY(who, id));
             CREATE UNIQUE INDEX IF NOT EXISTS asked_key ON asked(who, key) WHERE key!='';
             CREATE INDEX IF NOT EXISTS asked_created ON asked(created);
@@ -395,16 +394,6 @@ class Store:
         row = self.db.execute("SELECT answer FROM calls WHERE seq=?", (seq,)).fetchone()
         return row[0] if row else None
 
-    def call_count(self, interface, since):
-        """Calls of this interface that were let through since then."""
-        return self.db.execute("SELECT count(*) FROM calls WHERE interface=? AND verdict='allowed' AND created>=?",
-                               (interface, since)).fetchone()[0]
-
-    def refused_count(self, caller, since):
-        """Refusals recorded for this caller since then."""
-        return self.db.execute("SELECT count(*) FROM calls WHERE caller=? AND status='refused' AND created>=?",
-                               (caller, since)).fetchone()[0]
-
     def call_list(self, since=None, caller=None, interface=None, limit=200):
         """The latest calls, oldest first, without the digest and the answer."""
         query, args = "SELECT * FROM calls WHERE 1=1", []
@@ -461,14 +450,18 @@ class Store:
     def job_ids(self):
         return {row[0] for row in self.db.execute("SELECT id FROM jobs")}
 
-    def asked_add(self, who, ident, member, host, action, target, interface, method, digest, finger, key):
+    def asked_add(self, who, ident, member, host, action, target, interface, method, finger, key):
         with self.db:
-            self.db.execute("""INSERT INTO asked(who,id,member,host,action,target,interface,method,digest,finger,key,created,state)
-                               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'sent')""",
-                            (who, ident, member, host, action, target, interface, method, digest, finger, key or "", time.time()))
+            self.db.execute("""INSERT INTO asked(who,id,member,host,action,target,interface,method,finger,key,created,state)
+                               VALUES(?,?,?,?,?,?,?,?,?,?,?,'sent')""",
+                            (who, ident, member, host, action, target, interface, method, finger, key or "", time.time()))
 
     def asked_get(self, who, ident):
         return self.db.execute("SELECT * FROM asked WHERE who=? AND id=?", (who, ident)).fetchone()
+
+    def asked_find(self, ident):
+        """A call that this computer sent, by its ID alone: whoever made it."""
+        return self.db.execute("SELECT * FROM asked WHERE id=? ORDER BY created DESC LIMIT 1", (ident,)).fetchone()
 
     def asked_key(self, who, key):
         return self.db.execute("SELECT * FROM asked WHERE who=? AND key=?", (who, key)).fetchone()

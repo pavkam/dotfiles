@@ -292,7 +292,7 @@ class Network:
 
     async def forward(self, path, body):
         if self.host == path[-1]:
-            return await self.directory.receive(path[0], body, len(path))
+            return await self.directory.receive(path[0], body)
         link = self.links.get(path[path.index(self.host) + 1])
         if not link:
             raise Unreachable(f"Route to {path[-1]} changed.")
@@ -302,13 +302,6 @@ class Network:
         if host not in self.table:
             raise Unreachable(f"No route to {host}.")
         return await self.forward(self.table[host][0], body)
-
-    async def direct(self, host, body):
-        """A request that only the link to this very computer carries, never a relay."""
-        link = self.links.get(host)
-        if not link:
-            raise Unreachable(f"No direct link to {host}.")
-        return await link.request((self.host, host), body)
 
     def status(self):
         return {"host": self.host, "links": {h: "outbound" if link.dial else "inbound"

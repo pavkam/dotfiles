@@ -387,9 +387,8 @@ function M.row(item, data, width)
   return { label = item.label, icon = icon(style == "warning" and "warning" or kind), icon_style = style, detail = detail }
 end
 
--- The spans of a computer or a channel, with what it says at the right edge.
-function M.branch(item, data, width, selected)
-  local row = M.row(item, data, width)
+-- The spans of a branch row: its icon, its label and what it says at the right edge.
+local function branch_line(row, width, selected)
   -- The marker of the selection and the arrow take two cells each.
   local room = width - 4 - ui.width(row.icon) - 1
   local detail = row.detail
@@ -399,6 +398,11 @@ function M.branch(item, data, width, selected)
     { label, selected and "selected" or "title", width = math.max(ui.width(label), room - ui.measure(detail)) } }
   for _, span in ipairs(detail) do line[#line + 1] = span end
   return line
+end
+
+-- The spans of a computer or a channel, with what it says at the right edge.
+function M.branch(item, data, width, selected)
+  return branch_line(M.row(item, data, width), width, selected)
 end
 
 -- An agent and where it runs. A long name gives way.
@@ -734,6 +738,133 @@ end
 
 -- What Details shows about one item, or nil when it is gone.
 function M.document(data, kind, id, text) return builders[kind](data, id, text) end
+
+-- The Interfaces tab: the computers that offer interfaces, each interface and below it the methods.
+
+-- The computers of a reply of `mesh interfaces` that offer something, in the order given (this one first).
+function M.registry(reply)
+  local list = {}
+  if type(reply) ~= "table" then return list end
+  for _, row in ipairs(reply) do
+    if type(row) == "table" and type(row.host) == "string" and row.host ~= "" then
+      local entries = M.interfaces({ interfaces = row.interfaces })
+      if #entries > 0 then
+        list[#list + 1] = { host = row.host, online = row.online ~= false, here = row["local"] == true, interfaces = entries,
+          revision = type(row.revision) == "number" and row.revision or nil }
+      end
+    end
+  end
+  return list
+end
+
+-- What changes when an interface does, so that a read of its methods is kept only while the interface is the same.
+function M.signature(host, entry, computer)
+  return table.concat({ host, entry.name, entry.description, tostring(entry.methods or ""), tostring(computer and computer.revision or "") }, "\0")
+end
+
+-- The methods of a reply of `mesh interface HOST NAME`, or nil and what to tell the user.
+function M.interface_methods(reply)
+  if type(reply) ~= "table" then return nil, "Mesh did not answer" end
+  if type(reply.error) == "string" then return nil, reply.error end
+  if type(reply.methods) ~= "table" then return nil, "Mesh gave no methods" end
+  local list = {}
+  for _, entry in ipairs(reply.methods) do
+    if type(entry) == "table" and type(entry.name) == "string" and entry.name ~= "" then
+      list[#list + 1] = { name = entry.name, description = type(entry.description) == "string" and one_line(entry.description) or "",
+        params = type(entry.params) == "table" and entry.params or {}, timeout = type(entry.timeout) == "number" and entry.timeout or nil }
+    end
+  end
+  return list
+end
+
+-- What the tab knows of the interfaces of every computer: one signature for all, so that a change is noticed at once.
+function M.offer_signature(data)
+  local parts = {}
+  for _, node in ipairs(data.nodes) do
+    local names = {}
+    for _, entry in ipairs(M.interfaces(node)) do names[#names + 1] = entry.name .. "=" .. entry.description .. "=" .. tostring(entry.methods) end
+    if #names > 0 then parts[#parts + 1] = node.host .. (#node.path == 0 and " offline " or " online ") .. table.concat(names, ",") end
+  end
+  return table.concat(parts, "\n")
+end
+
+-- From this many interfaces on, they start folded.
+M.fold_from = 7
+
+-- The tree of the Interfaces tab. `methods(host, entry, computer)` gives the methods of an interface: a list, or nil and the
+-- reason or nil while they are being read.
+function M.offers(registry, methods)
+  local total = 0
+  for _, computer in ipairs(registry) do total = total + #computer.interfaces end
+  local roots = {}
+  for i, computer in ipairs(registry) do
+    local shown = {}
+    for _, entry in ipairs(computer.interfaces) do
+      local id = "offer/" .. computer.host .. "/" .. entry.name
+      local found, why = methods(computer.host, entry, computer)
+      local children = {}
+      for _, method in ipairs(found or {}) do
+        children[#children + 1] = { id = id .. "/" .. method.name, kind = "method", host = computer.host, interface = entry,
+          method = method, online = computer.online, target = computer.host .. " " .. entry.name .. "." .. method.name }
+      end
+      if #children == 0 then
+        children[1] = { id = id .. "/note", kind = "note", online = computer.online,
+          text = found and "No methods" or why or "Loading…", problem = not found and why ~= nil }
+      end
+      shown[#shown + 1] = { id = id, kind = "offer", host = computer.host, interface = entry, online = computer.online,
+        label = entry.name, children = children, collapsed = total >= M.fold_from or nil, target = computer.host .. " " .. entry.name }
+    end
+    roots[i] = { id = "offer/" .. computer.host, kind = "offer_host", host = computer.host, online = computer.online,
+      here = computer.here, label = computer.host, children = shown, target = computer.host }
+  end
+  return roots
+end
+
+-- What a computer or an interface says on its row.
+local function offer_row(item, width)
+  if item.kind == "offer_host" then
+    local detail = {}
+    if not item.online then detail[1] = { "Offline", "warning" }
+    elseif item.here then detail[1] = { "This computer", "success" } end
+    local said = " " .. (G.sep + count(#item.children, "interface"))
+    if ui.width(item.label) + ui.width(said) + ui.measure(detail) + 12 <= width then detail[#detail + 1] = { said, "muted" } end
+    return { label = item.label, icon = icon(item.online and "host" or "warning"), icon_style = item.online and "success" or "warning",
+      detail = detail }
+  end
+  local entry = item.interface
+  local said = entry.methods and count(entry.methods, "method") or ""
+  local detail = said ~= "" and { { said, "muted" } } or {}
+  local room = width - 4 - ui.width(icon("interface")) - 1
+  local spare = room - ui.width(entry.name) - ui.measure(detail) - 4
+  if spare >= 12 and entry.description ~= "" then
+    table.insert(detail, 1, { ui.fit_head(entry.description, spare) + G.sep + "", "muted" })
+  end
+  return { label = entry.name, icon = icon("interface"), icon_style = item.online and "accent" or "muted", detail = detail }
+end
+
+-- The spans of a computer or an interface.
+function M.offer_branch(item, width, selected)
+  return branch_line(offer_row(item, width), width, selected)
+end
+
+-- A method: its name and purpose.
+function M.method_rows(item, width, selected, flat)
+  if item.kind == "note" then
+    local style = item.problem and "warning" or "muted"
+    return { { { ui.fit_head(ui.display(item.text), math.max(1, width - 2)), style } } }
+  end
+  local method = item.method
+  local room = math.max(1, width - 2)
+  -- Without its interface and computer above it, a found method would not say whose it is.
+  local label = flat and (item.host .. " " .. item.interface.name .. "." .. method.name) or method.name
+  local name = ui.fit_head(label, room)
+  local line = { { name, selected and "selected" or item.online and "title" or "muted" } }
+  local spare = room - ui.width(name) - 2
+  if spare >= 8 and method.description ~= "" then
+    line[#line + 1] = { "  " .. ui.fit_head(method.description, spare), "muted" }
+  end
+  return { line }
+end
 
 -- A reply of the mesh command, or what to tell the user. The third result says that a restart helps.
 function M.reply(result, err, decode)
